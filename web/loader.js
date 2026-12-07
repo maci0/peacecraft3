@@ -26,12 +26,18 @@ import init, {
   enable_local_demo, local_menu_editions, open_local_menu, active_local_menu_edition,
   menu_state,
 } from './pkg/peacecraft3.js';
-import { defaultIsoCandidates, discoverIso, importIsoCandidates } from './iso/import.js';
-import { clickDescriptor } from './iso/audio.js';
 import { createLoadingProgress, monitorWasmDownload } from './loading.js';
-import { createInstallerDecoder, stageStoredInstallerFiles } from './iso/installer-import.js';
-import { classifyLocalArchiveSelection, importLocalArchives, localClientInputError } from './local-archives.js';
-import { installMapConfiguration } from './map-configuration.js';
+// ISO, loose-archive and map-config modules load on first use: they are only
+// needed after the user picks a file (or opens the advanced panel), so they
+// stay off the critical path to first paint. Failures surface in the log and
+// disable nothing that already works; controls depending on a failed chunk
+// report the error when used instead of silently vanishing.
+let isoModulePromise, installerModulePromise, localArchivesPromise, mapConfigPromise, clickDescriptorPromise;
+const loadIsoModule = () => isoModulePromise ??= import('./iso/import.js');
+const loadInstallerModule = () => installerModulePromise ??= import('./iso/installer-import.js');
+const loadLocalArchives = () => localArchivesPromise ??= import('./local-archives.js');
+const loadMapConfiguration = () => mapConfigPromise ??= import('./map-configuration.js');
+const loadClickDescriptor = async () => (clickDescriptorPromise ??= import('./iso/audio.js')).then(m => m.clickDescriptor);
 import './menu-settings.js';
 import './game-cache.js';
 let mapConfiguration;
@@ -68,55 +74,58 @@ const GLUE = [
 // The scenes are registered unconditionally rather than chosen by the page: the
 // page does not know which build the user is targeting, and the app does. Both
 // namespaces are cheap to register and an absent one is reported.
+// Bounded-parallel fetch: same bytes, same per-file reporting, without the
+// one-at-a-time round-trip waterfall (~90 scene textures on the launcher path).
+async function fetchAll(items, worker, concurrency = 6) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) { const i = next++; results[i] = await worker(items[i], i); }
+  });
+  await Promise.all(lanes);
+  return results;
+}
+
 async function loadGlueArt() {
-  for (const [name, url] of GLUE) {
+  await fetchAll(GLUE, async ([name, url]) => {
     try {
       const r = await fetch(url);
-      if (!r.ok) {
-        say(`glue art ${url}: HTTP ${r.status}`, true);
-        continue;
-      }
+      if (!r.ok) { say(`glue art ${url}: HTTP ${r.status}`, true); return; }
       const bytes = new Uint8Array(await r.arrayBuffer());
       const n = registerServedAsset(name, bytes);
       say(`glue art ${name}: ${n} bytes -> ${stored_asset(name) ? 'readable' : 'NOT readable'}`);
-    } catch (err) {
-      fail(`glue art ${url}`, err);
-    }
-  }
+    } catch (err) { fail(`glue art ${url}`, err); }
+  });
 
   try {
-    for (const path of menu_font_files()) {
+    await fetchAll(menu_font_files(), async (path) => {
       const alias = menu_font_alias(path);
       if (!alias) throw Error(`invalid derived font path ${path}`);
       const response = await fetch(`./assets/fonts/${encodeURIComponent(alias.split('/').at(-1))}`);
       if (!response.ok) throw Error(`${path}: HTTP ${response.status}`);
       registerServedAsset(alias, new Uint8Array(await response.arrayBuffer()));
       say(`menu font ${path}: derived from FDF and skin table`);
-    }
+    });
   } catch (error) { fail('menu font binding', error); }
 
   // The logo model and its texture, for the expansion menu's entrance.
-  let panelOk = 0;
-  const panelMissing = [];
-  for (const [name, url] of MENU_PANEL) {
+  const panelResults = await fetchAll(MENU_PANEL, async ([name, url]) => {
     try {
       const r = await fetch(url);
-      if (!r.ok) { panelMissing.push(name); continue; }
+      if (!r.ok) return false;
       registerServedAsset(name, new Uint8Array(await r.arrayBuffer()));
-      panelOk += 1;
-    } catch (err) {
-      panelMissing.push(name);
-    }
-  }
+      return true;
+    } catch { return false; }
+  });
+  let panelOk = 0; const panelMissing = [];
+  MENU_PANEL.forEach(([name], i) => { if (panelResults[i]) panelOk++; else panelMissing.push(name); });
   say(
     `menu-exp logo: ${panelOk}/${MENU_PANEL.length}` +
       (panelMissing.length ? `, absent: ${panelMissing.join(', ')}` : ''),
     panelMissing.length > 0,
   );
 
-  for (const scene of SCENES) {
-    await loadScene(scene);
-  }
+  await fetchAll(SCENES, scene => loadScene(scene), 2);
 }
 
 // The expansion menu's own entrance sprite: the Frozen Throne logo. A separate
@@ -259,18 +268,16 @@ async function loadScene(scene) {
     fail(scene.model, err);
   }
 
-  let got = 0;
-  const missing = [];
-  for (const file of scene.textures) {
+  const textureResults = await fetchAll(scene.textures, async (file) => {
     try {
       const r = await fetch(`./assets/${scene.dir}/${file}`);
-      if (!r.ok) { missing.push(file); continue; }
+      if (!r.ok) return false;
       registerServedAsset(`${scene.dir}/${file}`, new Uint8Array(await r.arrayBuffer()));
-      got += 1;
-    } catch (err) {
-      missing.push(file);
-    }
-  }
+      return true;
+    } catch { return false; }
+  });
+  let got = 0; const missing = [];
+  scene.textures.forEach((file, i) => { if (textureResults[i]) got++; else missing.push(file); });
   say(
     `${scene.label}: model ${modelOk ? 'ok' : 'MISSING'}, ` +
     `textures ${got}/${scene.textures.length}` +
@@ -368,6 +375,9 @@ async function importLooseFiles(files) {
   if (demoOnly) {
     if (isoBusy || !files.length) return;
   } else if (!files.length) return;
+  let classifyLocalArchiveSelection, importLocalArchives, localClientInputError;
+  try { ({ classifyLocalArchiveSelection, importLocalArchives, localClientInputError } = await loadLocalArchives()); }
+  catch (error) { fail('local archives module', error); return; }
   const selection = classifyLocalArchiveSelection(files);
   if (!selection.ok) {
     fail('local archives', localClientInputError(selection.reason));
@@ -458,7 +468,10 @@ window.peacecraft3 = {
   begin_archive_import_bound, client_module_request, committed_client_module_identity,
   stored_assets, begin_archive_import, cancel_archive_import, stage_archive, stage_client_image,
   pending_archive_member, commit_archive_import, archive_member,
-  asset_revision, menu_music_path, menu_font_files, menu_font_alias, discoverIso, importIsoCandidates,
+  asset_revision, menu_music_path, menu_font_files, menu_font_alias,
+  // Lazy: loads the ISO chunk on first call; identical signatures.
+  discoverIso: async (...args) => (await loadIsoModule()).discoverIso(...args),
+  importIsoCandidates: async (...args) => (await loadIsoModule()).importIsoCandidates(...args),
   local_menu_editions, open_local_menu, active_local_menu_edition,
   menu_state,
 };
@@ -534,6 +547,7 @@ isoInput.addEventListener('change', async () => {
   isoLoading.update({ phase: 'Inspecting ISO locally' });
   let lastProgress = 0;
   try {
+    const { discoverIso, defaultIsoCandidates } = await loadIsoModule();
     isoDiscovery = await discoverIso(file, { signal: isoController.signal, onProgress(work) {
       if (performance.now() - lastProgress > 100) {
         isoLoading.update({ phase: `Inspecting ISO locally (${work.reads} bounded reads)`, loadedBytes: work.bytesRead });
@@ -541,6 +555,7 @@ isoInput.addEventListener('change', async () => {
       }
     } });
     if (!isoDiscovery.candidates.length && isoDiscovery.diagnostics.some(d => d.code === 'UNSUPPORTED_FREEARC')) {
+      const { createInstallerDecoder } = await loadInstallerModule();
       installerDecoder = createInstallerDecoder({ onProgress: installerProgress });
       const inspected = await installerDecoder.inspect(file, isoDiscovery, isoController.signal);
       isoDiscovery = { ...isoDiscovery, candidates: inspected.candidates, installer: inspected.diagnostic };
@@ -571,6 +586,7 @@ async function applyLocalAudio(provenance) {
   const sources = {};
   try {
     const metadataPath = 'UI\\SoundInfo\\UISounds.slk';
+    const clickDescriptor = await loadClickDescriptor();
     const descriptor = clickDescriptor(archive_member(metadataPath), metadataPath);
     sources.click = { ...descriptor, blob: new Blob([archive_member(descriptor.path)]), provenance: { ...descriptor.provenance, source: provenance } };
   } catch (error) { fail('local click audio', error); }
@@ -599,6 +615,7 @@ isoImport.addEventListener('click', async () => {
       if (selected.some(c => c.archiveSize > 512 * 1024 * 1024) || selected.reduce((sum, c) => sum + c.archiveSize, 0) > 5 * 256 * 1024 * 1024)
         throw new Error('Selected installer archives exceed the local memory budget');
       if (installerNeedsRestart) {
+        const { createInstallerDecoder } = await loadInstallerModule();
         installerDecoder?.close(); installerDecoder = createInstallerDecoder({ onProgress: installerProgress });
         await installerDecoder.inspect(isoFile, isoDiscovery, importSignal); installerNeedsRestart = false;
       }
@@ -614,6 +631,7 @@ isoImport.addEventListener('click', async () => {
         }
         extracted.clientImage.bytes = bytes;
       }
+      const { stageStoredInstallerFiles } = await loadInstallerModule();
       const staged = await stageStoredInstallerFiles(extracted.files, isoDiscovery.provenance.sourceName, {
         begin_archive_import_bound, client_module_request,
         begin_archive_import, cancel_archive_import, stage_archive, stage_client_image, commit_archive_import, stored_assets, asset_revision,
@@ -631,9 +649,9 @@ isoImport.addEventListener('click', async () => {
         clientImageStatus: extracted.clientImageStatus, clientImageSource: extracted.clientImage?.source ?? null,
         clientImageRole: extracted.clientImage?.role ?? null },
         canonicalPaths: staged.canonicalPaths, revision: staged.revision, diagnostics: staged.diagnostics };
-    } else result = await importIsoCandidates(isoFile, isoDiscovery, selected, window.peacecraft3, { signal: importSignal, onProgress(work) {
+    } else { const { importIsoCandidates } = await loadIsoModule(); result = await importIsoCandidates(isoFile, isoDiscovery, selected, window.peacecraft3, { signal: importSignal, onProgress(work) {
       isoLoading.update(work.phase === 'hydrate' ? { phase: 'Validating authored model dependencies locally' } : { phase: 'Reading MPQs locally', loadedBytes: work.imported, totalBytes: work.total, totalReliable: true });
-    } });
+    } }); }
     localImportActive = true;
     isoProvenance.textContent = JSON.stringify(result, null, 2);
     for (const line of result.diagnostics) say(line, true);
@@ -658,8 +676,17 @@ if (demoOnly) { isoState(false); document.getElementById('self').disabled = fals
 if (!localImportActive) await loadGlueArt();
 else say('Local-only asset mode: waiting for an ISO or archive selection');
 
-mapConfiguration = installMapConfiguration({ api: {
-  asset_revision, inspect_map_archive, submit_map_configuration, poll_map_configuration_result,
-} });
-mapConfiguration?.setImportBusy(isoBusy);
-window.addEventListener('pagehide', event => { if (!event.persisted) mapConfiguration?.dispose(); });
+// Advanced panel is collapsed and disabled until this chunk arrives; a failed
+// chunk leaves its controls disabled with a visible error instead of silently
+// dropping the panel. Do not block first paint on it.
+loadMapConfiguration().then(({ installMapConfiguration }) => {
+  mapConfiguration = installMapConfiguration({ api: {
+    asset_revision, inspect_map_archive, submit_map_configuration, poll_map_configuration_result,
+  } });
+  mapConfiguration?.setImportBusy(isoBusy);
+  window.addEventListener('pagehide', event => { if (!event.persisted) mapConfiguration?.dispose(); });
+}).catch(error => {
+  fail('map configuration module', error);
+  const status = document.getElementById('map-config-status');
+  if (status) status.textContent = `Advanced map configuration unavailable: ${error.message}`;
+});
