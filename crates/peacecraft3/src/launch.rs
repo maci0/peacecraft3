@@ -210,8 +210,9 @@ impl Source {
 
 /// Classifies a path the user gave us.
 ///
-/// A Battle.net folder is recognised by holding more than one `Warcraft III*`
-/// directory; an ISO by its extension; anything else that already contains
+/// A Battle.net folder is recognised by holding a `Warcraft III` product
+/// directory, or — when it is not itself an install — any `Warcraft III*`
+/// entry; an ISO by its extension; anything else that already contains
 /// WC3 archives is a plain directory.
 pub fn classify(path: impl AsRef<Path>) -> Result<Source, Error> {
     let path = path.as_ref();
@@ -569,8 +570,8 @@ WHAT THE MODES MEAN
   vanilla        the classic game, bugs included — the fidelity baseline
   hd             classic models with Reforged HD textures where they exist
   reforged       Reforged throughout, art *and* behaviour
-  fixes          only the specific bug fixes we adopted, per the fix ledger
-                 (docs/reforged-fixes.md); everything else stays vanilla
+  fixes          selective Reforged fixes; no fix is admitted yet, so this
+                 currently selects no adopted fixes (docs/reforged-fixes.md)
   tft            The Frozen Throne: full units, abilities, campaigns
   noaddon        Reign of Chaos only, before the addon existed
 
@@ -579,7 +580,7 @@ USAGE
   peacecraft3 launch plan <mode>                 show what a mode stages
   peacecraft3 launch stage <mode> <src> <dest>   copy archives and verify
 
-MODES  <build>-<addon>-[<assets>-]<behaviour>
+MODES  <build>-<addon>-<assets>-<behaviour>  (the combined aliases below expand to all four axes)
   build      1.28c  1.29b
   addon      tft    noaddon
   assets     vanilla  hd (classic art, Reforged HD textures)  reforged

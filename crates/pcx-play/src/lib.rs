@@ -3,7 +3,7 @@
 //! Unit tests prove a decoder reads a byte correctly. They do not prove the game
 //! is faithful. The acceptance test for this project (plan §3.5) is the original
 //! campaigns, played start to finish by a script, producing a recorded trace that
-//! our build reproduces exactly. This crate is the skeleton of that loop (plan
+//! our build reproduces exactly. This crate carries that loop (plan
 //! §3.10): a declarative scenario drives [`pcx_sim`] for a fixed number of ticks
 //! and a trace records every observable per tick. Two runs of the same scenario
 //! must be byte-identical; two traces compare with `pcx-diff`.

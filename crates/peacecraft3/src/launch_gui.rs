@@ -3424,7 +3424,7 @@ fn mode_card(root: &mut ChildSpawnerCommands, mode: GameMode) {
                         (
                             Pick::Behaviour(Behaviour::ReforgedFixes),
                             "Fixes".into(),
-                            "Only the bug fixes we adopted, per the fix ledger. Everything else stays vanilla.".into(),
+                            "Selective Reforged fixes. No fix is adopted yet, so nothing changes.".into(),
                         ),
                     ],
                     "",
