@@ -88,6 +88,12 @@ pub trait RealOps {
     ) -> Result<String, String> {
         Err("selected runtime has no qualified real formatter".into())
     }
+    /// `R2I` conversion. The default keeps the host float cast (saturating at
+    /// the `i32` bounds, NaN to zero); a qualified runtime returns the native
+    /// truncation, whose shift-and-wrap shape disagrees above `i32::MAX`.
+    fn real_to_int(&self, value: f32) -> Result<i32, String> {
+        Ok(value.trunc() as i32)
+    }
 }
 
 /// A host native calling back into the same script thread and global state.
@@ -2708,8 +2714,16 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
             },
             NativeImpl::RealToInt => match args[0] {
                 // Truncation toward zero, which `Blizzard.j`'s `ModuloReal`
-                // proves by computing a ring remainder with it.
-                Value::Real(r) => Ok(Value::Int(r.trunc() as i32)),
+                // proves by computing a ring remainder with it. A qualified
+                // runtime supplies the native conversion shape; the host
+                // cast would saturate above `i32::MAX` where it wraps.
+                Value::Real(r) => match self.host.real_ops() {
+                    Some(real) => real
+                        .real_to_int(r)
+                        .map(Value::Int)
+                        .map_err(|why| crate::Error::run(span, why)),
+                    None => Ok(Value::Int(r.trunc() as i32)),
+                },
                 ref v => Err(crate::Error::run(
                     span,
                     format!("R2I takes a real, got {}", v.type_name()),

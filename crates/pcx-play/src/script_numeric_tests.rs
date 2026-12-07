@@ -254,6 +254,20 @@ fn image_roles_targets_lengths_and_budgets_refuse_mutants() {
 }
 
 #[test]
+fn r2i_uses_native_truncation_above_the_signed_range() {
+    let policy = policy();
+    // Native conversion shifts the mantissa into a u32 and reinterprets it:
+    // 2^31 wraps negative, 2^32 wraps to zero. A host float cast saturates
+    // both to `i32::MAX`, which would feed wrong values to scripts.
+    assert_eq!(policy.real_to_int(2_147_483_648.0), Ok(i32::MIN));
+    assert_eq!(policy.real_to_int(4_294_967_296.0), Ok(0));
+    assert_eq!(policy.real_to_int(3_000_000_000.0), Ok(-1_294_967_296));
+    assert_eq!(policy.real_to_int(-3.99), Ok(-3));
+    assert!(policy.real_to_int(f32::NAN).is_err());
+    assert!(policy.real_to_int(f32::INFINITY).is_err());
+}
+
+#[test]
 fn object_authority_survives_both_localization_wrappers_and_vm_calls() {
     let source = b"type agent extends handle\ntype timer extends agent\nnative CreateTimer takes nothing returns timer\nnative DestroyTimer takes timer t returns nothing\nnative I2R takes integer i returns real\nnative Hold takes nothing returns real\n";
     let map=b"function converted takes nothing returns real\nreturn 1.5 + I2R(1)\nendfunction\nfunction pair takes real a, real b returns boolean\nreturn a == b and a != b\nendfunction\nfunction parked takes nothing returns boolean\nreturn (1.0 == Hold()) and (1.0 != Hold())\nendfunction\n";

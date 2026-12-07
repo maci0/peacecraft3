@@ -518,6 +518,9 @@ impl RealOps for NumericPolicy {
             .map(f32::from_bits)
             .map_err(|why| self.runtime_error(why))
     }
+    fn real_to_int(&self, value: f32) -> Result<i32, String> {
+        real::truncate(value.to_bits()).map_err(|why| self.runtime_error(why))
+    }
     fn binary(&self, op: BinOp, left: f32, right: f32) -> Result<Value, String> {
         let checked = |value| real::from_f32(value).map_err(|why| self.runtime_error(why));
         let (left_bits, right_bits) = (checked(left)?, checked(right)?);

@@ -1883,7 +1883,14 @@ impl Plan {
                 (segment, f64::from(phase), Some(phase))
             } else {
                 let age = particle.age / f64::from(p.life_span);
-                let (segment, t) = if age < f64::from(p.time) {
+                // `time` is the segment split in [0, 1]; at either bound one
+                // segment is empty, so its phase is the whole life fraction
+                // rather than a division by the zero-length segment.
+                let (segment, t) = if p.time == 0. {
+                    (1, age)
+                } else if p.time == 1. {
+                    (0, age)
+                } else if age < f64::from(p.time) {
                     (0, age / f64::from(p.time))
                 } else {
                     (1, (age - f64::from(p.time)) / (1. - f64::from(p.time)))
@@ -2044,6 +2051,80 @@ impl Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_at_segment_split_boundaries_stays_finite() {
+        // `time` is the segment split in [0, 1]. At either bound one segment
+        // is empty; dividing by its zero length produced an infinite phase
+        // and rejected every otherwise valid particle.
+        let properties = |time: f32| Particle2Properties {
+            speed: 0.,
+            variation: 0.,
+            latitude: 0.,
+            gravity: 0.,
+            life_span: 2.,
+            emission_rate: 0.,
+            width: 1.,
+            length: 1.,
+            filter_mode: 0,
+            rows: 1,
+            columns: 1,
+            head_or_tail: 2,
+            tail_length: 0.,
+            time,
+            segment_colours: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            segment_alpha: [255, 255, 255],
+            particle_scaling: [1., 1., 1.],
+            life_span_uv_anim: [0, 0, 1],
+            decay_uv_anim: [0, 0, 1],
+            tail_uv_anim: [0, 0, 1],
+            tail_decay_uv_anim: [0, 0, 1],
+            texture_id: 0,
+            squirt: 0,
+            priority_plane: 0,
+            replaceable_id: 0,
+        };
+        for time in [0., 1.] {
+            let plan = Plan {
+                source: "test".into(),
+                profiles: vec![Profile {
+                    object_id: 0,
+                    properties: properties(time),
+                    flags: 0,
+                    texture_flags: 0,
+                    pivot: [0.; 3],
+                    parent_id: -1,
+                    ancestors: Vec::new(),
+                    translation: None,
+                    rotation: None,
+                    visibility: None,
+                    emission: None,
+                    speed: None,
+                    variation: None,
+                    latitude: None,
+                    gravity: None,
+                    width: None,
+                    length: None,
+                }],
+                interval: [0, 0],
+                looping: true,
+                native_appearance: None,
+                following: None,
+                origin_ms: 0,
+                joints: None,
+            };
+            let particle = Particle {
+                emitter: 0,
+                age: 1.,
+                position: [0.; 3],
+                velocity: [0.; 3],
+                gravity: 0.,
+            };
+            let appearance = plan.appearance(&particle).expect("boundary particle");
+            assert!(appearance.rgba.iter().all(|v| v.is_finite()));
+            assert!(appearance.scale.is_finite());
+        }
+    }
 
     #[test]
     fn a_single_global_key_does_not_need_a_nonzero_clock_period() {
