@@ -145,17 +145,7 @@ impl Material {
             let mut layer = MaterialLayer1800 {
                 offset: at,
                 size: size as u32,
-                prefix: TexLayer {
-                    index: layers.len() as u32,
-                    shader_id: read_u32(rec, 4)?,
-                    blend_mode: read_u32(rec, 8)?,
-                    filter_mode: read_u32(rec, 4)?,
-                    shading_flags: read_u32(rec, 8)?,
-                    texture_id: read_u32(rec, 12)?,
-                    texture_anim_id: read_u32(rec, 16)?,
-                    coord_id: read_u32(rec, 20)?,
-                    static_alpha: read_f32(rec, 24)?,
-                },
+                prefix: TexLayer::parse_prefix(rec, layers.len() as u32)?,
                 emissive_gain: read_f32(rec, 28)?,
                 fresnel_color: [read_f32(rec, 32)?, read_f32(rec, 36)?, read_f32(rec, 40)?],
                 fresnel_opacity: read_f32(rec, 44)?,

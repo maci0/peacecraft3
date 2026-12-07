@@ -198,9 +198,6 @@ pub enum Unsupported {
     /// A 16-bit pixel whose descriptor attribute size matches neither
     /// A1R5G5B5 nor A4R4G4B4.
     AmbiguousDepth16 { attribute_bits: u8 },
-    /// `descriptor` bit 4. No shipped file sets it, so the flip is
-    /// implemented per spec but has no real-world data behind it.
-    RightToLeft,
 }
 
 impl std::fmt::Display for Unsupported {
@@ -224,9 +221,6 @@ impl std::fmt::Display for Unsupported {
                 "16-bit pixels with {attribute_bits} attribute bits match neither \
                  A1R5G5B5 nor A4R4G4B4"
             ),
-            Self::RightToLeft => {
-                write!(f, "right-to-left row order is not decoded")
-            }
         }
     }
 }
@@ -1091,16 +1085,18 @@ mod tests {
             Err(Error::Unsupported(Unsupported::PixelDepth(8)))
         ));
 
-        // Right-to-left rows.
-        let mut rtl = vec![0u8; HEADER_LEN + 3];
-        rtl[2] = 2;
-        rtl[12] = 1;
-        rtl[14] = 1;
-        rtl[16] = 24;
-        rtl[17] = 0x10;
+        // Right-to-left rows (bottom-left + RTL): first stored pixel is the
+        // rightmost. Stored red (BGR 0,0,255) then black, so decoded row is
+        // black left, red right.
+        let rtl = vec![
+            0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 24, 0x10, 0, 0, 255, 0, 0, 0,
+        ];
         let hdr = Header::parse(&rtl).unwrap();
         assert!(hdr.is_right_to_left());
-        assert_eq!(decode_with(&rtl, &hdr).unwrap(), [0, 0, 0, 255]);
+        assert_eq!(
+            decode_with(&rtl, &hdr).unwrap(),
+            [0, 0, 0, 255, 255, 0, 0, 255]
+        );
     }
 
     /// A header can claim any raster it likes, so a decode must refuse one

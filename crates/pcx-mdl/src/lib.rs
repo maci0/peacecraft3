@@ -2663,6 +2663,27 @@ pub struct TexLayer {
 pub const NO_ID: u32 = 0xffff_ffff;
 
 impl TexLayer {
+    /// Parse the shared 28-byte LAYS prefix at `rec[0..28]`.
+    ///
+    /// `shader_id`/`filter_mode` both alias file word 4 and
+    /// `blend_mode`/`shading_flags` both alias word 8 (legacy names);
+    /// reading each word once keeps the aliases from drifting.
+    pub(crate) fn parse_prefix(rec: &[u8], index: u32) -> Result<Self, Error> {
+        let word4 = read_u32(rec, 4)?;
+        let word8 = read_u32(rec, 8)?;
+        Ok(Self {
+            index,
+            shader_id: word4,
+            blend_mode: word8,
+            filter_mode: word4,
+            shading_flags: word8,
+            texture_id: read_u32(rec, 12)?,
+            texture_anim_id: read_u32(rec, 16)?,
+            coord_id: read_u32(rec, 20)?,
+            static_alpha: read_f32(rec, 24)?,
+        })
+    }
+
     /// True when the layer has no texture animation of its own.
     pub fn has_no_texture_anim(&self) -> bool {
         self.texture_anim_id == NO_ID

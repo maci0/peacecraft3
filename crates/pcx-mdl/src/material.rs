@@ -1,5 +1,5 @@
 //! Version-800 material layers, framed by native readers 0x68fe90/0x68fdb0.
-use super::{AnimTrack, Error, Interpolation, Material, TexLayer, read_f32, read_i32, read_u32};
+use super::{AnimTrack, Error, Interpolation, Material, TexLayer, read_i32, read_u32};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureFrameTrack {
@@ -64,17 +64,7 @@ impl Material {
                     });
                 }
                 let rec = &p[at..end];
-                let properties = TexLayer {
-                    index: out.len() as u32,
-                    shader_id: read_u32(rec, 4)?,
-                    blend_mode: read_u32(rec, 8)?,
-                    filter_mode: read_u32(rec, 4)?,
-                    shading_flags: read_u32(rec, 8)?,
-                    texture_id: read_u32(rec, 12)?,
-                    texture_anim_id: read_u32(rec, 16)?,
-                    coord_id: read_u32(rec, 20)?,
-                    static_alpha: read_f32(rec, 24)?,
-                };
+                let properties = TexLayer::parse_prefix(rec, out.len() as u32)?;
                 let mut layer = MaterialLayer {
                     offset: at,
                     size: size as u32,

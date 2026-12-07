@@ -421,10 +421,18 @@ fn gcd_pos(mut a: i128, mut b: i128) -> i128 {
 }
 
 fn reduce(r: Rat) -> Rat {
+    debug_assert!(r.den > 0, "Rat denominator must be positive");
+    if r.den <= 0 || r.num == 0 {
+        return r;
+    }
     let Some(abs_num) = r.num.checked_abs() else {
         return r;
     };
     let g = gcd_pos(abs_num, r.den);
+    debug_assert!(g > 0, "gcd of positive denominator must be positive");
+    if g == 0 {
+        return r;
+    }
     Rat {
         num: r.num / g,
         den: r.den / g,
@@ -432,6 +440,12 @@ fn reduce(r: Rat) -> Rat {
 }
 
 fn norm_div(n: i128, d: i128) -> Rat {
+    // `d` is a segment `dx`/`dy` coefficient; callers route `d == 0`
+    // through the constant branch in `add_ge`/`add_lt`, never here.
+    debug_assert!(d != 0, "norm_div requires a non-zero denominator");
+    if d == 0 {
+        return Rat { num: 0, den: 1 };
+    }
     reduce(if d > 0 {
         Rat { num: n, den: d }
     } else {
