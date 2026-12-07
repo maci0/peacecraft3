@@ -3445,6 +3445,23 @@ fn finite_state_value(value: &Value) -> Result<f32, Failure> {
 }
 
 impl ObjectHost {
+    /// Model archive path and catalog definition of the unit entry identified by `rawcode`.
+    pub fn unit_type_portrait_info(
+        &self,
+        rawcode: i32,
+    ) -> Result<Option<(String, Definition)>, String> {
+        let requested = rawcode.to_be_bytes();
+        let definition = self
+            .unit_catalog()
+            .map_err(|e| e.to_string())?
+            .resolve(requested)
+            .map_err(|e| format!("unit catalog: {e:?}"))?;
+        if definition.rawcode != requested {
+            return Err("unit catalog rawcode mismatch".into());
+        }
+        Ok(crate::unit_model::model_path(&definition)?.map(|path| (path, definition)))
+    }
+
     pub(super) fn has_unit_model_loader(&self) -> bool {
         self.units
             .as_ref()

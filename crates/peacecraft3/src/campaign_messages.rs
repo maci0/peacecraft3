@@ -20,8 +20,8 @@ mod dialogue;
 pub(crate) struct CampaignMessages {
     session: Option<Weak<()>>,
     root: Option<Entity>,
-    /// Transmission panel and the start time of the scene it shows.
-    scene: Option<(Entity, f64)>,
+    /// Transmission panel, its portrait slot, and the start time of the scene it shows.
+    scene: Option<(Entity, Option<Entity>, f64)>,
     dialogue: Option<dialogue::DialogueAssets>,
     dialogue_attempted: bool,
     font: Option<Handle<Font>>,
@@ -114,6 +114,9 @@ fn record_history(
     };
     history.absorb(messages.visible(now));
 }
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CampaignMessagesSet;
+
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<CampaignMessages>()
         .init_resource::<MessageHistory>()
@@ -122,6 +125,7 @@ pub(crate) fn install(app: &mut App) {
             (
                 record_history,
                 project
+                    .in_set(CampaignMessagesSet)
                     .after(CampaignCameraSet)
                     .before(CampaignPresentationSet),
             ),
@@ -134,8 +138,13 @@ fn remove_root(commands: &mut Commands, state: &mut CampaignMessages) {
     state.visible.clear();
 }
 fn remove_scene(commands: &mut Commands, state: &mut CampaignMessages) {
-    if let Some((root, _)) = state.scene.take() {
+    if let Some((root, _, _)) = state.scene.take() {
         commands.entity(root).despawn();
+    }
+}
+impl CampaignMessages {
+    pub(crate) fn transmission_portrait_slot(&self) -> Option<Entity> {
+        self.scene.and_then(|(_, slot, _)| slot)
     }
 }
 #[derive(SystemParam)]
@@ -186,7 +195,7 @@ fn project(
     for root in state
         .root
         .into_iter()
-        .chain(state.scene.map(|(root, _)| root))
+        .chain(state.scene.map(|(root, _, _)| root))
     {
         if let Ok(mut node) = nodes.get_mut(root) {
             set_active(&mut node, active);
@@ -204,7 +213,7 @@ fn project(
             .filter(|s| now < s.started + f64::from(s.scene_duration))
             .cloned()
     });
-    if state.scene.map(|(_, at)| at) != scene.as_ref().map(|s| s.started) {
+    if state.scene.map(|(_, _, at)| at) != scene.as_ref().map(|s| s.started) {
         remove_scene(&mut commands, &mut state);
         if let Some(dialogue) = state.dialogue.as_mut() {
             dialogue.clear_materials(&mut materials);
@@ -278,7 +287,7 @@ fn project(
         }
         if let Some(dialogue) = state.dialogue.as_mut() {
             match dialogue.paint(&mut commands, scene, &images, &mut materials, true) {
-                Ok(root) => state.scene = Some((root, scene.started)),
+                Ok((root, slot)) => state.scene = Some((root, slot, scene.started)),
                 Err(error) => state.last_error = Some(error),
             }
         }

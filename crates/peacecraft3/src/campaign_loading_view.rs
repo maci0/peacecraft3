@@ -182,6 +182,22 @@ fn bar_origin(fdf: &Fdf, root: Rect) -> Result<(f32, f32), String> {
     Ok((x + a.x, y + a.y))
 }
 
+fn bar_label(
+    commands: &mut Commands,
+    parent: Entity,
+    value: &str,
+    style: &crate::menu_text::TextStyle,
+    font: &Handle<Font>,
+) -> Result<Entity, String> {
+    let line = crate::campaign_script_dialogs::label(commands, parent, value, style, font)?;
+    commands.entity(line).insert(Node {
+        width: Val::Auto,
+        flex_shrink: 0.,
+        ..default()
+    });
+    Ok(line)
+}
+
 /// The bar text: bottom centre of the screen, moved by the anchor offset.
 fn bar_text_offset(fdf: &Fdf) -> Result<(f32, f32), String> {
     let a = fdf
@@ -826,7 +842,12 @@ fn build(
         .ok_or_else(|| format!("{STRINGS_PATH}: missing {KEY_PRESS}"))?;
     global_string(&strings, KEY_WAITING)
         .ok_or_else(|| format!("{STRINGS_PATH}: missing {KEY_WAITING}"))?;
-    let (line, bar_style, bar_font) = label(commands, stores, bar_text, BAR_TEXT, &value)?;
+    let (line, bar_style, bar_font) = {
+        let style = crate::menu_text::render_style(&fdf, BAR_TEXT)?;
+        let font = font_for(request, &skin, &style, stores, &mut loaded)?;
+        let line = bar_label(commands, bar_text, &value, &style, &font)?;
+        (line, style, font)
+    };
     let fonts = loaded.into_iter().map(|(_, handle)| handle).collect();
     Ok(Built {
         root,
@@ -851,12 +872,17 @@ struct ViewStores<'w> {
     fonts: ResMut<'w, Assets<Font>>,
 }
 
+#[cfg(feature = "test-fixtures")]
+#[derive(Resource)]
+struct CaptureExtent(UVec2);
+
 fn sync_view(
     mut commands: Commands,
     mut loading: ResMut<CampaignLoading>,
     mut view: ResMut<LoadingView>,
     mut stores: ViewStores,
     windows: Query<&Window>,
+    #[cfg(feature = "test-fixtures")] capture_extent: Option<Res<CaptureExtent>>,
 ) {
     let mut s = Stores {
         meshes: &mut stores.meshes,
@@ -884,12 +910,14 @@ fn sync_view(
         // Zero-size (minimized) or absent window: wait for a real extent
         // instead of building the screen into a 1×1 viewport. Generation
         // is only consumed once `build` succeeds or definitively refuses.
-        let Some(window) = windows
+        let window = windows
             .single()
             .ok()
             .map(|w| UVec2::new(w.physical_width(), w.physical_height()))
-            .filter(|size| size.min_element() > 0)
-        else {
+            .filter(|size| size.min_element() > 0);
+        #[cfg(feature = "test-fixtures")]
+        let window = window.or_else(|| capture_extent.map(|e| e.0));
+        let Some(window) = window else {
             return;
         };
         view.generation = generation;
@@ -913,7 +941,7 @@ fn sync_view(
         };
         if let Some(value) = global_string(&built.strings, key) {
             commands.entity(built.label).despawn();
-            match crate::campaign_script_dialogs::label(
+            match bar_label(
                 &mut commands,
                 built.bar_text,
                 &value,
@@ -1073,6 +1101,7 @@ pub(crate) mod harness {
             false,
         );
         app.insert_resource(loading);
+        app.insert_resource(CaptureExtent(UVec2::new(WIDTH, HEIGHT)));
         app.finish();
         app.cleanup();
         app.update();

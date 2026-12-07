@@ -12,7 +12,7 @@ use bevy::{
     render::render_resource::TextureFormat,
 };
 use pcx_play::{
-    map_startup_host::MapStartupHost, playercolor_host::ExecutedUnit, unit_panel_layout::Portrait,
+    map_startup_host::MapStartupHost, unit_panel_layout::Portrait,
 };
 use peacecraft3::{
     browser_configuration::SelectedMapSources,
@@ -48,6 +48,7 @@ struct Key {
     unit: pcx_script::HandleId,
     model: String,
     color: i32,
+    transmission: bool,
 }
 #[derive(Component)]
 struct PortraitImage;
@@ -113,6 +114,7 @@ struct Inputs<'w> {
     requests: Res<'w, MapRequests>,
     camera: Res<'w, CampaignCamera>,
     panel: Res<'w, crate::campaign_unit_panel::UnitPanel>,
+    messages: Option<Res<'w, crate::campaign_messages::CampaignMessages>>,
     launcher: Option<Res<'w, crate::launch_gui::Launcher>>,
 }
 #[derive(SystemParam)]
@@ -205,6 +207,7 @@ pub(crate) fn install(app: &mut App) {
             Update,
             project
                 .after(crate::campaign_unit_panel::UnitPanelSet)
+                .after(crate::campaign_messages::CampaignMessagesSet)
                 .before(CampaignPresentationSet),
         )
         .add_systems(PostUpdate, resize.after(bevy::ui::UiSystems::PostLayout));
@@ -249,7 +252,7 @@ fn project(
         }
         return;
     }
-    let Some((rules, viewport, parent)) = inputs.panel.portrait_binding() else {
+    let Some((rules, viewport, panel_parent)) = inputs.panel.portrait_binding() else {
         return;
     };
     let Some(bindings) = inputs.requests.bindings.as_ref().filter(|b| {
@@ -275,9 +278,19 @@ fn project(
         return;
     };
     let objects = host.objects();
-    if objects
-        .presentation()
-        .is_some_and(|p| p.interface_visible == Some(false))
+    let transmission = inputs
+        .messages
+        .as_deref()
+        .and_then(|m| m.transmission_portrait_slot())
+        .and_then(|slot| {
+            objects
+                .cinematic_scene()
+                .map(|scene| (slot, scene.clone()))
+        });
+    if transmission.is_none()
+        && objects
+            .presentation()
+            .is_some_and(|p| p.interface_visible == Some(false))
     {
         state.shown = false;
         if let Some(scene) = &state.scene {
@@ -289,37 +302,67 @@ fn project(
         }
         return;
     }
-    let desired = (|| {
-        // Multi-unit switching: the portrait follows `active_unit`, the first
-        // unit of the active subgroup (`selection_subgroup_host`), so Tab and
-        // group-button subgroup changes arrive here as a new unit id and retire
-        // the scene through the Key change below. This matches the decoded
-        // rule that the portrait follows the active subgroup's representative
-        // (docs/re-notes/input-selection-rules.md).
-        let Some(id) = objects.active_unit()? else {
-            return Ok(None);
-        };
-        let unit = objects.executed_unit(id).map_err(|e| e.to_string())?;
-        // Hero-revival refresh: a dead or hidden representative retires its
-        // scene and clears `failed`, so the same-handle `ReviveHero` identity
-        // re-prepares a fresh scene on the next frame without reselection.
-        if !unit.shown || unit.combat.as_ref().is_some_and(|c| c.dead) {
-            return Ok(None);
-        }
-        let animation = unit
-            .animation
-            .as_ref()
-            .ok_or("portrait: unit model unavailable")?;
-        Ok::<_, String>(Some((
-            Key {
-                unit: id,
-                model: animation.model.member.clone(),
-                color: campaign_actors::team_color(objects, unit)?,
-            },
-            unit,
-        )))
-    })();
-    let (key, unit) = match desired {
+    let desired = if let Some((slot, scene)) = transmission {
+        (|| {
+            let (model, definition) = objects
+                .unit_type_portrait_info(scene.portrait)?
+                .ok_or_else(|| "portrait: unit model unavailable".to_string())?;
+            let color = objects
+                .inner()
+                .player_color(scene.color)
+                .map_err(|e| e.to_string())?;
+            let now = objects.timer_game_time().unwrap_or(0.0);
+            let talking = scene.active_at(now).unwrap_or(false);
+            Ok::<_, String>(Some((
+                Key {
+                    unit: scene.color,
+                    model,
+                    color,
+                    transmission: true,
+                },
+                definition,
+                None,
+                slot,
+                talking,
+            )))
+        })()
+    } else {
+        (|| {
+            // Multi-unit switching: the portrait follows `active_unit`, the first
+            // unit of the active subgroup (`selection_subgroup_host`), so Tab and
+            // group-button subgroup changes arrive here as a new unit id and retire
+            // the scene through the Key change below. This matches the decoded
+            // rule that the portrait follows the active subgroup's representative
+            // (docs/re-notes/input-selection-rules.md).
+            let Some(id) = objects.active_unit()? else {
+                return Ok(None);
+            };
+            let unit = objects.executed_unit(id).map_err(|e| e.to_string())?;
+            // Hero-revival refresh: a dead or hidden representative retires its
+            // scene and clears `failed`, so the same-handle `ReviveHero` identity
+            // re-prepares a fresh scene on the next frame without reselection.
+            if !unit.shown || unit.combat.as_ref().is_some_and(|c| c.dead) {
+                return Ok(None);
+            }
+            let animation = unit
+                .animation
+                .as_ref()
+                .ok_or("portrait: unit model unavailable")?;
+            Ok::<_, String>(Some((
+                Key {
+                    unit: id,
+                    model: animation.model.member.clone(),
+                    color: campaign_actors::team_color(objects, unit)?,
+                    transmission: false,
+                },
+                unit.definition.clone(),
+                Some(animation.model.clone()),
+                panel_parent,
+                false,
+            )))
+        })()
+    };
+    let (key, definition, fallback_model, parent, transmission_talking) = match desired {
         Ok(Some(desired)) => desired,
         Ok(None) => {
             if let Some(scene) = state.scene.take() {
@@ -366,7 +409,9 @@ fn project(
             }
             let plan = prepare(
                 &reader,
-                unit,
+                &key.model,
+                &definition,
+                fallback_model.as_ref(),
                 &rules.portrait,
                 key.color,
                 state.palette.as_ref().unwrap(),
@@ -410,9 +455,10 @@ fn project(
     // holds exactly while the `GameSound` row is live, with no invented
     // hold, delay or blend. Original-client speech/idle cadence parity is
     // unqualified and remains open.
-    let speaking = audio.speaking.as_ref().is_some_and(|(unit, row)| {
-        *unit == scene.key.unit && queries.sounds.iter().any(|sound| &sound.name == row)
-    });
+    let speaking = transmission_talking
+        || audio.speaking.as_ref().is_some_and(|(unit, row)| {
+            *unit == scene.key.unit && queries.sounds.iter().any(|sound| &sound.name == row)
+        });
     if let Err(error) = advance(
         &mut scene,
         &mut assets,
@@ -429,29 +475,50 @@ fn project(
 }
 fn prepare(
     reader: &pcx_assets::Resolver,
-    unit: &ExecutedUnit,
+    model_member: &str,
+    definition: &pcx_sim::world::Definition,
+    fallback: Option<&Arc<pcx_play::unit_model::Model>>,
     layout: &Portrait,
     color: i32,
     palette: &TeamPalette,
     parameters: &pcx_play::menu_lighting::Parameters,
 ) -> Result<Plan, String> {
-    let animation = unit
-        .animation
-        .as_ref()
-        .ok_or("portrait: unit model unavailable")?;
-    let preferred = layout.member(&animation.model.member)?;
+    let preferred = layout.member(model_member)?;
     let mut receipts = Vec::new();
+    let origin = fallback
+        .map(|model| model.origin.clone())
+        .unwrap_or_else(|| pcx_play::scripts::AssetIdentity {
+            source: model_member.to_owned(),
+            edition: String::new(),
+            version: String::new(),
+        });
     let source = match reader.resolve_bounded(&preferred, 16 << 20) {
         Ok(asset) => {
             receipts.push(receipt(&asset));
             Arc::new(pcx_play::unit_model::Model::read(
-                animation.model.origin.clone(),
+                origin,
                 preferred,
                 Arc::from(asset.bytes),
                 16 << 20,
             )?)
         }
-        Err(pcx_assets::Error::MissingAsset { .. }) => animation.model.clone(),
+        Err(pcx_assets::Error::MissingAsset { .. }) => {
+            if let Some(model) = fallback {
+                model.clone()
+            } else {
+                let member = pcx_mdl::binary_model_path(model_member);
+                let asset = reader
+                    .resolve_bounded(&member, 16 << 20)
+                    .map_err(|e| e.to_string())?;
+                receipts.push(receipt(&asset));
+                Arc::new(pcx_play::unit_model::Model::read(
+                    origin,
+                    member,
+                    Arc::from(asset.bytes),
+                    16 << 20,
+                )?)
+            }
+        }
         Err(error) => return Err(error.to_string()),
     };
     let mdl = pcx_mdl::Mdlx::parse(&source.bytes).map_err(|e| e.to_string())?;
@@ -563,9 +630,9 @@ fn prepare(
     )?
     .with_directional(layout.light);
     let tint = [
-        campaign_actors::scalar(&unit.definition, "red")?,
-        campaign_actors::scalar(&unit.definition, "green")?,
-        campaign_actors::scalar(&unit.definition, "blue")?,
+        campaign_actors::scalar(definition, "red")?,
+        campaign_actors::scalar(definition, "green")?,
+        campaign_actors::scalar(definition, "blue")?,
     ]
     .map(|v| v * parameters.channel_scale);
     if tint.iter().any(|v| !(0.0..=1.0).contains(v)) {
@@ -694,44 +761,61 @@ fn spawn(
             ChildOf(root),
         ))
         .id();
-    let rect = layout.rect(viewport[0] / viewport[1])?;
-    // Rectangular mask composition: the authored portrait rectangle clips the
-    // stretched render target. The mask node owns the authored frame; the image
-    // fills it so a later sourced mask-texture swap keeps the same layout.
-    // No circular model/texture is admitted today (see the camera comment
-    // above); this rectangular clip is the observed backing behaviour, not a
-    // fitted screenshot default.
-    let mask = commands
-        .spawn((
-            Node {
-                overflow: Overflow::clip(),
-                ..frame(rect, viewport)
-            },
-            PortraitMask,
-            CampaignInterface,
-            Pickable::IGNORE,
-            ZIndex(-1),
-            ChildOf(parent),
-        ))
-        .id();
+    let mask = if key.transmission {
+        commands
+            .spawn((
+                Node {
+                    overflow: Overflow::clip(),
+                    width: percent(100),
+                    height: percent(100),
+                    ..default()
+                },
+                PortraitMask,
+                Pickable::IGNORE,
+                ChildOf(parent),
+            ))
+            .id()
+    } else {
+        let rect = layout.rect(viewport[0] / viewport[1])?;
+        // Rectangular mask composition: the authored portrait rectangle clips the
+        // stretched render target. The mask node owns the authored frame; the image
+        // fills it so a later sourced mask-texture swap keeps the same layout.
+        // No circular model/texture is admitted today (see the camera comment
+        // above); this rectangular clip is the observed backing behaviour, not a
+        // fitted screenshot default.
+        commands
+            .spawn((
+                Node {
+                    overflow: Overflow::clip(),
+                    ..frame(rect, viewport)
+                },
+                PortraitMask,
+                CampaignInterface,
+                Pickable::IGNORE,
+                ZIndex(-1),
+                ChildOf(parent),
+            ))
+            .id()
+    };
     let overlay = assets.overlays.add(crate::menu_composition::RenderedImage {
         image: target.clone(),
         factor: 1,
     });
-    let image_node = commands
-        .spawn((
-            Node {
-                width: percent(100),
-                height: percent(100),
-                ..default()
-            },
-            MaterialNode(overlay.clone()),
-            PortraitImage,
-            CampaignInterface,
-            Pickable::IGNORE,
-            ChildOf(mask),
-        ))
-        .id();
+    let mut image_entity = commands.spawn((
+        Node {
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        MaterialNode(overlay.clone()),
+        PortraitImage,
+        Pickable::IGNORE,
+        ChildOf(mask),
+    ));
+    if !key.transmission {
+        image_entity.insert(CampaignInterface);
+    }
+    let image_node = image_entity.id();
     // Deterministic rarity-weighted idle for cycle zero. Invalid weights refuse
     // in `prepare` planning via `weighted_idle`; source order is the fallback
     // only when the model carries a single idle variant.
@@ -987,9 +1071,6 @@ fn resize(
     let Some(scene) = state.scene.as_mut() else {
         return;
     };
-    let Some((rules, viewport, _)) = panel.portrait_binding() else {
-        return;
-    };
     let Ok(node) = nodes.get(scene.mask) else {
         return;
     };
@@ -1010,13 +1091,18 @@ fn resize(
     };
     camera.is_active = true;
     let result = (|| {
-        let parent = nodes
-            .get(scene.parent)
-            .map_err(|_| "portrait: console parent removed")?
-            .size();
-        let aspect = parent.x / parent.y;
-        if let Ok(mut frame) = masks.get_mut(scene.mask) {
-            frame.set_if_neq(self::frame(rules.portrait.rect(aspect)?, viewport));
+        if !scene.key.transmission {
+            let Some((rules, viewport, _)) = panel.portrait_binding() else {
+                return Ok(());
+            };
+            let parent = nodes
+                .get(scene.parent)
+                .map_err(|_| "portrait: console parent removed")?
+                .size();
+            let aspect = parent.x / parent.y;
+            if let Ok(mut frame) = masks.get_mut(scene.mask) {
+                frame.set_if_neq(self::frame(rules.portrait.rect(aspect)?, viewport));
+            }
         }
         if size != scene.size {
             *targets
@@ -1283,9 +1369,12 @@ mod tests {
                 .executed_units()
                 .find(|(_, u)| u.definition.rawcode == *b"hfoo")
                 .unwrap();
+            let footman_anim = footman.animation.as_ref().unwrap();
             let footman_plan = prepare(
                 &reader,
-                footman,
+                &footman_anim.model.member,
+                &footman.definition,
+                Some(&footman_anim.model),
                 &rules.portrait,
                 campaign_actors::team_color(objects, footman).unwrap(),
                 &palette,
@@ -1307,8 +1396,18 @@ mod tests {
                 .portrait
                 .member(&unit.animation.as_ref().unwrap().model.member)
                 .unwrap();
-            let plan =
-                prepare(&reader, unit, &rules.portrait, color, &palette, &parameters).unwrap();
+            let animation = unit.animation.as_ref().unwrap();
+            let plan = prepare(
+                &reader,
+                &animation.model.member,
+                &unit.definition,
+                Some(&animation.model),
+                &rules.portrait,
+                color,
+                &palette,
+                &parameters,
+            )
+            .unwrap();
             assert_eq!(plan.source.member, expected);
             assert!(plan.lighting.count() > 0);
             assert!(!plan.receipts.is_empty());
@@ -1316,8 +1415,9 @@ mod tests {
                 plan,
                 Key {
                     unit: id,
-                    model: unit.animation.as_ref().unwrap().model.member.clone(),
+                    model: animation.model.member.clone(),
                     color,
+                    transmission: false,
                 },
             )
         };

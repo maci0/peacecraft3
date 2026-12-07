@@ -24,7 +24,7 @@ pub(super) struct DialogueAssets {
     styles: [TextStyle; 2],
     fonts: HashMap<String, Handle<Font>>,
     images: HashMap<(String, bool), Handle<Image>>,
-    backdrops: Vec<(Rect, Vec<Layer>)>,
+    backdrops: Vec<(String, Rect, Vec<Layer>)>,
     materials: Vec<Handle<BackdropImage>>,
 }
 struct Layer {
@@ -114,6 +114,29 @@ fn art_path(
         }
     }
     Err(format!("{PANEL}: missing artwork {token} ({path})"))
+}
+
+fn background_inner_rect(size: Vec2, insets: Option<&[f32]>, name: &str) -> Result<Rect, String> {
+    let (right, top, bottom, left) = match insets {
+        None => (0., 0., 0., 0.),
+        Some([right, top, bottom, left]) => (*right, *top, *bottom, *left),
+        Some(_) => return Err(format!("{name}: malformed BackdropBackgroundInsets")),
+    };
+    let inner = Rect {
+        left,
+        bottom,
+        width: size.x - left - right,
+        height: size.y - bottom - top,
+    };
+    if [right, top, bottom, left]
+        .into_iter()
+        .any(|v| !v.is_finite() || v < 0.)
+        || inner.width <= 0.
+        || inner.height <= 0.
+    {
+        return Err(format!("{name}: invalid background inset"));
+    }
+    Ok(inner)
 }
 
 fn checked_rect(fdf: &Fdf, name: &str) -> Result<Rect, String> {
@@ -211,7 +234,7 @@ impl DialogueAssets {
         let mut decoded_images = HashMap::new();
         let mut decoded_bytes = 0usize;
         let mut backdrops = Vec::new();
-        let mut unsupported = Vec::new();
+        let unsupported = Vec::new();
         let frame_names: Vec<_> = fdf
             .frames()
             .iter()
@@ -233,47 +256,28 @@ impl DialogueAssets {
                 let insets = fdf
                     .numbers(&name, "BackdropBackgroundInsets")
                     .map_err(|e| e.to_string())?;
-                let inset = match insets.as_deref() {
-                    None => Some(0.),
-                    Some([a, b, c, d]) if a == b && b == c && c == d => Some(*a),
-                    Some([_, _, _, _]) => {
-                        unsupported.push(format!("{name}: unequal background inset component order is unresolved; background omitted"));
-                        None
+                let inner = background_inner_rect(size, insets.as_deref(), &name)?;
+                let repeats = if fdf.flag(&name, "BackdropTileBackground") {
+                    let values = fdf
+                        .numbers(&name, "BackdropBackgroundSize")
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| format!("{name}: missing tile size"))?;
+                    let [tile] = values.as_slice() else {
+                        return Err(format!("{name}: malformed tile size"));
+                    };
+                    if !tile.is_finite() || *tile <= 0. {
+                        return Err(format!("{name}: invalid tile size"));
                     }
-                    _ => return Err(format!("{name}: malformed BackdropBackgroundInsets")),
+                    Some(Vec2::new(inner.width, inner.height) / *tile)
+                } else {
+                    None
                 };
-                if let Some(inset) = inset {
-                    let inner = Rect {
-                        left: inset,
-                        bottom: inset,
-                        width: size.x - 2. * inset,
-                        height: size.y - 2. * inset,
-                    };
-                    if !inset.is_finite() || inset < 0. || inner.width <= 0. || inner.height <= 0. {
-                        return Err(format!("{name}: invalid background inset"));
-                    }
-                    let repeats = if fdf.flag(&name, "BackdropTileBackground") {
-                        let values = fdf
-                            .numbers(&name, "BackdropBackgroundSize")
-                            .map_err(|e| e.to_string())?
-                            .ok_or_else(|| format!("{name}: missing tile size"))?;
-                        let [tile] = values.as_slice() else {
-                            return Err(format!("{name}: malformed tile size"));
-                        };
-                        if !tile.is_finite() || *tile <= 0. {
-                            return Err(format!("{name}: invalid tile size"));
-                        }
-                        Some(Vec2::new(inner.width, inner.height) / *tile)
-                    } else {
-                        None
-                    };
-                    layers.push(Layer {
-                        rect: inner,
-                        image: art_path(&skin, &token, race, reader)?,
-                        piece: None,
-                        repeats,
-                    });
-                }
+                layers.push(Layer {
+                    rect: inner,
+                    image: art_path(&skin, &token, race, reader)?,
+                    piece: None,
+                    repeats,
+                });
             }
             // Read the edge independently: unsupported background insets do not
             // erase authored border pieces that the existing renderer can draw.
@@ -330,7 +334,7 @@ impl DialogueAssets {
                     bevy::image::ImageSampler::Descriptor(image_sampler(layer.repeats.is_some()));
                 decoded_images.insert(layer.image_key(), image);
             }
-            backdrops.push((rect, layers));
+            backdrops.push((name, rect, layers));
         }
         Ok(Self {
             receipts,
@@ -377,7 +381,7 @@ impl DialogueAssets {
         images: &Assets<Image>,
         materials: &mut Assets<BackdropImage>,
         show_text: bool,
-    ) -> Result<Entity, String> {
+    ) -> Result<(Entity, Option<Entity>), String> {
         let speaker = show_text
             .then(|| scene.speaker.as_utf8())
             .transpose()
@@ -397,7 +401,7 @@ impl DialogueAssets {
         {
             return Err("transmission image was removed".into());
         }
-        for (_, layers) in &self.backdrops {
+        for (_, _, layers) in &self.backdrops {
             for layer in layers {
                 if let Some(piece) = layer.piece {
                     let image = images
@@ -421,7 +425,32 @@ impl DialogueAssets {
                 Name::new("Campaign transmission"),
             ))
             .id();
-        for (rect, layers) in &self.backdrops {
+        let portrait_rect = self
+            .backdrops
+            .iter()
+            .find(|(name, _, _)| name == "CinematicPortraitCover")
+            .or_else(|| {
+                self.backdrops
+                    .iter()
+                    .find(|(name, _, _)| name == "CinematicPortraitBackground")
+            })
+            .map(|(_, rect, _)| *rect);
+        let mut portrait_slot = None;
+        for (name, rect, layers) in &self.backdrops {
+            if name == "CinematicPortraitCover"
+                && let Some(p_rect) = portrait_rect
+                && portrait_slot.is_none()
+            {
+                let slot = commands
+                    .spawn((
+                        node(p_rect),
+                        Pickable::IGNORE,
+                        Name::new("Campaign transmission portrait"),
+                    ))
+                    .id();
+                commands.entity(root).add_child(slot);
+                portrait_slot = Some(slot);
+            }
             for layer in layers {
                 let placed = Rect {
                     left: rect.left + layer.rect.left,
@@ -462,6 +491,19 @@ impl DialogueAssets {
                 let id = child.id();
                 commands.entity(root).add_child(id);
             }
+        }
+        if portrait_slot.is_none()
+            && let Some(p_rect) = portrait_rect
+        {
+            let slot = commands
+                .spawn((
+                    node(p_rect),
+                    Pickable::IGNORE,
+                    Name::new("Campaign transmission portrait"),
+                ))
+                .id();
+            commands.entity(root).add_child(slot);
+            portrait_slot = Some(slot);
         }
         if show_text {
             for (i, name) in [SPEAKER, DIALOGUE].into_iter().enumerate() {
@@ -534,7 +576,7 @@ impl DialogueAssets {
                 commands.entity(root).add_child(text);
             }
         }
-        Ok(root)
+        Ok((root, portrait_slot))
     }
 }
 
@@ -721,6 +763,7 @@ Frame "TEXT" "TestText" {
                             fonts,
                             images: image_map,
                             backdrops: vec![(
+                                "CinematicPortraitCover".into(),
                                 Rect {
                                     left: 0.,
                                     bottom: 0.,
@@ -741,7 +784,7 @@ Frame "TEXT" "TestText" {
                             )],
                             materials: Vec::new(),
                         };
-                        assets
+                        let (root, _) = assets
                             .paint(
                                 &mut commands,
                                 &scene_iter,
@@ -749,7 +792,8 @@ Frame "TEXT" "TestText" {
                                 &mut materials,
                                 show_text,
                             )
-                            .unwrap()
+                            .unwrap();
+                        root
                     },
                 )
                 .unwrap();
@@ -774,7 +818,7 @@ Frame "TEXT" "TestText" {
             );
             assert_eq!(
                 children.len(),
-                if show_text { 3 } else { 1 },
+                if show_text { 4 } else { 2 },
                 "show_text={show_text}"
             );
         }
@@ -792,5 +836,28 @@ Frame "TEXT" "TestText" {
         assert_eq!(n.top, percent(62.5));
         assert_eq!(n.width, percent(50.));
         assert_eq!(n.height, percent(25.));
+    }
+
+    #[test]
+    fn unequal_background_insets_follow_right_top_bottom_left_order() {
+        let size = Vec2::new(0.8, 0.14);
+        let bottom_border = background_inner_rect(
+            size,
+            Some(&[0.0, 0.01, 0.0, 0.0]),
+            "CinematicBottomBorder",
+        )
+        .unwrap();
+        assert_eq!(bottom_border.left, 0.0);
+        assert_eq!(bottom_border.bottom, 0.0);
+        assert!((bottom_border.width - 0.8).abs() < 1e-6);
+        assert!((bottom_border.height - 0.13).abs() < 1e-6);
+
+        let top_border =
+            background_inner_rect(size, Some(&[0.0, 0.0, 0.01, 0.0]), "CinematicTopBorder")
+                .unwrap();
+        assert_eq!(top_border.left, 0.0);
+        assert!((top_border.bottom - 0.01).abs() < 1e-6);
+        assert!((top_border.width - 0.8).abs() < 1e-6);
+        assert!((top_border.height - 0.13).abs() < 1e-6);
     }
 }
