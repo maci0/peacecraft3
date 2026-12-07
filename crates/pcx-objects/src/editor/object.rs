@@ -182,15 +182,26 @@ impl<'a> Record<'a> {
     /// has no cell there. All three are reportable (see
     /// [`super::report::Refusal`]).
     fn base_value(&self, fourcc: Fourcc) -> Option<StatValue<'a>> {
+        let def = self.editor.field(fourcc)?;
+        self.base_value_from_def(fourcc, def)
+    }
+
+    /// Same as [`Self::base_value`] with the def already resolved by the
+    /// caller, avoiding a second `fields_by_fourcc` lookup per field when
+    /// resolving a whole record.
+    pub(crate) fn base_value_from_def(
+        &self,
+        fourcc: Fourcc,
+        def: &'a FieldDef,
+    ) -> Option<StatValue<'a>> {
+        if !def.measured {
+            return None;
+        }
         if self
             .indexed_overrides
             .keys()
             .any(|(field, _)| *field == fourcc)
         {
-            return None;
-        }
-        let def = self.editor.field(fourcc)?;
-        if !def.measured {
             return None;
         }
         match &def.source {
@@ -288,6 +299,18 @@ impl<'a> Unit<'a> {
         match self.record.overrides.get(&fourcc) {
             Some(v) => Some(StatValue::Override(v)),
             None => self.record.base_value(fourcc),
+        }
+    }
+
+    /// [`Self::stat`] with the def already resolved by the caller.
+    pub fn stat_from_def(
+        &self,
+        fourcc: Fourcc,
+        def: &'a FieldDef,
+    ) -> Option<StatValue<'_>> {
+        match self.record.overrides.get(&fourcc) {
+            Some(v) => Some(StatValue::Override(v)),
+            None => self.record.base_value_from_def(fourcc, def),
         }
     }
 
@@ -471,6 +494,18 @@ impl<'a> Item<'a> {
         match self.record.overrides.get(&fourcc) {
             Some(v) => Some(StatValue::Override(v)),
             None => self.record.base_value(fourcc),
+        }
+    }
+
+    /// [`Self::stat`] with the def already resolved by the caller.
+    pub fn stat_from_def(
+        &self,
+        fourcc: Fourcc,
+        def: &'a FieldDef,
+    ) -> Option<StatValue<'_>> {
+        match self.record.overrides.get(&fourcc) {
+            Some(v) => Some(StatValue::Override(v)),
+            None => self.record.base_value_from_def(fourcc, def),
         }
     }
 

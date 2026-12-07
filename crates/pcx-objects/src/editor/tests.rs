@@ -1064,3 +1064,44 @@ fn a_table_that_is_not_sylk_is_refused() {
     let e = Editor::open(std::path::Path::new("."));
     assert!(e.is_err(), "no archives here");
 }
+
+#[test]
+fn fields_from_matches_filtered_fields() {
+    let Some(dir) = install() else { return };
+    let e = open(&dir);
+    for from in [
+        SlkId::UnitMetaData,
+        SlkId::AbilityMetaData,
+        SlkId::MiscMetaData,
+        SlkId::DoodadMetaData,
+    ] {
+        let got: Vec<_> = e.fields_from(from).iter().map(|f| f.fourcc).collect();
+        let want: Vec<_> = e
+            .fields()
+            .iter()
+            .filter(|f| f.from == from)
+            .map(|f| f.fourcc)
+            .collect();
+        assert_eq!(got, want, "fields_from({from:?}) equals filtered fields()");
+    }
+    assert!(e.fields_from(SlkId::UnitBalance).is_empty());
+}
+
+#[test]
+fn lowercase_fast_path_agrees_with_full_fold() {
+    let Some(dir) = install() else { return };
+    let e = open(&dir);
+    for rc in ["hfoo", "HFOO", "Hfoo", "Nman", "nman", "zzzz"] {
+        let lower = rc.to_lowercase();
+        assert_eq!(
+            e.row(SlkId::UnitBalance, rc).is_some(),
+            e.row(SlkId::UnitBalance, &lower).is_some(),
+            "row({rc})"
+        );
+        assert_eq!(
+            e.profile(rc).is_some(),
+            e.profile(&lower).is_some(),
+            "profile({rc})"
+        );
+    }
+}

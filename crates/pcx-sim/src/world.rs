@@ -8,7 +8,9 @@ use pcx_map::{
     GridAlignment, GridAlignmentError, GridDimensions, Map, MapInfo, Pathing, RandomUnit,
     UnitPlacement, Units,
 };
-use pcx_objects::editor::{Editor, FieldDef, FieldSource, ObjectKind, Overlay, SlkId, StatValue};
+use pcx_objects::editor::{
+    Editor, FieldDef, FieldSource, Item, ObjectKind, Overlay, SlkId, StatValue, Unit,
+};
 use pcx_objects::{Fourcc, Mod, Value};
 
 /// Supplied source identity, rather than an edition inferred from nearby files.
@@ -222,24 +224,32 @@ impl ObjectCatalog for MetadataCatalog<'_> {
             ObjectKind::Item => self.items,
             _ => return Err(ResolutionProblem::UnsupportedKind(kind)),
         };
-        let unit = overlay.unit(self.editor, name);
-        let item = overlay.item(self.editor, name);
-        let stat = |field| match kind {
-            ObjectKind::Unit => unit.stat(field),
-            ObjectKind::Item => item.stat(field),
-            _ => None,
-        };
         let modifications = overlay
             .new_object(name)
             .map(|(_, mods)| mods)
             .unwrap_or_else(|| overlay.on(name));
+        // Build only the overlay for the resolved kind; the other family's
+        // Unit/Item clone (every Mod value) was discarded unused.
+        enum Record<'e> {
+            Unit(Unit<'e>),
+            Item(Item<'e>),
+        }
+        let record = match kind {
+            ObjectKind::Unit => Record::Unit(overlay.unit(self.editor, name)),
+            ObjectKind::Item => Record::Item(overlay.item(self.editor, name)),
+            _ => unreachable!(),
+        };
+        // Indexed (selector-bearing) modifications are last-wins per field in
+        // the original rev().find(); precompute the winning entry per field
+        // once instead of rescanning the whole mod list for every field.
+        let mut indexed: BTreeMap<Fourcc, [u32; 2]> = BTreeMap::new();
+        for entry in modifications.iter().rev() {
+            if let Some(selectors) = entry.selectors {
+                indexed.entry(entry.field).or_insert(selectors);
+            }
+        }
         let mut fields = BTreeMap::new();
-        for metadata in self
-            .editor
-            .fields()
-            .iter()
-            .filter(|field| field.from == SlkId::UnitMetaData)
-        {
+        for metadata in self.editor.fields_from(SlkId::UnitMetaData) {
             let applicable = match &metadata.source {
                 FieldSource::Column { slk, .. } => match kind {
                     ObjectKind::Item => *slk == SlkId::ItemData,
@@ -260,14 +270,12 @@ impl ObjectCatalog for MetadataCatalog<'_> {
             if !applicable {
                 continue;
             }
-            let value = if let Some(selectors) = modifications
-                .iter()
-                .rev()
-                .find(|entry| entry.field == metadata.fourcc && entry.selectors.is_some())
-                .and_then(|entry| entry.selectors)
-            {
-                Err(FieldProblem::Indexed(selectors))
-            } else if let Some(value) = stat(metadata.fourcc) {
+            let value = if let Some(selectors) = indexed.get(&metadata.fourcc) {
+                Err(FieldProblem::Indexed(*selectors))
+            } else if let Some(value) = match &record {
+                Record::Unit(unit) => unit.stat_from_def(metadata.fourcc, metadata),
+                Record::Item(item) => item.stat_from_def(metadata.fourcc, metadata),
+            } {
                 Ok(match value {
                     StatValue::Cell(value) => FieldValue::Cell(value.to_owned()),
                     StatValue::Override(value) => FieldValue::Override(value.clone()),

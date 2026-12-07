@@ -513,6 +513,28 @@ impl Editor {
         &self.fields
     }
 
+    /// Fields read from one metadata table, in load order.
+    ///
+    /// `fields` is built table-by-table in `METADATA_SLK` order, so one
+    /// table's defs form a contiguous slice; callers that only need one
+    /// table (e.g. `UnitMetaData` during world import) avoid scanning all
+    /// defs per resolve.
+    pub fn fields_from(&self, from: SlkId) -> &[FieldDef] {
+        let order = |id: SlkId| {
+            meta::METADATA_SLK
+                .iter()
+                .position(|&x| x == id)
+                .unwrap_or(usize::MAX)
+        };
+        let lo = order(from);
+        if lo == usize::MAX {
+            return &[];
+        }
+        let start = self.fields.partition_point(|f| order(f.from) < lo);
+        let end = self.fields.partition_point(|f| order(f.from) <= lo);
+        if start >= end { &[] } else { &self.fields[start..end] }
+    }
+
     /// One field fourcc's definition.
     pub fn field(&self, fourcc: crate::Fourcc) -> Option<&FieldDef> {
         self.fields_by_fourcc.get(&fourcc).map(|&i| &self.fields[i])
@@ -525,7 +547,8 @@ impl Editor {
     /// is in the load code, and [`Editor::mixed_case_rawcodes`] counts the
     /// 91 that need it in `UnitBalance.slk` alone.
     pub fn row(&self, id: SlkId, rawcode: &str) -> Option<u32> {
-        self.rows.get(&id)?.get(&rawcode.to_lowercase()).copied()
+        let map = self.rows.get(&id)?;
+        get_lower(map, rawcode).copied()
     }
 
     /// The `.txt` profile section for a raw code, merged across every role.
@@ -533,7 +556,7 @@ impl Editor {
     /// Looked up case-insensitively: the files spell `Hamg` and `nmsc`, and a
     /// map overrides either case.
     pub fn profile(&self, rawcode: &str) -> Option<&ProfileSection> {
-        self.profiles.get(&rawcode.to_lowercase())
+        get_lower(&self.profiles, rawcode)
     }
 
     /// How many distinct raw codes a shipped `.txt` section is keyed by.
@@ -597,16 +620,21 @@ impl Editor {
     /// How many raw codes of a table differ in case from their lower-cased
     /// form — the reason [`Editor::row`] folds case.
     pub fn mixed_case_rawcodes(&self, id: SlkId) -> usize {
-        self.rawcodes(id)
-            .iter()
-            .filter(|s| *s != &s.to_lowercase())
-            .count()
+        self.spellings
+            .get(&id)
+            .map(|spellings| {
+                spellings
+                    .iter()
+                    .filter(|s| s.chars().any(|c| c.is_uppercase()))
+                    .count()
+            })
+            .unwrap_or_default()
     }
 
     /// The `[rawcode]` section of `Units\CommandFunc.txt`, the table that binds
     /// a command button (`CmdMove`, `CmdAttackGround`, …) to its icon.
     pub fn command(&self, rawcode: &str) -> Option<&ProfileSection> {
-        self.commands.get(&rawcode.to_lowercase())
+        get_lower(&self.commands, rawcode)
     }
 
     /// Every command-button raw code, in `CommandFunc.txt` order.
@@ -650,24 +678,20 @@ pub struct ProfileSection {
 
 impl ProfileSection {
     fn put(&mut self, key: &str, value: &str, file: &str) {
-        let k = key.to_lowercase();
-        match self.keys.get_mut(&k) {
-            Some(v) => {
-                v.push(value.to_string());
-            }
-            None => {
-                self.keys.insert(k.clone(), vec![value.to_string()]);
+        use std::collections::btree_map::Entry;
+        match self.keys.entry(key.to_lowercase()) {
+            Entry::Occupied(mut entry) => entry.get_mut().push(value.to_string()),
+            Entry::Vacant(entry) => {
+                let k = entry.key().clone();
                 self.origin.insert(k, file.to_string());
+                entry.insert(vec![value.to_string()]);
             }
         }
     }
 
     /// Every value a shipped file gave for a key, lower-cased.
     pub fn values(&self, key: &str) -> &[String] {
-        self.keys
-            .get(&key.to_lowercase())
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        get_lower(&self.keys, key).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// The first value shipped for `key`, if any.
@@ -700,7 +724,7 @@ impl ProfileSection {
 
     /// The file the first value came from.
     pub fn origin(&self, key: &str) -> Option<&str> {
-        self.origin.get(&key.to_lowercase()).map(String::as_str)
+        get_lower(&self.origin, key).map(String::as_str)
     }
 }
 
@@ -750,7 +774,7 @@ fn parse_txt(
         let k = key.to_lowercase();
         keys_seen.insert(k.clone());
         let section = profiles.get_mut(&current).expect("section exists");
-        let before = section.values(&k).first().cloned();
+        let before = section.values(&k).first().map(String::clone);
         section.put(&k, value, file);
         if let Some(b) = before
             && b != value
@@ -758,6 +782,18 @@ fn parse_txt(
             duplicates.push((current.clone(), k));
         }
     }
+}
+
+/// Case-insensitive lookup in a map keyed by lower-cased strings.
+///
+/// Fast path returns the borrowed key without allocating when it is already
+/// lower-case (the common case for raw codes and profile keys); only
+/// mixed-case inputs pay for a temporary lower-cased allocation.
+fn get_lower<'a, V>(map: &'a BTreeMap<String, V>, key: &str) -> Option<&'a V> {
+    if key.is_ascii() && key.bytes().all(|b| !b.is_ascii_uppercase()) {
+        return map.get(key);
+    }
+    map.get(&key.to_lowercase())
 }
 
 pub mod ally_color;
