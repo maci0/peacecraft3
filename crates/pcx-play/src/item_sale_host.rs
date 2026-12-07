@@ -201,7 +201,10 @@ impl ObjectHost {
         for (trigger, filter, event) in triggers {
             events.push((trigger, self.resolve_event_filter(filter)?, event));
         }
-        let debit = self.prepare_gold_debit_reserving(owner, price, events.len())?;
+        let debit = match self.prepare_gold_debit_reserving(owner, price, events.len())? {
+            Some(debit) => debit,
+            None => return Ok(PurchaseOutcome::Refused(PurchaseRefusal::InsufficientGold)),
+        };
 
         // The only fallible write: creation checks every budget before it allocates.
         let item_handle = self.create_item_record(item, shop_x, shop_y, Some((buyer, slot)))?;

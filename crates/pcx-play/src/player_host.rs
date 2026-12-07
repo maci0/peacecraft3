@@ -1938,11 +1938,14 @@ impl ObjectHost {
         player: HandleId,
         price: i32,
         pending: usize,
-    ) -> Result<GoldDebit, Error> {
+    ) -> Result<Option<GoldDebit>, Error> {
         let fail = |reason| {
             self.inner
                 .error(GET_PLAYER_STATE, Failure::PlayerState(reason))
         };
+        if price < 0 {
+            return Err(fail("negative gold price"));
+        }
         let at = self.player_index(&Value::Handle(player), GET_PLAYER_STATE)?;
         let state = self.source_constant_enumerand("PLAYER_STATE_RESOURCE_GOLD", "playerstate")?;
         let current = self
@@ -1951,6 +1954,9 @@ impl ObjectHost {
         let next = current
             .checked_sub(price)
             .ok_or_else(|| fail("gold debit overflow"))?;
+        if next < 0 {
+            return Ok(None);
+        }
         let players = self.players.as_mut().ok_or_else(|| fail("not admitted"))?;
         let number = players.rows[at].number;
         let resources = players
@@ -1968,13 +1974,13 @@ impl ObjectHost {
                 .map_err(|_| fail("resource row capacity"))?;
         }
         let change = self.prepare_player_state_change_reserving(player, state, next, pending)?;
-        Ok(GoldDebit {
+        Ok(Some(GoldDebit {
             number,
             state,
             index,
             next,
             change,
-        })
+        }))
     }
 
     /// Writes a prepared debit and commits the reserved player-state change.

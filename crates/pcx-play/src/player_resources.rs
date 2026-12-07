@@ -707,13 +707,9 @@ impl Rules {
             .tier(food, version)
     }
     pub(crate) fn money(&self, value: i32) -> i32 {
-        let raw = value.wrapping_mul(self.money_scale);
-        let raw = if raw as u32 > self.money_maximum as u32 {
-            if raw < 0 { 0 } else { self.money_maximum }
-        } else {
-            raw
-        };
-        raw / self.money_scale
+        let raw = i64::from(value) * i64::from(self.money_scale);
+        let raw = raw.clamp(0, i64::from(self.money_maximum));
+        (raw / i64::from(self.money_scale)) as i32
     }
     pub(crate) fn gathered(&self, value: i32) -> i32 {
         self.gathered_value(value.wrapping_mul(self.gathered_scale))
@@ -1135,6 +1131,9 @@ pub(crate) mod fixture {
         assert_eq!(rules.gathered(117), 117);
         assert_eq!(rules.gathered_value(18), 1);
         assert_eq!(rules.gathered_value(-10), 429_496_728);
+        assert_eq!(rules.money(-1), 0);
+        assert_eq!(rules.money(1_431_655_765), 100);
+        assert_eq!(rules.money(2_147_483_647), 100);
         for at in [
             0x280,
             0x300,
