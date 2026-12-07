@@ -231,6 +231,17 @@ pub(crate) fn select_hero(app: &mut App) -> HandleId {
     )
 }
 
+fn call_native(app: &mut App, name: &str, args: &[Value]) {
+    use pcx_script::Host;
+    app.world_mut()
+        .resource_mut::<MapScriptSession<MapStartupHost>>()
+        .host()
+        .unwrap()
+        .objects_mut()
+        .native(name, args)
+        .unwrap();
+}
+
 fn move_hero_near(app: &mut App, hero: HandleId) {
     app.world_mut().resource_scope(
         |world, mut input: Mut<crate::campaign_input::CampaignInput>| {
@@ -348,14 +359,7 @@ fn check_human01_music_sink(check_seek: bool) {
         "no music track began within {SINK_BATCHES} batches"
     );
     if check_seek {
-        use pcx_script::Host;
-        app.world_mut()
-            .resource_mut::<MapScriptSession<MapStartupHost>>()
-            .host()
-            .unwrap()
-            .objects_mut()
-            .native("SetThematicMusicPlayPosition", &[Value::Int(37)])
-            .unwrap();
+        call_native(&mut app, "SetThematicMusicPlayPosition", &[Value::Int(37)]);
         app.update();
         let world = app.world_mut();
         let mut sinks = world.query_filtered::<&AudioSink, With<CampaignMusic>>();
@@ -372,7 +376,6 @@ fn check_human01_music_sink(check_seek: bool) {
 #[test]
 #[ignore = "requires unchanged Human01 via PCX_NATIVE_CHAPTER_* and isolated display/null audio"]
 fn human01_thematic_ex_seek_restart_and_retirement_reach_audio_entities() {
-    use pcx_script::Host;
     let mut app = crate::native_campaign::tests::started_app();
     crate::campaign_audio::install(&mut app);
     app.init_resource::<crate::menu_settings::Backend>();
@@ -390,16 +393,7 @@ fn human01_thematic_ex_seek_restart_and_retirement_reach_audio_entities() {
         let (entity, track) = tracks.single(world).unwrap();
         (entity, track.member.clone())
     };
-    let call = |app: &mut App, name, args: &[Value]| {
-        app.world_mut()
-            .resource_mut::<MapScriptSession<MapStartupHost>>()
-            .host()
-            .unwrap()
-            .objects_mut()
-            .native(name, args)
-            .unwrap();
-    };
-    call(
+    call_native(
         &mut app,
         "PlayThematicMusicEx",
         &[Value::Str(path.clone().into()), Value::Int(9580)],
@@ -415,7 +409,7 @@ fn human01_thematic_ex_seek_restart_and_retirement_reach_audio_entities() {
         assert_eq!(settings.start_position, Some(Duration::from_millis(9580)));
         entity
     };
-    call(
+    call_native(
         &mut app,
         "SetThematicMusicPlayPosition",
         &[Value::Int(2401)],
@@ -428,7 +422,7 @@ fn human01_thematic_ex_seek_restart_and_retirement_reach_audio_entities() {
             .start_position,
         Some(Duration::from_millis(2401))
     );
-    call(&mut app, "PlayThematicMusic", &[Value::Str(path.into())]);
+    call_native(&mut app, "PlayThematicMusic", &[Value::Str(path.into())]);
     let initial = app
         .world_mut()
         .resource_mut::<MapScriptSession<MapStartupHost>>()
@@ -450,7 +444,7 @@ fn human01_thematic_ex_seek_restart_and_retirement_reach_audio_entities() {
             .start_position,
         initial
     );
-    call(&mut app, "EndThematicMusic", &[]);
+    call_native(&mut app, "EndThematicMusic", &[]);
     app.update();
     app.insert_resource(MapScriptSession::<MapStartupHost>::default());
     app.update();
@@ -496,7 +490,6 @@ pub(crate) fn selected_regular_volume_rules() -> pcx_play::playercolor_host::Reg
 fn human01_regular_volume_updates_live_sink_future_track_and_preserves_thematic() {
     use crate::menu_audio::RegularMusicGain;
     use bevy::ecs::system::RunSystemOnce;
-    use pcx_script::Host;
     assert_null_audio_environment();
     let mut app = crate::native_campaign::tests::started_app();
     app.add_plugins((
@@ -513,15 +506,6 @@ fn human01_regular_volume_updates_live_sink_future_track_and_preserves_thematic(
             break;
         }
     }
-    let call = |app: &mut App, name, args: &[Value]| {
-        app.world_mut()
-            .resource_mut::<MapScriptSession<MapStartupHost>>()
-            .host()
-            .unwrap()
-            .objects_mut()
-            .native(name, args)
-            .unwrap();
-    };
     let theme_path = {
         let world = app.world_mut();
         let (track, sink, regular) = world
@@ -532,7 +516,7 @@ fn human01_regular_volume_updates_live_sink_future_track_and_preserves_thematic(
         assert!(!sink.is_paused() && !sink.empty());
         track.member.clone()
     };
-    call(&mut app, "SetMusicVolume", &[Value::Int(0)]);
+    call_native(&mut app, "SetMusicVolume", &[Value::Int(0)]);
     app.update();
     app.world_mut()
         .run_system_once(crate::menu_audio::apply_user_volume)
@@ -546,8 +530,8 @@ fn human01_regular_volume_updates_live_sink_future_track_and_preserves_thematic(
         assert!(regular.is_none());
         assert_eq!(sink.volume(), bevy::audio::Volume::Linear(1.0));
     }
-    call(&mut app, "EndThematicMusic", &[]);
-    call(
+    call_native(&mut app, "EndThematicMusic", &[]);
+    call_native(
         &mut app,
         "SetMapMusic",
         &[
@@ -573,7 +557,7 @@ fn human01_regular_volume_updates_live_sink_future_track_and_preserves_thematic(
         assert!(!sink.is_paused() && !sink.empty());
         (entity, gain.request.rules.maximum_level())
     };
-    call(
+    call_native(
         &mut app,
         "SetMusicVolume",
         &[Value::Int(i32::try_from(maximum).unwrap())],
@@ -594,10 +578,10 @@ fn human01_regular_volume_updates_live_sink_future_track_and_preserves_thematic(
         assert_eq!(sink.volume(), bevy::audio::Volume::Linear(expected));
         assert_ne!(expected, 0.5);
     }
-    call(&mut app, "SetMusicVolume", &[Value::Int(0)]);
-    call(&mut app, "ClearMapMusic", &[]);
+    call_native(&mut app, "SetMusicVolume", &[Value::Int(0)]);
+    call_native(&mut app, "ClearMapMusic", &[]);
     app.update();
-    call(
+    call_native(
         &mut app,
         "SetMapMusic",
         &[
@@ -623,7 +607,7 @@ fn human01_regular_volume_updates_live_sink_future_track_and_preserves_thematic(
         assert_eq!(sink.volume(), bevy::audio::Volume::Linear(0.0));
         assert!(!sink.is_paused() && !sink.empty());
     }
-    call(
+    call_native(
         &mut app,
         "PlayThematicMusic",
         &[Value::Str(theme_path.into())],

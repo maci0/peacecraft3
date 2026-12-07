@@ -235,6 +235,15 @@ fn origin(ordinal: usize, archive: &MpqArchive) -> ArchiveOrigin {
     }
 }
 
+fn matching(archives: &[MpqArchive], key: &str) -> Vec<ArchiveOrigin> {
+    archives
+        .iter()
+        .enumerate()
+        .filter(|(_, archive)| contains(archive, key))
+        .map(|(ordinal, archive)| origin(ordinal, archive))
+        .collect()
+}
+
 fn priority_winner(candidates: &[ArchiveOrigin]) -> Option<usize> {
     if candidates.len() < 2 {
         return None;
@@ -308,12 +317,7 @@ pub fn read_checked(
             },
         }));
     }
-    let candidates = archives
-        .iter()
-        .enumerate()
-        .filter(|(_, archive)| contains(archive, &key))
-        .map(|(ordinal, archive)| origin(ordinal, archive))
-        .collect::<Vec<_>>();
+    let candidates = matching(archives, &key);
     if candidates.is_empty() {
         Ok(None)
     } else {
@@ -336,12 +340,7 @@ pub fn extract_fallible(
 ) -> Result<Option<AssetRead>, ReadError> {
     let key = key(path)?;
     let member = key.replace('/', "\\");
-    let candidates = archives
-        .iter()
-        .enumerate()
-        .filter(|(_, archive)| contains(archive, &key))
-        .map(|(ordinal, archive)| origin(ordinal, archive))
-        .collect::<Vec<_>>();
+    let candidates = matching(archives, &key);
     let selected = priority_winner(&candidates);
     let mut found: Option<AssetRead> = None;
     for (ordinal, archive) in archives.iter_mut().enumerate() {
@@ -417,12 +416,7 @@ pub fn read_bounded(
     }
     let key = key(path)?;
     let member = key.replace('/', "\\");
-    let matching_archives = archives
-        .iter()
-        .enumerate()
-        .filter(|(_, archive)| contains(archive, &key))
-        .map(|(ordinal, archive)| origin(ordinal, archive))
-        .collect::<Vec<_>>();
+    let matching_archives = matching(archives, &key);
     let selected = priority_winner(&matching_archives);
     let budget = pcx_mpq::ExtractionBudget {
         max_raw_packed_bytes: policy.extraction.max_raw_packed_bytes,
