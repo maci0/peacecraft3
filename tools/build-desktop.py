@@ -93,6 +93,37 @@ def _target_feature_enables(value):
 # later -C target-cpu=generic pin shadows but does not refuse them.
 SHIPPED_WASM_FORBIDDEN_FEATURES = ("simd128", "atomics")
 
+# Features a generic build must not gain from ambient flags on any target.
+# `-C target-feature=+avx2` (or +fma) survives the appended
+# `-C target-cpu=generic` pin -- features compose, they do not shadow --
+# so the pin alone raises the shipped level and widens auto-vectorized
+# lanes (and turns on FMA contraction) on builds that claim to ship
+# generic. Refuse every enable above the generic baseline; the pin
+# stays the only statement of the shipped level.
+SHIPPED_FORBIDDEN_FEATURES = SHIPPED_WASM_FORBIDDEN_FEATURES
+
+# Features already enabled by `target-cpu=generic` on every shipped
+# target family where the name parses. An ambient enable naming one
+# cannot widen the shipped level; anything else (+avx2, +fma,
+# +simd128, +neon, ...) can, so it is refused. When in doubt, refuse:
+# a redundant enable rejected costs a rebuild flag, a widened level
+# faults on older shipped CPUs.
+_GENERIC_BASELINE = {
+    "x86_64": frozenset({"fxsr", "sse", "sse2"}),
+    "wasm32": frozenset({"bulk-memory", "multivalue", "mutable-globals", "sign-ext"}),
+}
+_WIDENING_FEATURES = frozenset({
+    "aes", "atomics", "avx", "avx2", "avx512bw", "avx512f", "bmi", "bmi2",
+    "crc", "fma", "fp", "lzcnt", "neon", "popcnt", "sha2", "simd128",
+    "sse3", "sse4.1", "sse4.2", "ssse3",
+})
+
+
+def _is_generic_baseline_feature(feature):
+    if feature in _WIDENING_FEATURES:
+        return False
+    return any(feature in feats for feats in _GENERIC_BASELINE.values())
+
 
 def shipped_rustflags(environment):
     """Rustflags for a shipped build: -Dwarnings plus the pinned level.
@@ -100,9 +131,10 @@ def shipped_rustflags(environment):
     Any ambient target-cpu other than the shipped level (native, a named
     host CPU) would silently raise the shipped level, so refuse it
     instead of appending a second, shadowed flag. Ambient enables of
-    shipped-forbidden wasm features (`+simd128`, `+atomics`) are refused
-    the same way: appending the generic pin afterwards would leave the
-    wider feature in force.
+    shipped-forbidden features (`+simd128`, `+atomics`, and on native
+    targets any `+feature` above the generic baseline such as `+avx2`
+    or `+fma`) are refused the same way: appending the generic pin
+    afterwards would leave the wider feature in force.
     """
     for source, value in (
         ("CARGO_ENCODED_RUSTFLAGS", environment.get("CARGO_ENCODED_RUSTFLAGS")),
@@ -115,7 +147,7 @@ def shipped_rustflags(environment):
                     f"target-cpu={SHIPPED_TARGET_CPU}"
                 )
         for feature in _target_feature_enables(value):
-            if feature in SHIPPED_WASM_FORBIDDEN_FEATURES:
+            if feature in SHIPPED_FORBIDDEN_FEATURES or not _is_generic_baseline_feature(feature):
                 raise RuntimeError(
                     f"{source} enables -C target-feature=+{feature}; shipped "
                     f"builds pin target-cpu={SHIPPED_TARGET_CPU} without it"
@@ -181,6 +213,8 @@ def self_test():
     # Shipped level: pinned generic, ambient native/host CPUs refused.
     probe = shipped_rustflags({})
     assert "target-cpu=generic" in probe and "-Dwarnings" in probe, probe
+    # Baseline enables cannot widen the level and stay accepted.
+    assert "+sse2" in shipped_rustflags({"RUSTFLAGS": "-C target-feature=+sse2"})
     assert shipped_rustflags({"RUSTFLAGS": "-C target-cpu=generic"}).count(
         "target-cpu=generic") == 2
     for hostile in (
@@ -196,6 +230,13 @@ def self_test():
         {"CARGO_ENCODED_RUSTFLAGS": "--codegen\x1ftarget-cpu=native"},
         {"RUSTFLAGS": "--codegen=target-feature=+simd128"},
         {"RUSTFLAGS": "--codegen target-feature=+atomics"},
+        # Compose-around-the-pin bypass: features survive a later generic
+        # pin, so +avx2/+fma would raise the shipped level despite it.
+        {"RUSTFLAGS": "-C target-feature=+avx2"},
+        {"RUSTFLAGS": "-C target-feature=+fma"},
+        {"RUSTFLAGS": "-C target-feature=+avx2,+fma"},
+        {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+avx512f"},
+        {"RUSTFLAGS": "--codegen=target-feature=+sse4.2"},
     ):
         try:
             shipped_rustflags(hostile)

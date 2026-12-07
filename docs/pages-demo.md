@@ -98,8 +98,11 @@ The shipped browser level is `-C target-cpu=generic` for
 example `-C target-feature=+simd128`) silently raises the level and the
 module faults in browsers without that proposal. Refuse any ambient
 `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` naming `target-cpu` or a
-`target-feature` enable of `simd128`/`atomics` before building; a
-`generic` pin alone would shadow, not refuse, the wider level.
+`target-feature` enable (`simd128`/`atomics` here, any feature above
+the generic baseline on native targets, e.g. `+avx2`/`+fma`) before
+building; a `generic` pin alone would shadow, not refuse, the wider
+level -- target features compose around the pin instead of being
+shadowed by it.
 
 ```sh
 # Refuses ambient target-cpu/target-feature raises via shipped_rustflags():

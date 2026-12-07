@@ -11,8 +11,10 @@ Every shipped build pins `-C target-cpu=generic` — the shipped
 instruction-set level for all four targets — so a binary tested on a build
 runner cannot require that runner's CPU. An ambient `RUSTFLAGS` or
 `CARGO_ENCODED_RUSTFLAGS` naming any other target-cpu (for example
-`native`) makes the build helper refuse rather than silently raise the
-shipped level.
+`native`), or enabling any target feature above the generic baseline
+(for example `+avx2`, `+fma`, `+simd128`), makes the build helper
+refuse rather than silently raise the shipped level: features compose
+around the generic pin instead of being shadowed by it.
 
 | OS | CPU | Rust target | GitHub runner | Download |
 | --- | --- | --- | --- | --- |
