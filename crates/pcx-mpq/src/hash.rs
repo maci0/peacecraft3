@@ -53,14 +53,31 @@ pub struct HashResult {
     pub name2: u32,
 }
 
+fn hash_normalized<'a>(bytes: &'a [u8], seed_slice: u32) -> u32 {
+    // Hash in place: '/' is fed as '\\', exactly the normalised form WC3
+    // stores, without allocating a copy of the path per lookup.
+    let t = table();
+    let base = ((seed_slice << 8) as usize) % TABLE_ENTRIES;
+    let mut seed1: u32 = 0x7FED_7FED;
+    let mut seed2: u32 = 0xEEEE_EEEE;
+    for &b in bytes {
+        let c = if b == b'/' { b'\\' } else { b }.to_ascii_uppercase() as usize;
+        seed1 = t[base + c] ^ seed1.wrapping_add(seed2);
+        seed2 = (c as u32)
+            .wrapping_add(seed1)
+            .wrapping_add(seed2)
+            .wrapping_add(seed2 << 5)
+            .wrapping_add(3);
+    }
+    seed1
+}
+
 /// Hash a path. MPQ names are ASCII and case-insensitive; the path separator is
 /// normalised to `\` before hashing because that is what WC3 stores internally.
 pub fn hash_string(name: &str) -> HashResult {
-    let normalized = name.replace('/', "\\");
-    let bytes = normalized.as_bytes();
     HashResult {
-        name1: hash_bytes(bytes, SEED_NAME1),
-        name2: hash_bytes(bytes, SEED_NAME2),
+        name1: hash_normalized(name.as_bytes(), SEED_NAME1),
+        name2: hash_normalized(name.as_bytes(), SEED_NAME2),
     }
 }
 
@@ -72,8 +89,19 @@ pub fn hash_string_both(name: &str) -> (u32, u32) {
 
 /// The slot a lookup for `name` starts at, in a table of `entries` slots.
 pub fn start_slot(name: &str, entries: usize) -> usize {
-    let normalized = name.replace('/', "\\");
-    (hash_bytes(normalized.as_bytes(), SEED_INDEX) as usize) % entries
+    (hash_normalized(name.as_bytes(), SEED_INDEX) as usize) % entries
+}
+
+/// Start slot for a lookup whose `(name1, name2)` are already known, plus those
+/// hashes and the index hash, in one allocation-free pass.
+pub(crate) fn start_slot_and_hashes(name: &str, entries: usize) -> (usize, u32, u32) {
+    let bytes = name.as_bytes();
+    let slot = (hash_normalized(bytes, SEED_INDEX) as usize) % entries;
+    (
+        slot,
+        hash_normalized(bytes, SEED_NAME1),
+        hash_normalized(bytes, SEED_NAME2),
+    )
 }
 
 /// Key used to decrypt the hash table.

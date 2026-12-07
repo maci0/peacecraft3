@@ -168,11 +168,13 @@ impl ContentSource for MpqSource {
         let mut archive = self.archive.lock().map_err(|_| SourceError::Unavailable {
             detail: "MPQ reader lock is poisoned".into(),
         })?;
-        let declared_length = archive
+        let block = *archive
             .find_block(&mapping.member)
-            .ok_or_else(|| invalid("declared MPQ block disappeared"))?
-            .file_size as u64;
-        let bytes = archive.extract(&mapping.member).map_err(invalid)?;
+            .ok_or_else(|| invalid("declared MPQ block disappeared"))?;
+        let declared_length = block.file_size as u64;
+        let bytes = archive
+            .extract_block(&mapping.member, block)
+            .map_err(invalid)?;
         Ok(Some(SourceContent {
             bytes,
             declared_length,
@@ -193,13 +195,13 @@ impl ContentSource for MpqSource {
         })?;
         let imported = archive.codec_table();
         let codec = huffman.as_ref().or(imported.as_deref());
-        let bytes = archive
-            .extract_bounded(&mapping.member, budget, codec)
-            .map_err(|source| SourceError::MpqExtraction(Box::new(source)))?;
-        let declared_length = archive
+        let block = *archive
             .find_block(&mapping.member)
-            .ok_or_else(|| invalid("declared MPQ block disappeared"))?
-            .file_size as u64;
+            .ok_or_else(|| invalid("declared MPQ block disappeared"))?;
+        let declared_length = block.file_size as u64;
+        let bytes = archive
+            .extract_bounded_selected(&mapping.member, block, budget, codec)
+            .map_err(|source| SourceError::MpqExtraction(Box::new(source)))?;
         Ok(Some(SourceContent {
             declared_length,
             bytes,

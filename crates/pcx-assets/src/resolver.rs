@@ -165,7 +165,12 @@ pub struct Resolver {
     overrides: Option<OverrideDirectory>,
     archives: Vec<MountedArchive>,
     paths: BTreeSet<AssetPath>,
-    preloaded: Mutex<BTreeMap<AssetPath, ResolvedAsset>>,
+    preloaded: Mutex<PreloadCache>,
+}
+
+struct PreloadCache {
+    entries: BTreeMap<AssetPath, ResolvedAsset>,
+    bytes: usize,
 }
 
 impl Resolver {
@@ -242,7 +247,10 @@ impl Resolver {
             overrides,
             archives: mounted,
             paths,
-            preloaded: Mutex::new(BTreeMap::new()),
+            preloaded: Mutex::new(PreloadCache {
+                entries: BTreeMap::new(),
+                bytes: 0,
+            }),
         })
     }
 
@@ -310,13 +318,11 @@ impl Resolver {
             .preloaded
             .lock()
             .map_err(|_| Error::PreloadCache("poisoned"))?;
-        if !cache.contains_key(&asset.path) {
+        if !cache.entries.contains_key(&asset.path) {
             // Application memory ceilings, unrelated to authored preload timeouts.
-            if cache.len() >= 4096
+            if cache.entries.len() >= 4096
                 || cache
-                    .values()
-                    .map(|a| a.bytes.len())
-                    .sum::<usize>()
+                    .bytes
                     .checked_add(bytes)
                     .is_none_or(|n| n > 128 << 20)
             {
@@ -324,7 +330,8 @@ impl Resolver {
                     "asset count or retained byte budget exceeded",
                 ));
             }
-            cache.insert(asset.path.clone(), asset);
+            cache.bytes += bytes;
+            cache.entries.insert(asset.path.clone(), asset);
         }
         Ok(bytes)
     }
@@ -334,10 +341,7 @@ impl Resolver {
             .preloaded
             .lock()
             .map_err(|_| Error::PreloadCache("poisoned"))?;
-        Ok((
-            cache.len(),
-            cache.values().map(|asset| asset.bytes.len()).sum(),
-        ))
+        Ok((cache.entries.len(), cache.bytes))
     }
     /// Release retained archive winners and return their prior count and byte total.
     pub fn release_preloaded(&self) -> Result<(usize, usize), Error> {
@@ -345,11 +349,9 @@ impl Resolver {
             .preloaded
             .lock()
             .map_err(|_| Error::PreloadCache("poisoned"))?;
-        let usage = (
-            cache.len(),
-            cache.values().map(|asset| asset.bytes.len()).sum(),
-        );
-        cache.clear();
+        let usage = (cache.entries.len(), cache.bytes);
+        cache.entries.clear();
+        cache.bytes = 0;
         Ok(usage)
     }
     #[cfg_attr(
@@ -371,6 +373,7 @@ impl Resolver {
             .preloaded
             .lock()
             .map_err(|_| Error::PreloadCache("poisoned"))?
+            .entries
             .get(&path)
         {
             if let Some(limit) = limit

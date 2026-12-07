@@ -546,12 +546,11 @@ impl MpqArchive {
     /// Uses the Storm probe order: start at `hash(name, 0) % entries`, then walk
     /// forward until an unpopulated slot ends the chain.
     pub fn find_block(&self, path: &str) -> Option<&BlockEntry> {
-        let (name1, name2) = hash::hash_string_both(path);
         if self.hashes.is_empty() {
             return None;
         }
         let n = self.hashes.len();
-        let mut slot = hash::start_slot(path, n);
+        let (mut slot, name1, name2) = hash::start_slot_and_hashes(path, n);
         for _ in 0..n {
             let e = &self.hashes[slot];
             if e.is_unpopulated() {
@@ -645,6 +644,15 @@ impl MpqArchive {
         let block = *self
             .find_block(path)
             .ok_or_else(|| Error::NotFound(path.to_string()))?;
+        self.extract_located(path, block)
+    }
+
+    /// Extract a member whose block was already located by the caller.
+    pub fn extract_block(&mut self, path: &str, block: BlockEntry) -> Result<Vec<u8>, Error> {
+        self.extract_located(path, block)
+    }
+
+    fn extract_located(&mut self, path: &str, block: BlockEntry) -> Result<Vec<u8>, Error> {
         if block.file_size > MAX_UNBOUNDED_DECODED_BYTES {
             return Err(Error::Unsupported(
                 "member decoded size exceeds the unbounded extraction ceiling; use extract_bounded",

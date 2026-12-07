@@ -40,8 +40,7 @@ pub(crate) fn selected_block(
     if hashes.is_empty() {
         return Ok(None);
     }
-    let (name1, name2) = crate::hash::hash_string_both(member);
-    let mut slot = crate::hash::start_slot(member, hashes.len());
+    let (mut slot, name1, name2) = crate::hash::start_slot_and_hashes(member, hashes.len());
     let mut selected = None;
     for _ in 0..hashes.len() {
         let entry = &hashes[slot];
@@ -87,6 +86,36 @@ impl MpqArchive {
         budget: ExtractionBudget,
         huffman: Option<&huffman::HuffmanTable>,
     ) -> Result<Vec<u8>, ExtractionError> {
+        let block = selected_block(&self.hashes, &self.blocks, member)
+            .map_err(|error| match error {
+                SelectionError::Mpq(error) => ExtractionError {
+                    archive: self.path.clone(),
+                    member: member.into(),
+                    cause: Box::new(ExtractionCause::Mpq(error)),
+                },
+                SelectionError::Ambiguous { count } => ExtractionError {
+                    archive: self.path.clone(),
+                    member: member.into(),
+                    cause: Box::new(ExtractionCause::Ambiguous { count }),
+                },
+            })?
+            .ok_or_else(|| ExtractionError {
+                archive: self.path.clone(),
+                member: member.into(),
+                cause: Box::new(ExtractionCause::Mpq(Error::NotFound(member.into()))),
+            })?;
+        self.extract_bounded_selected(member, block, budget, huffman)
+    }
+
+    /// Bounded extraction for a block the caller proved unique for `member`
+    /// (ambiguity scan already done). Skips the second hash-table probe.
+    pub fn extract_bounded_selected(
+        &mut self,
+        member: &str,
+        block: BlockEntry,
+        budget: ExtractionBudget,
+        huffman: Option<&huffman::HuffmanTable>,
+    ) -> Result<Vec<u8>, ExtractionError> {
         let archive = self.path.clone();
         let context = |cause| ExtractionError {
             archive: archive.clone(),
@@ -110,14 +139,9 @@ impl MpqArchive {
         }
         let sector_size = checked::sector_size(h)
             .ok_or_else(|| unsupported("sector size is not a nonzero u32"))?;
-        let block = selected_block(&self.hashes, &self.blocks, member)
-            .map_err(|error| match error {
-                SelectionError::Mpq(error) => context(ExtractionCause::Mpq(error)),
-                SelectionError::Ambiguous { count } => {
-                    context(ExtractionCause::Ambiguous { count })
-                }
-            })?
-            .ok_or_else(|| context(ExtractionCause::Mpq(Error::NotFound(member.into()))))?;
+        if !block.exists() {
+            return Err(unsupported("matching member block is not a readable existing file"));
+        }
         let source = archive.to_string_lossy();
         let packed = checked::check_bytes(
             &source,
