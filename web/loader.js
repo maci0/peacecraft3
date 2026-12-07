@@ -371,10 +371,24 @@ document.getElementById('archives').addEventListener('change', async ev => {
   await importLooseFiles(retainedLooseFiles);
   ev.target.value = '';
 });
+let looseImportActive = false;
 async function importLooseFiles(files) {
   if (demoOnly) {
     if (isoBusy || !files.length) return;
   } else if (!files.length) return;
+  // Set synchronously before the first await: isoBusy is only raised later
+  // (demoOnly branch after the module load, prepareTransaction for checked
+  // imports), so a second picker change in between could start a concurrent
+  // import interleaving add_archive/stage calls into one committed set.
+  if (looseImportActive) return;
+  looseImportActive = true;
+  try {
+    return await importLooseFilesLocked(files);
+  } finally {
+    looseImportActive = false;
+  }
+}
+async function importLooseFilesLocked(files) {
   let classifyLocalArchiveSelection, importLocalArchives, localClientInputError;
   try { ({ classifyLocalArchiveSelection, importLocalArchives, localClientInputError } = await loadLocalArchives()); }
   catch (error) { fail('local archives module', error); return; }
