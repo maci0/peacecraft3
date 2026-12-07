@@ -821,9 +821,8 @@ impl ObjectHost {
         let declared = self
             .inner
             .program
-            .globals()
-            .iter()
-            .find(|g| g.name == global && g.is_constant && !g.array && g.ty.kind.name() == kind)
+            .global(global)
+            .filter(|g| g.is_constant && !g.array && g.ty.kind.name() == kind)
             .ok_or_else(|| fail("missing selected constant"))?;
         let Some(Expr::Call { callee, args, .. }) = &declared.init else {
             return Err(fail("expected conversion initializer"));
@@ -833,8 +832,8 @@ impl ObjectHost {
         };
         let admitted = self
             .inner
-            .conversions()
-            .find(|c| c.name == conversion.as_str() && c.kind == kind)
+            .conversion(conversion.as_str())
+            .filter(|c| c.kind == kind)
             .ok_or_else(|| fail("conversion is not admitted"))?;
         let mut work = 4096;
         let value = crate::playercolor_host::integer(arg, 64, &mut work)

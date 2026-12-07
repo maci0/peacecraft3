@@ -685,6 +685,9 @@ impl EnumHost {
     pub fn conversions(&self) -> impl Iterator<Item = &Conversion> {
         self.conversions.values()
     }
+    pub fn conversion(&self, name: &str) -> Option<&Conversion> {
+        self.conversions.get(name)
+    }
     pub fn domain(&self) -> impl Iterator<Item = i32> + '_ {
         self.conversions
             .get(NATIVE)
