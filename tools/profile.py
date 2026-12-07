@@ -38,6 +38,14 @@ def snapshot_captures(directory):
     return {str(path): path.stat().st_mtime for path in Path(directory).glob('*.rgp')}
 
 
+def capture_verdict(app_returncode, before, after):
+    """Exit code for a gpu run: app failure stays failure; a clean app exit
+    with no capture written is also failure, never success."""
+    if app_returncode != 0:
+        return app_returncode
+    return 0 if new_captures(before, after) else 1
+
+
 def doctor():
     tools = {name: locate(name) for name in
              ['perf', 'valgrind', 'rocprofv3', 'rocpd', 'vulkaninfo', 'RadeonGPUProfiler', 'RGP']}
@@ -47,7 +55,8 @@ def doctor():
     if tools['rocprofv3']:
         report['rocprofv3_version'] = probe([tools['rocprofv3'], '--version'])
     if tools['vulkaninfo']:
-        report['vulkan'] = probe([tools['vulkaninfo'], '--summary'])
+        # Path only: probing opens the device (a GPU client) on a report command.
+        report['vulkaninfo_path'] = tools['vulkaninfo']
     report['gpu_route'] = 'wgpu Vulkan graphics: RADV RGP or Bevy render diagnostics; rocprofv3 is for HIP/HSA workloads'
     print(json.dumps(report, indent=2))
 
@@ -87,6 +96,7 @@ def main():
                    '-o', str(OUTPUT / 'cpu.data'), '--', *command]
     elif args.mode == 'gpu':
         # Mesa RADV's documented graphics capture path; no global driver changes.
+        gpu_before = snapshot_captures('/tmp')
         trigger = OUTPUT / 'rgp-trigger'
         trigger.unlink(missing_ok=True)
         environment.update({'WGPU_BACKEND': 'vulkan', 'MESA_VK_TRACE': 'rgp',
@@ -99,7 +109,14 @@ def main():
         command = [tool, '--sys-trace', '--output-format', 'rocpd',
                    '--output-directory', str(OUTPUT / 'rocm'), '--', *command]
         print('HIP/HSA compute trace, not a wgpu Vulkan graphics trace.', flush=True)
-    return subprocess.run(command, env=environment, cwd=ROOT).returncode
+    returncode = subprocess.run(command, env=environment, cwd=ROOT).returncode
+    if args.mode == 'gpu':
+        verdict = capture_verdict(returncode, gpu_before, snapshot_captures('/tmp'))
+        if verdict == 1 and returncode == 0:
+            print('app exited cleanly but no capture was written in /tmp; '
+                  'not a successful capture', file=sys.stderr)
+        return verdict
+    return returncode
 
 
 if __name__ == '__main__':

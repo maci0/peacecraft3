@@ -348,7 +348,10 @@ Use the existing overlay and [profiling guide](../profiling.md):
    report Bevy frame cadence and allocator usage, not draw counts. Let the scene run 60 s with
    F6 open and note the smoothed frame time and the peak buckets.
 4. With `profile-gpu` the log carries per-pass GPU elapsed times (`render/<pass>/elapsed_gpu`
-   for the opaque, transparent and UI passes). Take the median over at least 100 reports.
+   for the opaque, transparent and UI passes) and one `gpu-diagnostics adapter:` line naming
+   the adapter, backend and driver that answered. Take the median over at least 100 reports
+   and record that line beside it; an elapsed_gpu figure without it is unkeyed and compares
+   against nothing.
 5. For per-draw timing, run `python3 tools/profile.py gpu -- target/profiling/peacecraft3`,
    enter the same scene, then run `python3 tools/profile.py trigger` and open the
    `.rgp` capture in RGP.

@@ -2964,7 +2964,7 @@ fn mounted_main_menu(install: &str, expansion: bool, output: &Path, cpu_workload
             .unwrap()
             .parent();
     }
-    let menu_entry = cpu_workload.then(|| bench::EntryWindow::start("enter_menu"));
+    let menu_entry = cpu_workload.then(|| bench::EntryWindow::start("enter_menu", bench::adapter_identity(app.world())));
     activate(&mut app, button);
     escape(&mut app, ButtonState::Pressed);
     step(&mut app);
@@ -3057,7 +3057,7 @@ fn check_mounted_campaign(hud_only: bool, render_only: bool, cpu_workload: bool)
         .find(|(_, b)| b.campaign == campaign && b.mission == mission)
         .unwrap()
         .0;
-    let campaign_entry = cpu_workload.then(|| bench::EntryWindow::start("enter_campaign"));
+    let campaign_entry = cpu_workload.then(|| bench::EntryWindow::start("enter_campaign", bench::adapter_identity(app.world())));
     activate(&mut app, button);
     until(&mut app, "campaign startup", |w| {
         w.resource::<CampaignCamera>().active()

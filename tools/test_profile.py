@@ -37,5 +37,23 @@ class CaptureDetectionTests(unittest.TestCase):
             self.assertEqual(set(profile.snapshot_captures(tmp)), {str(Path(tmp, 'a.rgp'))})
 
 
+class CaptureVerdictTests(unittest.TestCase):
+    def test_clean_exit_without_capture_fails(self):
+        self.assertEqual(profile.capture_verdict(0, {}, {}), 1)
+        self.assertEqual(profile.capture_verdict(0, {'/tmp/a.rgp': 1.0}, {'/tmp/a.rgp': 1.0}), 1)
+
+    def test_clean_exit_with_new_capture_passes(self):
+        self.assertEqual(profile.capture_verdict(0, {}, {'/tmp/a.rgp': 1.0}), 0)
+        self.assertEqual(profile.capture_verdict(0, {'/tmp/a.rgp': 1.0}, {'/tmp/a.rgp': 2.0}), 0)
+
+    def test_app_failure_stays_failure_even_with_capture(self):
+        self.assertEqual(profile.capture_verdict(3, {}, {'/tmp/a.rgp': 1.0}), 3)
+
+    def test_doctor_source_does_not_probe_vulkaninfo(self):
+        source = Path(__file__).with_name('profile.py').read_text()
+        self.assertNotIn("probe([tools['vulkaninfo']", source)
+        self.assertIn('vulkaninfo_path', source)
+
+
 if __name__ == '__main__':
     unittest.main()

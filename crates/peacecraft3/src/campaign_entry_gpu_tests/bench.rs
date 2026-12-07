@@ -702,16 +702,7 @@ impl Harness {
         };
         // Report identity only: no budget compares across adapters, so this
         // keys the summary without changing any stored counter.
-        let adapter = app.world().get_resource::<RenderAdapterInfo>().map(|info| {
-            serde_json::json!({
-                "name": info.name,
-                "backend": format!("{:?}", info.backend),
-                "device_type": format!("{:?}", info.device_type),
-                "driver": info.driver,
-                "driver_info": info.driver_info,
-                "device_pci_bus_id": info.device_pci_bus_id,
-            })
-        });
+        let adapter = adapter_identity(app.world());
         let summary = serde_json::json!({
             "workload": WORKLOAD,
             "step_seconds": STEP_SECONDS,
@@ -759,10 +750,24 @@ pub(super) struct EntryWindow {
     perf: Option<PerfWindow>,
     allocated: crate::counting_allocator::Totals,
     submitted: bevy::render::render_stats::RenderStats,
+    adapter: Option<serde_json::Value>,
+}
+
+pub(super) fn adapter_identity(world: &World) -> Option<serde_json::Value> {
+    world.get_resource::<RenderAdapterInfo>().map(|info| {
+        serde_json::json!({
+            "name": info.name,
+            "backend": format!("{:?}", info.backend),
+            "device_type": format!("{:?}", info.device_type),
+            "driver": info.driver,
+            "driver_info": info.driver_info,
+            "device_pci_bus_id": info.device_pci_bus_id,
+        })
+    })
 }
 
 impl EntryWindow {
-    pub(super) fn start(name: &'static str) -> Self {
+    pub(super) fn start(name: &'static str, adapter: Option<serde_json::Value>) -> Self {
         let mut perf = PerfWindow::start(name);
         if let Some(window) = perf.as_mut() {
             window.send("enable\n");
@@ -772,6 +777,7 @@ impl EntryWindow {
             perf,
             allocated: totals(),
             submitted: bevy::render::render_stats::snapshot(),
+            adapter,
         }
     }
 
@@ -785,6 +791,7 @@ impl EntryWindow {
         let summary = serde_json::json!({
             "workload": WORKLOAD,
             "entry": self.name,
+            "adapter": self.adapter,
             "allocation_calls": allocated.calls,
             "reallocation_calls": allocated.reallocations,
             "requested_bytes": allocated.bytes,
