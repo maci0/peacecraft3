@@ -67,7 +67,7 @@ fn log_adapter_identity(adapter: Option<Res<bevy::render::renderer::RenderAdapte
     match adapter {
         Some(info) => {
             bevy::log::info!(
-                "gpu-diagnostics adapter: name={} backend={:?} device_type={:?} driver={} driver_info={} pci={}",
+                "gpu-diagnostics adapter: name={} backend={:?} device_type={:?} driver={} driver_info={} pci={} clocks=unpinned",
                 info.name,
                 info.backend,
                 info.device_type,
@@ -78,7 +78,7 @@ fn log_adapter_identity(adapter: Option<Res<bevy::render::renderer::RenderAdapte
         }
         None => {
             bevy::log::warn!(
-                "gpu-diagnostics enabled but no render adapter reported; timings are unkeyed"
+                "gpu-diagnostics enabled but no render adapter reported; timings are unkeyed clocks=unpinned"
             );
         }
     }
@@ -488,8 +488,10 @@ fn refresh(
         return;
     }
     // Same real-time source as Bevy's frame diagnostic; never sample simulation ticks.
-    if !time.delta().is_zero() {
-        state.history.push(time.delta_secs_f64() * 1000.0);
+    let elapsed_ms = time.delta_secs_f64() * 1000.0;
+    if !time.delta().is_zero() && elapsed_ms >= 0.0 {
+        // Non-finite samples are refused by History::push (no zero reading stored).
+        let _ = state.history.push(elapsed_ms);
     }
     let (heights, ceiling, count) = state.history.graph();
     for (bar, mut node) in &mut bars {

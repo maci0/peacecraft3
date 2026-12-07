@@ -28,13 +28,14 @@ impl History {
         }
     }
 
-    pub(super) fn push(&mut self, milliseconds: f64) {
+    /// Stores a finite, non-negative sample only; a non-finite or negative
+    /// reading is dropped, never stored as a zero reading.
+    pub(super) fn push(&mut self, milliseconds: f64) -> bool {
+        if !milliseconds.is_finite() || milliseconds < 0.0 {
+            return false;
+        }
         let mut sample = Sample {
-            peak: if milliseconds.is_finite() && milliseconds >= 0.0 {
-                milliseconds
-            } else {
-                0.0
-            },
+            peak: milliseconds,
             frames: 1,
         };
         for band in &mut self.0 {
@@ -50,6 +51,7 @@ impl History {
             };
             // Overflow from the oldest band expires; memory never grows with uptime.
         }
+        true
     }
 
     pub(super) fn graph(&self) -> ([f32; SAMPLES], f64, usize) {
@@ -110,8 +112,11 @@ mod tests {
         assert!(frames <= COLUMNS * ((1 << BANDS) - 1));
         assert!(frames > COLUMNS * ((1 << (BANDS - 1)) - 1));
         history.clear();
-        history.push(f64::NAN);
-        history.push(f64::INFINITY);
-        assert_eq!(history.graph(), ([0.0; SAMPLES], 1.0, 2));
+        assert!(!history.push(f64::NAN));
+        assert!(!history.push(f64::INFINITY));
+        assert!(!history.push(-1.0));
+        assert_eq!(history.graph(), ([0.0; SAMPLES], 1.0, 0));
+        assert!(history.push(0.0));
+        assert_eq!(history.graph(), ([0.0; SAMPLES], 1.0, 1));
     }
 }
