@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn table_keys_are_stable() {
-        // These are the keys that actually decrypt the four shipped archives'
+        // These are the keys that actually decrypt the shipped archives'
         // tables into self-consistent contents, under the fixed table.
         assert_eq!(hash_table_key(), 0xC3AF_3770);
         assert_eq!(block_table_key(), 0xEC83_B3A3);

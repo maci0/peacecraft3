@@ -13,7 +13,7 @@
 //!
 //! # What is measured
 //!
-//! One `.w3n` ships in the 1.28c install: `DemoCampaign.w3n`, a member of
+//! One `.w3n` ships in the extracted compatibility-tree install: `DemoCampaign.w3n`, a member of
 //! `War3x.mpq`, byte-identical to the loose copy under `Campaigns/`. Its
 //! `war3campaign.w3f` is 303 bytes. The Legacy 1.29 tree ships no `.w3n`; a
 //! listing of every archive and of `Maps/` found none. The sample is one file,
@@ -550,11 +550,11 @@ mod tests {
     }
 
     /// Reads `war3campaign.w3f` from `DemoCampaign.w3n`, the one `.w3n` in the
-    /// 1.28c install. `PEACECRAFT3_INSTALL` must name that install's
-    /// `wc3/game/app` directory; the test reads the `War3x.mpq` member and never
-    /// writes.
+    /// extracted compatibility-tree install. `PEACECRAFT3_INSTALL` must name
+    /// that install's `wc3/game/app` directory; the test reads the
+    /// `War3x.mpq` member and never writes.
     #[test]
-    #[ignore = "reads real assets: set PEACECRAFT3_INSTALL to the 1.28c wc3/game/app directory"]
+    #[ignore = "reads real assets: set PEACECRAFT3_INSTALL to the compatibility-tree wc3/game/app directory"]
     fn demo_campaign_info_matches_the_shipped_bytes() -> Result<(), Box<dyn std::error::Error>> {
         let dir =
             std::env::var_os("PEACECRAFT3_INSTALL").ok_or("PEACECRAFT3_INSTALL is not set")?;

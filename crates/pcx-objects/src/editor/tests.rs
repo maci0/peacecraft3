@@ -10,7 +10,7 @@ use super::report::ApplyReport;
 use super::{Editor, SlkId, TxtRole};
 use crate::{Fourcc, ObjectFile};
 
-/// The 1.28c install, if the test machine has it.
+/// The extracted compatibility-tree install, if the test machine has it.
 fn install() -> Option<std::path::PathBuf> {
     let p = std::env::var_os("PEACECRAFT3_INSTALL")
         .map(std::path::PathBuf::from)

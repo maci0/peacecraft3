@@ -728,7 +728,8 @@ pub fn extract_object_file(
 }
 
 /// Where a WC3 install lives for tests and sweeps, on the same terms as the
-/// other decoders: `PEACECRAFT3_INSTALL` overrides the 1.28c default.
+/// other decoders: `PEACECRAFT3_INSTALL` overrides the `wc3/game/app`
+/// compatibility-tree default.
 pub fn install_dir() -> Option<PathBuf> {
     std::env::var_os("PEACECRAFT3_INSTALL")
         .map(PathBuf::from)
@@ -1010,7 +1011,7 @@ mod tests {
             if dir.to_string_lossy().contains("Legacy") {
                 assert_eq!(here, [44, 0, 0, 0, 0, 0, 0], "1.29b object census");
             } else {
-                assert_eq!(here, [47, 1, 0, 0, 0, 0, 0], "1.28c object census");
+                assert_eq!(here, [47, 1, 0, 0, 0, 0, 0], "compatibility-tree object census");
             }
             for i in 0..7 {
                 totals[i] += here[i];

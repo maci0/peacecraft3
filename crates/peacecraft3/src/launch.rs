@@ -665,8 +665,9 @@ mod tests {
         assert!(tft_list.iter().all(|a| a == &a.to_ascii_lowercase()));
     }
 
-    /// The 1.29b and 1.28c installs that are actually on this machine, so the
-    /// classifier is measured against real sources rather than a fixture.
+    /// The 1.29b and extracted compatibility-tree installs that are actually
+    /// on this machine, so the classifier is measured against real sources
+    /// rather than a fixture.
     #[test]
     #[ignore = "requires local Warcraft III and Battle.net installations"]
     fn classifies_the_installs_that_are_actually_present() {
@@ -693,7 +694,7 @@ mod tests {
         }
         assert!(
             seen_directory,
-            "the extracted 1.28c tree was not classified as a directory"
+            "the extracted compatibility tree was not classified as a directory"
         );
         assert!(
             seen_bnet,

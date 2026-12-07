@@ -96,7 +96,8 @@ Run `cargo test -p pcx-mpq` for archive tests. Local-input checks use these
 paths independently of `PEACECRAFT3_INSTALL`.
 
 - Header and table checks skip if `wc3/game/app` is absent. A present tree
-  must contain all four archives.
+  must contain the four archives the checks name: `war3.mpq`,
+  `War3x.mpq`, `War3xlocal.mpq` and `War3Patch.mpq`.
 - The decryption check skips if `wc3/game/app/war3.mpq` is absent.
 - The Legacy identity check skips if `PEACECRAFT3_LEGACY_DIR` is unset or
   `War3.mpq` is missing or isn't a regular file.

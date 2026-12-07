@@ -1710,7 +1710,7 @@ pub fn install_trigger_arity(dir: &Path) -> Result<TriggerArity, Error> {
     TriggerArity::from_trigger_data(&text)
 }
 
-/// The 1.28c install: `PEACECRAFT3_INSTALL` overrides `wc3/game/app`.
+/// The extracted compatibility-tree install: `PEACECRAFT3_INSTALL` overrides `wc3/game/app`.
 pub fn install_dir() -> Option<PathBuf> {
     std::env::var_os("PEACECRAFT3_INSTALL")
         .map(PathBuf::from)
@@ -1740,9 +1740,10 @@ pub fn legacy_dir() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-/// The two installs to sweep: `PEACECRAFT3_LEGACY_DIR` set selects the
-/// 1.29b build at that path and unset leaves the 1.28c default in play.
-/// Both are returned when both are present, so one run covers the matrix.
+/// The installs to sweep: the compatibility tree when present, plus the
+/// 1.29b install when present (`PEACECRAFT3_LEGACY_DIR` selects its path,
+/// with a machine-local default otherwise). Both are returned when both are
+/// present, so one run covers the matrix.
 pub fn builds() -> Vec<(&'static str, PathBuf)> {
     let mut out = Vec::new();
     if let Some(dir) = install_dir() {
@@ -1769,9 +1770,9 @@ mod tests {
     /// Guard against a fixture silently skipping: a named-map test must find
     /// its bytes on every present install that ships the map.
     ///
-    /// `melee` fixtures live only in 1.28c's map set (1.29b ships just the
-    /// campaign maps), so they are only required when a 1.28c install is
-    /// present.
+    /// `melee` fixtures live only in the compatibility install's map set
+    /// (1.29b ships just the campaign maps), so they are only required
+    /// when that install is present.
     fn assert_ran(ran: usize, melee: bool) {
         let builds = builds();
         if builds.is_empty() {

@@ -1,6 +1,6 @@
 //! MPQ header.
 //!
-//! Layout confirmed against all four shipped archives and against Storm.dll
+//! Layout confirmed against the shipped archives and against Storm.dll
 //! `FUN_1501CFC0` (evidence `ev_faddef74215f57387b18fbeb347d85a10681eddb1c5e7565647acd1dc08b0048`):
 //!
 //! ```text
@@ -18,7 +18,7 @@
 //! 0x24    4     word 0x24 (not yet attributed)
 //! ```
 //!
-//! Two invariants hold in all four Legacy archives and are asserted in the tests:
+//! Two invariants hold in all Legacy archives and are asserted in the tests:
 //!
 //! * `block_table_pos == hash_table_pos + hash_entries * 16`
 //! * `block_table_pos + block_entries * 16 == archive_size`
@@ -60,9 +60,9 @@ pub struct Header {
     pub block_table_pos: u32,
     pub hash_entries: u32,
     pub block_entries: u32,
-    /// Bytes `0x20..=0x23`; present in all four archives, semantics unconfirmed.
+    /// Bytes `0x20..=0x23`; present in the shipped archives, semantics unconfirmed.
     pub w20: u32,
-    /// Bytes `0x24..=0x27`; present in all four archives, semantics unconfirmed.
+    /// Bytes `0x24..=0x27`; present in the shipped archives, semantics unconfirmed.
     pub w24: u32,
 }
 
@@ -114,7 +114,7 @@ impl Header {
         Ok(header)
     }
 
-    /// `0x200 << sector_size_shift`. All four shipped archives use `3`.
+    /// `0x200 << sector_size_shift`. The shipped archives use `3`.
     pub fn sector_size(&self) -> u32 {
         // Preserve invalid shifts as zero so checked readers can refuse them.
         0x200u64

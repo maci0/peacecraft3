@@ -1,6 +1,6 @@
 //! Blizzard MPQ archive reader for the Warcraft III Complete Edition.
 //!
-//! Everything here is verified against the four shipped archives. The reader
+//! Everything here is verified against the shipped archives. The reader
 //! decodes and decrypts the hash and block tables, resolves names, and
 //! decrypts and decompresses member payloads; only unsupported compression
 //! masks and malformed extents are refused (see [`Error::Unsupported`]).
@@ -10,20 +10,28 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Checked, budget-bounded archive reads.
 pub mod checked;
+/// Table and sector cipher.
 pub mod crypt;
+/// Bounded extraction budgets and their refusal causes.
 pub mod extraction;
+/// MPQ name hashing.
 pub mod hash;
+/// Archive header layout and parsing.
 pub mod header;
+/// Huffman and ADPCM codec tables from Storm.dll.
 pub mod huffman;
+/// Member payload decryption and decompression.
 pub mod payload;
+/// Sparse archive handling.
 pub mod sparse;
 
 pub use extraction::{ExtractionBudget, ExtractionCause, ExtractionError};
 pub use hash::HashResult;
 pub use header::{Header, HeaderParseError};
 
-/// 16-byte MPQ hash-table entry.
+/// 16-byte MPQ hash-table entry. name1/name2 are the two name hashes; block_index indexes the block table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HashEntry {
     pub name1: u32,
@@ -51,7 +59,7 @@ impl HashEntry {
 /// (64 MiB); larger members must use [`MpqArchive::extract_bounded`].
 pub const MAX_UNBOUNDED_DECODED_BYTES: u32 = 64 << 20;
 
-/// 16-byte MPQ block-table entry.
+/// 16-byte MPQ block-table entry. file_pos is the payload offset; flags use the flags module.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BlockEntry {
     pub file_pos: u32,
@@ -123,10 +131,10 @@ pub enum Error {
 /// falling back to an older one for the same internal path.
 ///
 /// Matched case-insensitively and against a canonical name, because the two
-/// builds spell them differently on a case-sensitive filesystem: 1.28c's retail
-/// install uses `war3.mpq` / `War3xlocal.mpq`, while 1.29b's Battle.net install
+/// builds spell them differently on a case-sensitive filesystem: the retail
+/// compatibility install uses `war3.mpq` / `War3xlocal.mpq`, while 1.29b's Battle.net install
 /// uses `War3.mpq` / `War3Local.mpq`. An exact-match list would silently open
-/// one of five archives on the primary target.
+/// one of the archives on the primary target.
 pub const DEFAULT_PRIORITY: [&str; 6] = [
     "war3patch.mpq",
     "war3x.mpq",
@@ -179,9 +187,9 @@ fn find_archive_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Which classic retail build an install belongs to.
 ///
-/// Both 1.28c and 1.29b are in scope. They are *expected* to be format-identical;
-/// listing them separately exists so that a difference can be noticed rather than
-/// silently averaged away.
+/// The compatibility-tree retail build and 1.29b are in scope. They are
+/// *expected* to be format-identical; listing them separately exists so that
+/// a difference can be noticed rather than silently averaged away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Version {
     /// The Complete Edition retail build this project was first built against.
@@ -214,9 +222,9 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
 /// matched one archive at a time.
 ///
 /// The version resource in the binaries is unusable, and this is why. The
-/// shipped 1.28c install's on-disk `game.dll` reports 1.26, because the retail
-/// disc is a 1.26 base and the 1.28c code arrives inside the MPQs rather than by
-/// patching the DLL. The `Game.dll` archived inside `war3.mpq` reports 1.0.
+/// extracted compatibility-tree install's on-disk `game.dll` reports 1.26,
+/// while its archive identity is unresolved. The `Game.dll` archived inside
+/// `war3.mpq` reports 1.0.
 /// 1.29b does not ship `game.dll` at all — its game code is inside
 /// `Warcraft III.exe`, whose own version resource says 1.29.2 but is the wrong
 /// build. None of that is a patch version, so the build is identified from
@@ -234,7 +242,7 @@ pub fn known_digests() -> std::collections::HashMap<u64, Version> {
     m.insert(0x37ab_a266_3b84_ffa1, Version::V1_29); // War3xLocal.mpq, 132,230 B
     m.insert(0xd2fa_ba8a_1b8f_e63f, Version::V1_29); // Deprecated.mpq, 32,347 B
 
-    // 1.28c — Complete Edition retail, lower-case archive names.
+    // Compatibility-tree install — retail, lower-case archive names.
     m.insert(0xf46a_7f2a_a311_f7ab, Version::V1_28); // war3.mpq, 529,298 B
     m
 }
@@ -454,6 +462,10 @@ fn codec_source(directory: &Path) -> std::io::Result<Option<PathBuf>> {
 }
 
 impl MpqArchive {
+    /// Open the archive at `path`, reading and decrypting its tables.
+    ///
+    /// Fails when the file is missing or its header or tables are malformed;
+    /// member payloads are not read until extraction.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref().to_path_buf();
         Self::from_file(File::open(&path)?, path)
@@ -505,14 +517,18 @@ impl MpqArchive {
         self.huffman.clone()
     }
 
+    /// The path this archive was opened from, or the `name` given to
+    /// [`MpqArchive::from_bytes`] when it lives in memory.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Decrypted hash-table entries, in table order.
     pub fn hash_entries(&self) -> &[HashEntry] {
         &self.hashes
     }
 
+    /// Decrypted block-table entries, in table order.
     pub fn block_entries(&self) -> &[BlockEntry] {
         &self.blocks
     }
@@ -556,6 +572,7 @@ impl MpqArchive {
         None
     }
 
+    /// True when path resolves to an existing block in this archive.
     pub fn contains(&self, path: &str) -> bool {
         self.find_block(path).is_some()
     }
@@ -573,6 +590,7 @@ impl MpqArchive {
         })
     }
 
+    /// Block entry at index, or an out-of-range error.
     pub fn block(&self, index: usize) -> Result<&BlockEntry, Error> {
         self.blocks.get(index).ok_or(Error::BadBlockIndex {
             index: index as u32,
@@ -601,11 +619,13 @@ impl MpqArchive {
     }
 
     /// Read `len` bytes at absolute archive `offset`.
+    /// Read len bytes at absolute archive offset.
     pub fn read_at(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
         self.file.read_at(offset, len)
     }
 
     /// Total size of the archive's bytes.
+    /// Total size of the archive bytes, backing store included.
     pub fn byte_len(&self) -> u64 {
         self.file.len()
     }
@@ -837,16 +857,19 @@ impl Install {
         })
     }
 
+    /// Extract a member through this install set, highest priority first.
     pub fn extract(&mut self, path: &str) -> Result<Vec<u8>, Error> {
         self.archives.extract(path)
     }
 
+    /// Union of every member listfile; see MpqSet::file_list.
     pub fn file_list(&mut self) -> Result<Vec<String>, Error> {
         self.archives.file_list()
     }
 }
 
 impl MpqSet {
+    /// Open a Warcraft III install dir using DEFAULT_PRIORITY archive names.
     pub fn open_wc3(install_dir: impl AsRef<Path>) -> Result<Self, Error> {
         Self::open_named(install_dir, &DEFAULT_PRIORITY)
     }
@@ -877,15 +900,19 @@ impl MpqSet {
         Ok(Self { members })
     }
 
+    /// Number of archives in the set.
     pub fn len(&self) -> usize {
         self.members.len()
     }
+    /// True when the set holds no archive; open_named refuses empty sets.
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
+    /// Member archives in priority order, highest first.
     pub fn members(&self) -> &[MpqArchive] {
         &self.members
     }
+    /// Mutable member archives in priority order, highest first.
     pub fn members_mut(&mut self) -> &mut [MpqArchive] {
         &mut self.members
     }
@@ -907,6 +934,7 @@ impl MpqSet {
             .find_map(|(i, a)| a.find_block(path).map(|b| (i, b)))
     }
 
+    /// True when any member holds an existing block for path.
     pub fn contains(&self, path: &str) -> bool {
         self.locate(path).is_some()
     }

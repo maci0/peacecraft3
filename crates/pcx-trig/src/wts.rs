@@ -15,7 +15,7 @@
 //!
 //! | corpus | files | records | bytes |
 //! |---|---|---|---|
-//! | 1.28c install (89 maps, incl. DemoCampaign.w3n's `war3campaign.wts`) | 89 | 5 171 | 347 040 |
+//! | extracted compatibility-tree install (89 maps, incl. DemoCampaign.w3n's `war3campaign.wts`) | 89 | 5 171 | 347 040 |
 //! | 1.29b install (44 maps) | 44 | 4 431 | 314 508 |
 //! | loose community maps under `Maps\` (DotA, Footman Frenzy, 779 others) | 780 | 501 888 | 58 847 628 |
 //! | **total** | **913** | **511 490** | **59 509 176** |

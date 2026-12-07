@@ -646,7 +646,7 @@ fn scale_is_measured_on_shipped_maps() {
         r"Maps\Campaign\Orc02.w3m",
     ];
     let Some(dir) = install_dir() else {
-        eprintln!("1.28c install absent; skipping scale evidence");
+        eprintln!("compatibility-tree install absent; skipping scale evidence");
         return;
     };
     let mut slope_proved = 0usize;
