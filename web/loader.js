@@ -694,15 +694,26 @@ else say('Local-only asset mode: waiting for an ISO or archive selection');
 
 // Advanced panel is collapsed and disabled until this chunk arrives; a failed
 // chunk leaves its controls disabled with a visible error instead of silently
-// dropping the panel. Do not block first paint on it.
-loadMapConfiguration().then(({ installMapConfiguration }) => {
-  mapConfiguration = installMapConfiguration({ api: {
-    asset_revision, inspect_map_archive, submit_map_configuration, poll_map_configuration_result,
-  } });
-  mapConfiguration?.setImportBusy(isoBusy);
-  window.addEventListener('pagehide', event => { if (!event.persisted) mapConfiguration?.dispose(); });
-}).catch(error => {
-  fail('map configuration module', error);
-  const status = document.getElementById('map-config-status');
-  if (status) status.textContent = `Advanced map configuration unavailable: ${error.message}`;
-});
+// dropping the panel. Do not block first paint on it. The panel only exists on
+// the demo page (index.html has no map-config controls), and only after the
+// user opens it: gate the 7.5 KB (gz 2.4 KB) chunk on first toggle there, and
+// never fetch it on pages without the panel. Native <details> toggling fires
+// before the panel content becomes visible, so opening still installs before
+// interaction; a load failure reports visibly and disables nothing else.
+const mapConfigPanel = document.querySelector('.configuration-panel');
+if (mapConfigPanel) {
+  let mapConfigLoad = null;
+  const loadMapConfigPanel = () => mapConfigLoad ??= loadMapConfiguration().then(({ installMapConfiguration }) => {
+    mapConfiguration = installMapConfiguration({ api: {
+      asset_revision, inspect_map_archive, submit_map_configuration, poll_map_configuration_result,
+    } });
+    mapConfiguration?.setImportBusy(isoBusy);
+    window.addEventListener('pagehide', event => { if (!event.persisted) mapConfiguration?.dispose(); });
+  }).catch(error => {
+    fail('map configuration module', error);
+    const status = document.getElementById('map-config-status');
+    if (status) status.textContent = `Advanced map configuration unavailable: ${error.message}`;
+  });
+  if (mapConfigPanel.open) loadMapConfigPanel();
+  else mapConfigPanel.addEventListener('toggle', () => { if (mapConfigPanel.open) loadMapConfigPanel(); }, { once: false });
+}

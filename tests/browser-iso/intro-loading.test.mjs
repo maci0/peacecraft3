@@ -41,6 +41,23 @@ test('entry pages modulepreload the loader static dependency graph, not deferred
   assert.match(loader, /import '\.\/game-cache\.js'/);
 });
 
+test('demo css rides in the HTML first response, not a render-blocking request', async () => {
+  const html = await readFile(new URL('../../web/demo.html', import.meta.url), 'utf8');
+  assert.ok(!html.includes('href="./demo.css"'));
+  assert.match(html, /<style>[\s\S]*\.preview \{/, 'demo critical styles must inline for first paint');
+  await assert.rejects(readFile(new URL('../../web/demo.css', import.meta.url), 'utf8'));
+});
+
+test('map configuration chunk loads only when its panel opens, and only on pages with the panel', async () => {
+  const loader = await readFile(new URL('../../web/loader.js', import.meta.url), 'utf8');
+  assert.match(loader, /querySelector\('\.configuration-panel'\)/);
+  assert.match(loader, /addEventListener\('toggle'/);
+  assert.match(loader, /if \(mapConfigPanel\.open\) loadMapConfigPanel\(\);/);
+  assert.doesNotMatch(loader, /^loadMapConfiguration\(\)\.then/m);
+  const index = await readFile(new URL('../../web/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(index, /configuration-panel|map-config/);
+});
+
 test('served menu audio is not fetched until the first playback gesture', async () => {
   const audio = await readFile(new URL('../../web/menu-audio.js', import.meta.url), 'utf8');
   assert.match(audio, /music\.preload = 'none'/);

@@ -13,7 +13,6 @@ import tempfile
 
 FILES = (
     ("demo.html", "index.html"),
-    ("demo.css", "demo.css"),
     ("intro.css", "intro.css"),
     ("loader.js", "loader.js"),
     ("local-archives.js", "local-archives.js"),
@@ -197,7 +196,7 @@ def self_test() -> None:
             raise AssertionError(f"Expected refusal for {output}")
 
         refuses("dist")
-        target = source / "demo.css"
+        target = source / "loader.js"
         target.unlink()
         refuses("missing")
         assert not (root / "missing").exists()
@@ -205,7 +204,7 @@ def self_test() -> None:
         refuses("symlink")
         assert not (root / "symlink").exists()
         target.unlink()
-        target.write_text("synthetic fixture")
+        target.write_text("synthetic fixture\n")
         (source / "pkg/peacecraft3.js").write_text("import '../../assets/original.mpq';")
         refuses("escape")
         assert not (root / "escape").exists()
