@@ -406,3 +406,68 @@ fn standalone_sparse_uses_checked_archive_consumers_and_existing_size_rules() {
     }) if map == "caller standalone size mismatch" && member == MEMBER)
     );
 }
+
+/// Reference Adler-32 computed byte at a time, one modulo per byte: the
+/// scalar definition the SIMD lanes in flate2's zlib backend must reproduce
+/// bit for bit (the stored trailer is checked on decode).
+fn naive_adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + u32::from(byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn pattern_bytes(len: usize) -> Vec<u8> {
+    // Deterministic pseudo-random bytes (LCG), no asset data.
+    let mut state = 0x1234_5678u32 ^ len as u32;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+/// flate2's zlib stream must keep the exact contract at every length the
+/// checksum lanes split on: empty, 1 byte, the 16-byte unroll, and either
+/// side of the 5552-byte deferral window. The Adler-32 in the big-endian
+/// trailer must equal the byte-at-a-time reference, a decode must reproduce
+/// the input byte for byte, and feeding the encoder in 1-byte and 8192-byte
+/// chunks must not change either. A lane carrying the wrong partial sum
+/// fails the trailer check even where a round trip through the same lanes
+/// would cancel it out.
+#[test]
+fn zlib_trailer_adler32_matches_scalar_reference_at_lane_boundaries() {
+    use std::io::Read as _;
+    for len in [0usize, 1, 15, 16, 17, 5551, 5552, 5553, 11_104, 100_003] {
+        let data = pattern_bytes(len);
+        let mut one_shot =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        one_shot.write_all(&data).unwrap();
+        let packed = one_shot.finish().unwrap();
+        assert_eq!(
+            u32::from_be_bytes(packed[packed.len() - 4..].try_into().unwrap()),
+            naive_adler32(&data),
+            "adler trailer at len {len}"
+        );
+        let mut decoded = Vec::new();
+        flate2::read::ZlibDecoder::new(&packed[..])
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, data, "round trip at len {len}");
+        for chunk in [1usize, 8192] {
+            let mut streamed =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            for part in data.chunks(chunk) {
+                streamed.write_all(part).unwrap();
+            }
+            assert_eq!(
+                streamed.finish().unwrap(),
+                packed,
+                "chunked encode at len {len} chunk {chunk}"
+            );
+        }
+    }
+}
