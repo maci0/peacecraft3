@@ -336,6 +336,20 @@ def load_budgets() -> Report:
 BUDGET_FIELDS = ("input_digest", "output_digest", "work", "allocation_calls", "allocated_bytes")
 
 
+def is_count(value: Any) -> bool:
+    """A decidable count: a finite, non-negative number, never bool/str/NaN.
+
+    NaN comparisons are always false, so a NaN counter passes every
+    `>` budget check; a negative count passes as a fictitious saving;
+    a string crashes the comparison. None of them decides a verdict.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    return isinstance(value, float) and math.isfinite(value) and value >= 0
+
+
 def violations(name: str, budget: Report, report: Report) -> list[str]:
     """What a measured workload breaks in its budget; empty when it passes."""
     found = []
@@ -353,13 +367,18 @@ def violations(name: str, budget: Report, report: Report) -> list[str]:
     for field in ("allocations", "reallocations", "allocated_bytes"):
         if field not in report:
             found.append(f"{name}: {field} not reported; refusing")
-    if "allocations" in report and "reallocations" in report:
+        elif not is_count(report[field]):
+            found.append(f"{name}: {field} {report[field]!r} is not a count; refusing")
+    for field in ("allocation_calls", "allocated_bytes"):
+        if field in budget and not is_count(budget[field]):
+            found.append(f"{name}: budget {field} {budget[field]!r} is not a count; refusing")
+    if is_count(report.get("allocations")) and is_count(report.get("reallocations")):
         calls = report["allocations"] + report["reallocations"]
-        if "allocation_calls" in budget and calls > budget["allocation_calls"]:
+        if "allocation_calls" in budget and is_count(budget["allocation_calls"]) and calls > budget["allocation_calls"]:
             found.append(
                 f"{name}: allocation_calls {calls:,} exceeds budget {budget['allocation_calls']:,}"
             )
-    if "allocated_bytes" in report and "allocated_bytes" in budget:
+    if is_count(report.get("allocated_bytes")) and is_count(budget.get("allocated_bytes")):
         if report["allocated_bytes"] > budget["allocated_bytes"]:
             found.append(
                 f"{name}: allocated_bytes {report['allocated_bytes']:,} exceeds budget {budget['allocated_bytes']:,}"
@@ -413,13 +432,29 @@ def command_lower(args: argparse.Namespace) -> int:
         if missing:
             refused.append(f"{name}: report missing {', '.join(missing)}; refusing to lower")
             continue
+        # A non-count (NaN, negative, bool, string) lowered into a budget
+        # decides every later verdict: NaN passes any growth, a negative
+        # budget fails unchanged code, a string crashes the gate.
+        undecidable = [f for f in ("allocations", "reallocations", "allocated_bytes") if not is_count(report[f])]
+        if isinstance(report["work"], dict):
+            if any(not is_count(v) for v in report["work"].values()):
+                undecidable.append("work")
+        elif not is_count(report["work"]):
+            # Real reports carry a work dict; a scalar work must still be a
+            # decidable count (a zero scalar is refused as no-work below).
+            undecidable.append("work")
+        if undecidable:
+            refused.append(f"{name}: {', '.join(undecidable)} not a decidable count in report; refusing to lower")
+            continue
         entry = budget_entry(report)
         old = budgets["workloads"].get(name)
         if old is None:
             # A new workload's first budget decides every later verdict:
             # a zero counter means the work never ran, not a zero budget.
-            zeroed = [f for f in ("allocations", "reallocations", "allocated_bytes") if isinstance(report[f], bool) or not isinstance(report[f], (int, float)) or report[f] <= 0]
-            if isinstance(report["work"], dict) and any(isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0 for v in report["work"].values()):
+            zeroed = [f for f in ("allocations", "reallocations", "allocated_bytes") if report[f] <= 0]
+            if isinstance(report["work"], dict) and any(v <= 0 for v in report["work"].values()):
+                zeroed.append("work")
+            elif not isinstance(report["work"], dict) and report["work"] <= 0:
                 zeroed.append("work")
             if zeroed:
                 refused.append(f"{name}: {', '.join(zeroed)} not positive in a new-workload report; a zero budget gates nothing, refusing to lower")
@@ -429,6 +464,10 @@ def command_lower(args: argparse.Namespace) -> int:
         ungated = [f for f in BUDGET_FIELDS if f not in old]
         if ungated:
             refused.append(f"{name}: budget missing {', '.join(ungated)}; refusing to lower")
+            continue
+        bad_budget = [f for f in ("allocation_calls", "allocated_bytes") if not is_count(old[f])]
+        if bad_budget:
+            refused.append(f"{name}: budget {', '.join(bad_budget)} not a decidable count; refusing to lower")
             continue
         for field in ("input_digest", "output_digest", "work"):
             if old[field] != entry[field]:
@@ -506,12 +545,23 @@ def command_compare(args: argparse.Namespace) -> int:
                 f"environment {field} differs ({before_doc.get(field)!r} != {after_doc.get(field)!r}); not a comparison"
             )
     # A workload record missing a field the verdict reads decides nothing.
+    # A non-string workload keys the dict below by a value the table format
+    # crashes on; a non-count counter (NaN delta never exceeds tolerance,
+    # a negative count reads as a saving) decides nothing either.
     for side, doc in (("before", before_doc), ("after", after_doc)):
         for r in doc.get("results") or []:
+            if not isinstance(r, dict) or "workload" not in r:
+                env_failures.append(f"{side}: workload record without a workload name; not a comparison")
+                continue
             name = r.get("workload", "<unknown>")
+            if not isinstance(name, str) or not name:
+                env_failures.append(f"{side}: workload name {name!r} is not a name; not a comparison")
+                continue
             for field in ("input_digest", "output_digest", "work", "allocations", "reallocations", "allocated_bytes", "instructions_user"):
                 if field not in r:
                     env_failures.append(f"{name}: {field} missing in {side}; not a comparison")
+                elif field in ("allocations", "reallocations", "allocated_bytes", "instructions_user") and not is_count(r[field]):
+                    env_failures.append(f"{name}: {field} {r[field]!r} is not a count in {side}; not a comparison")
     if env_failures:
         for failure in env_failures:
             print(f"FAIL {failure}", file=sys.stderr)

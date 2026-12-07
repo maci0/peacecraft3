@@ -40,6 +40,10 @@ class InstructionCountTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'did not report instruction counts'):
             self.callgrind('events: \nsummary: \n')
 
+    def test_a_negative_count_is_not_a_count(self):
+        with self.assertRaisesRegex(RuntimeError, 'negative'):
+            self.callgrind('events: Ir\nsummary: -5\n')
+
     def test_an_empty_collection_is_not_presented_as_zero_work(self):
         with self.assertRaisesRegex(RuntimeError, 'No workload instructions collected'):
             self.callgrind('events: Ir\nsummary: 0\n')

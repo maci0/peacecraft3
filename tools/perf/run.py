@@ -39,6 +39,8 @@ def instruction_count(path):
     if index >= len(summary):
         raise RuntimeError('Callgrind summary does not cover the Ir event; refusing a short count')
     count = summary[index]
+    if count < 0:
+        raise RuntimeError(f'Callgrind summary count {count} is negative; refusing it')
     if count == 0:
         raise RuntimeError('No workload instructions collected; check the pcx_perf_measure symbol')
     return count

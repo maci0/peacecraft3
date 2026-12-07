@@ -321,6 +321,57 @@ class RefusalCompletenessTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('rustc', err)
 
+    def test_noncount_counters_decide_no_comparison_or_budget(self):
+        # NaN never exceeds the tolerance, a negative reads as a saving,
+        # and bool/string counts are not counts at all.
+        for bad in (float('nan'), float('-inf'), -1, True, '999'):
+            found = assets.violations('demo', budget(), report(allocations=bad))
+            self.assertTrue(any('is not a count' in f for f in found), (bad, found))
+            with tempfile.TemporaryDirectory() as tmp:
+                left = Path(tmp) / 'before.json'; right = Path(tmp) / 'after.json'
+                left.write_text(json.dumps(document(report())))
+                right.write_text(json.dumps(document(report(instructions_user=bad))))
+                args = type('Args', (), {'before': str(left), 'after': str(right), 'tolerance': 2.0})()
+                code, _, err = capture(assets.command_compare, args)
+            self.assertEqual(code, 1, (bad, err))
+            self.assertIn('is not a count', err)
+
+    def test_a_noncount_budget_line_refuses(self):
+        found = assets.violations('demo', budget(allocation_calls=float('nan')), report(allocations=10**9))
+        self.assertTrue(any('budget allocation_calls' in f and 'is not a count' in f for f in found), found)
+
+    def test_lower_refuses_noncount_reports_and_budgets(self):
+        for result_report, budgets_doc in (
+            (report(allocations=float('nan')), {'demo': budget()}),
+            (report(allocations='999'), {'demo': budget()}),
+            (report('new-work', allocated_bytes=-1), {}),
+            (report('new-work', work=0), {}),
+            (report('new-work', work={'items': float('nan')}), {}),
+            (report(), {'demo': budget(allocation_calls=float('nan'))}),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                budgets_path = Path(tmp) / 'assets.json'
+                budgets_path.write_text(json.dumps(
+                    {'version': assets.BUDGET_VERSION, 'workloads': budgets_doc}))
+                result = Path(tmp) / 'result.json'
+                result.write_text(json.dumps(document(result_report)))
+                with patch.object(assets, 'BUDGETS', budgets_path):
+                    code, _, err = capture(assets.command_lower,
+                                           type('Args', (), {'result': str(result)})())
+            self.assertEqual(code, 1, err)
+            self.assertIn('refusing to lower', err)
+
+    def test_compare_refuses_a_record_without_a_workload_name(self):
+        bare = report()
+        del bare['workload']
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / 'before.json'; right = Path(tmp) / 'after.json'
+            left.write_text(json.dumps(document(bare))); right.write_text(json.dumps(document(report())))
+            args = type('Args', (), {'before': str(left), 'after': str(right), 'tolerance': 2.0})()
+            code, _, err = capture(assets.command_compare, args)
+        self.assertEqual(code, 1)
+        self.assertIn('without a workload name', err)
+
     def test_lower_refuses_a_zero_new_workload_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             budgets_path = Path(tmp) / 'assets.json'

@@ -56,11 +56,14 @@ def merged(runs):
         raise SystemExit('runs disagree on the counter set')
     limits = {}
     for name in sorted(names[0]):
+        # Validate every observation, not only the max: max() drops a NaN
+        # in second place, so [100, NaN] merged to 100 and the NaN run
+        # vanished from the verdict.
+        for run in runs:
+            value = run['limits'][name]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise SystemExit(f'counter {name} observed {value!r}; refusing a run that did no counted work')
         highest = max(run['limits'][name] for run in runs)
-        # Zero/negative observation means the fix never reached the work;
-        # lowering to it would gate nothing (a 0 limit passes only 0).
-        if isinstance(highest, bool) or not isinstance(highest, (int, float)) or not math.isfinite(highest) or highest <= 0:
-            raise SystemExit(f'counter {name} observed {highest!r}; refusing a run that did no counted work')
         limits[name] = math.ceil(highest * (100 + headroom_percent(name)) / 100)
     return workloads.pop(), limits
 
@@ -89,6 +92,16 @@ def main():
         if added:
             for name in added:
                 print(f'{name}: observed but not budgeted; refusing to add it without a new workload version', file=sys.stderr)
+            return 1
+        # A non-count committed limit (NaN, string) decides nothing:
+        # comparison against NaN is false, so every merged limit would
+        # read as a lowering and be written over it.
+        undecidable = [n for n, cur in current['limits'].items()
+                       if isinstance(cur, bool) or not isinstance(cur, (int, float))
+                       or not math.isfinite(cur) or cur < 0]
+        if undecidable:
+            for name in sorted(undecidable):
+                print(f'{name}: budget limit {current["limits"][name]!r} is not a count; refusing', file=sys.stderr)
             return 1
         raised = {n: (current['limits'][n], v) for n, v in limits.items()
                   if n in current['limits'] and v > current['limits'][n]}

@@ -28,6 +28,20 @@ COUNTERS = ('allocations', 'reallocations', 'allocated_bytes', 'vision_cell_visi
 INSTALL_EXE = 'Warcraft III.exe'
 
 
+def is_count(value) -> bool:
+    """A decidable count: finite and non-negative, never bool/str/NaN.
+
+    NaN passes every budget test (all NaN comparisons are false), a
+    negative count reads as a saving, and a string crashes the gate:
+    none decides a verdict, so each refuses the run.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    return isinstance(value, float) and math.isfinite(value) and value >= 0
+
+
 def instruction_count(stat_csv: str) -> int:
     """Parse the `instructions:u` count from `perf stat -x,` output.
 
@@ -184,10 +198,17 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
         for name, value in measured.items():
             if budget_inputs.get(name) != value:
                 failures.append(f'input {name} is {value}, the budgets were measured on {budget_inputs.get(name)}')
+    # A budget file with no workloads table decides nothing for any mode:
+    # refuse whole instead of KeyError.
+    if not isinstance(budgets.get('workloads'), dict):
+        return [f'budget {BUDGETS}: no workloads table; refusing the run']
     for mode, report in paired:
         budget = budgets['workloads'].get(mode)
         if budget is None:
             failures.append(f'{mode}: no budget')
+            continue
+        if not isinstance(budget, dict):
+            failures.append(f'{mode}: budget is not a table; refusing the run')
             continue
         # Fields the verdict reads must be present and reported by name:
         # a missing digest or a counter the budget file stopped governing
@@ -207,6 +228,10 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
                 continue
             if counter not in budget:
                 failures.append(f'{mode}: {counter} {report[counter]} reported but has no budget; ungated, refusing the run')
+            elif not is_count(report[counter]):
+                failures.append(f'{mode}: {counter} {report[counter]!r} is not a count; refusing the run')
+            elif not is_count(budget[counter]):
+                failures.append(f'{mode}: {counter} budget {budget[counter]!r} is not a count; refusing the run')
             elif report[counter] > budget[counter]:
                 failures.append(f'{mode}: {counter} {report[counter]} exceeds the budget {budget[counter]}')
             else:
@@ -217,10 +242,23 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
         # passing silently as if budgets-only-go-down had been checked.
         print(f'note: no committed budgets at HEAD; budgets-only-go-down not checked', file=sys.stderr)
     if previous is not None:
-        for mode, old in previous['workloads'].items():
+        committed_workloads = previous.get('workloads') if isinstance(previous, dict) else None
+        if not isinstance(committed_workloads, dict):
+            failures.append('committed budgets have no workloads table; refusing the run')
+            return failures
+        for mode, old in committed_workloads.items():
+            if not isinstance(old, dict):
+                failures.append(f'{mode}: committed budget is not a table; refusing the run')
+                continue
             for counter in COUNTERS:
-                new = budgets['workloads'].get(mode, {}).get(counter)
-                if counter in old and (new is None or new > old[counter]):
+                new_entry = budgets['workloads'].get(mode)
+                new = new_entry.get(counter) if isinstance(new_entry, dict) else None
+                # A non-count budget (NaN included) never exceeds the
+                # committed one under `>`, so a raised-to-NaN budget
+                # would pass budgets-only-go-down while gating nothing.
+                if counter in old and not is_count(old[counter]):
+                    failures.append(f'{mode}: {counter} committed budget {old[counter]!r} is not a count; refusing the run')
+                elif counter in old and (new is None or not is_count(new) or new > old[counter]):
                     failures.append(f'{mode}: {counter} budget {new} is above the committed {old[counter]}; budgets only go down')
     return failures
 

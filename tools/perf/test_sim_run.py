@@ -82,6 +82,29 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('exceeds the budget', failures[0])
 
+    def test_noncount_counters_refuse_instead_of_passing(self):
+        budget = self.committed()['workloads']['script-vm baseline']
+        for bad in (float('nan'), float('-inf'), -1, True, '999999999'):
+            failures = self.check([report(digest=budget['digest'], allocations=bad,
+                                          reallocations=budget['reallocations'],
+                                          allocated_bytes=budget['allocated_bytes'])],
+                                  ['script-vm baseline'])
+            self.assertTrue(any('is not a count' in f for f in failures), (bad, failures))
+
+    def test_a_nan_budget_and_missing_table_refuse(self):
+        budget = self.committed()['workloads']['script-vm baseline']
+        nan_budgets = self.committed()
+        nan_budgets['workloads']['script-vm baseline']['allocations'] = float('nan')
+        failures = self.check([report(digest=budget['digest'], allocations=10**9,
+                                      reallocations=budget['reallocations'],
+                                      allocated_bytes=budget['allocated_bytes'])],
+                               ['script-vm baseline'], budgets=nan_budgets)
+        self.assertTrue(any('budget' in f and 'is not a count' in f for f in failures), failures)
+        for broken in ({'version': 1}, {'version': 1, 'workloads': []}):
+            failures = self.check([report(digest=budget['digest'])],
+                                  ['script-vm baseline'], budgets=broken)
+            self.assertTrue(any('no workloads table' in f for f in failures), failures)
+
     def test_a_workload_without_a_budget_is_a_failure(self):
         failures = self.check([report(workload='not-a-workload')], ['not-a-workload'])
         self.assertEqual(len(failures), 1, failures)

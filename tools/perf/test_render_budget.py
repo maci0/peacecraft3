@@ -181,5 +181,25 @@ class CommandTests(unittest.TestCase):
             self.assertIn('version', err)
 
 
+    def test_a_nan_observation_in_any_run_refuses_the_merge(self):
+        # max() drops a NaN in second place: [100, NaN] must not merge to 100.
+        for runs in ([{'workload': 'w', 'limits': {'a': 100}},
+                      {'workload': 'w', 'limits': {'a': float('nan')}}],
+                     [{'workload': 'w', 'limits': {'a': float('nan')}},
+                      {'workload': 'w', 'limits': {'a': 100}}]):
+            with self.assertRaises(SystemExit):
+                budgets.merged(runs)
+
+    def test_a_noncount_committed_limit_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, {'version': budgets.VERSION, 'workload': 'mounted-campaign',
+                                    'limits': {'scene.allocation_calls': float('nan')}})
+            observed_path = Path(tmp) / 'observed.json'
+            observed_path.write_text(json.dumps(observed({'scene.allocation_calls': 50})))
+            code, out, err = self.invoke(str(observed_path), '--budget', str(path), '--write')
+            self.assertEqual(code, 1)
+            self.assertIn('is not a count', err)
+
+
 if __name__ == '__main__':
     unittest.main()
