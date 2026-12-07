@@ -242,8 +242,9 @@ impl Rules {
         {
             return Err(fail("initializer destination does not match wrapper"));
         }
+        let data_address = word(setter, 28).ok_or_else(|| fail("truncated setter address"))?;
         let data = pe
-            .read_from(word(setter, 28).expect("checked shape"), false)
+            .read_from(data_address, false)
             .map_err(|e| fail(&e.to_string()))?;
         let minimum = f32::from_bits(word(data, 0).ok_or_else(|| fail("truncated minimum"))?);
         if !minimum.is_finite() || !maximum.is_finite() || minimum > maximum || !null.is_finite() {

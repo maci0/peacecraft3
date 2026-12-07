@@ -337,7 +337,11 @@ impl NumericPolicy {
     }
 
     /// The shared division helper: equal operands give one, else a reciprocal product.
+    /// A zero divisor is refused first, so `0/0` never takes the equal shortcut.
     pub(crate) fn division(&self, left: u32, right: u32) -> Result<u32, real::MathError> {
+        if f32::from_bits(right) == 0.0 {
+            return Err(real::MathError::Unsupported);
+        }
         if left == right {
             return Ok(1.0f32.to_bits());
         }

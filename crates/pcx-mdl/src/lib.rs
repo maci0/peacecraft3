@@ -1131,7 +1131,8 @@ impl Triangles {
             raw: raw.to_vec(),
         }
     }
-    /// Number of triangles the index list describes.
+    /// Complete triangles the index list describes (floor: a trailing
+    /// incomplete triple of indices is not a triangle).
     pub fn triangle_count(&self) -> usize {
         self.count as usize / 3
     }

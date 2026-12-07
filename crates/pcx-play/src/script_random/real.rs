@@ -174,8 +174,12 @@ pub fn reciprocal(bits: u32, table: &[u32]) -> Result<u32, MathError> {
 }
 
 /// `left / right` as the reviewed divide (`0x9a02d0`): one for equal bit patterns, otherwise
-/// `left` times the table reciprocal of `right`.
+/// `left` times the table reciprocal of `right`. A zero divisor refuses first, so `0/0`
+/// never takes the equal shortcut.
 pub fn divide(left: u32, right: u32, table: &[u32]) -> Result<u32, MathError> {
+    if f32::from_bits(right) == 0.0 {
+        return Err(MathError::Unsupported);
+    }
     if left == right {
         return Ok(1.0_f32.to_bits());
     }
@@ -286,6 +290,16 @@ mod tests {
             divide(10_000.0_f32.to_bits(), 10_000.0_f32.to_bits(), &table),
             Ok(1.0_f32.to_bits())
         );
+        for zero in [0.0f32, -0.0] {
+            assert_eq!(
+                divide(0.0_f32.to_bits(), zero.to_bits(), &table),
+                Err(MathError::Unsupported)
+            );
+            assert_eq!(
+                divide(1.0_f32.to_bits(), zero.to_bits(), &table),
+                Err(MathError::Unsupported)
+            );
+        }
         // A power of two divides exactly through the first table entry.
         assert_eq!(
             divide(3.0_f32.to_bits(), 4.0_f32.to_bits(), &table),

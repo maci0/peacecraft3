@@ -24,6 +24,7 @@ pub struct ConditionCallback<'a> {
 pub(super) struct Admission {
     max_records: usize,
     retained: usize,
+    destroy_null: bool,
 }
 impl ObjectHost {
     /// Admit the loaded `code -> conditionfunc` interface and its authored ancestry.
@@ -32,8 +33,8 @@ impl ObjectHost {
     /// already-admitted `CreateTimer`. Parent edges are read from the Program.
     /// Only loaded functions taking nothing and returning scalar boolean are
     /// supported. Wrappers live until Host/session drop. Predicate evaluation,
-    /// trigger-condition registration, boolean operators and destruction remain
-    /// unsupported.
+    /// trigger-condition registration and boolean operators remain unsupported;
+    /// a declared `DestroyBoolExpr` frees a wrapper (see `boolexpr_destroy_host`).
     pub fn with_conditions(mut self, budget: ConditionBudget) -> Result<Self, Error> {
         let fail = |reason| self.inner.error(NATIVE, reason);
         if self.conditions.is_some() {
@@ -86,9 +87,40 @@ impl ObjectHost {
         if kind != "handle" {
             return Err(fail(Failure::Signature));
         }
+        let destroy_null = if self
+            .inner
+            .program
+            .natives()
+            .get("DestroyBoolExpr")
+            .is_some()
+        {
+            Self::contract(
+                &self.inner,
+                "DestroyBoolExpr",
+                &["boolexpr"],
+                "nothing",
+                false,
+                Some("boolexpr"),
+            )?;
+            if self
+                .inner
+                .program
+                .natives()
+                .get("DestroyBoolExpr")
+                .expect("checked declaration")
+                .source
+                != native.source
+            {
+                return Err(self.inner.error("DestroyBoolExpr", Failure::Source));
+            }
+            true
+        } else {
+            false
+        };
         self.conditions = Some(Admission {
             max_records: budget.max_records,
             retained: 0,
+            destroy_null,
         });
         Ok(self)
     }
@@ -131,7 +163,10 @@ impl ObjectHost {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, Error>> {
-        self.conditions.as_ref()?;
+        let admitted = self.conditions.as_ref()?;
+        if name == "DestroyBoolExpr" && admitted.destroy_null {
+            return Some(self.destroy_boolexpr(args));
+        }
         if name != NATIVE {
             return None;
         }

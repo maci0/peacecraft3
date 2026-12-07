@@ -186,6 +186,8 @@ fn literals_and_equality_use_the_bound_data_and_preserve_distinct_operators() {
     for zero in [0.0, -0.0] {
         assert!(p.binary(BinOp::Div, 0.0, zero).is_err());
         assert!(p.binary(BinOp::Div, 1.0, zero).is_err());
+        assert!(p.division(0.0f32.to_bits(), zero.to_bits()).is_err());
+        assert!(p.division(1.0f32.to_bits(), zero.to_bits()).is_err());
     }
     assert_eq!(
         p.integer(i32::MAX).unwrap().to_bits(),
