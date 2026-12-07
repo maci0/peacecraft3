@@ -477,27 +477,29 @@ impl Table {
                     severity: Severity::Warning,
                     row: None,
                     column: None,
-                    record,
+                    record: record_index,
                     detail: format!("{:?} record after `E`", kind.letter()),
                 });
             }
 
             match kind {
                 RecordKind::Begin => {
-                    if let Some(d) = read_dimensions(&fields, record)? {
+                    if let Some(d) = read_dimensions(&fields, record_index)? {
                         t.declared = Some(d);
                     }
                 }
                 RecordKind::Cell | RecordKind::Format => {
                     if let Some(v) = fields.get('X') {
-                        cursor_x = parse_index(v, 'X', record)?;
+                        cursor_x = parse_index(v, 'X', record_index)?;
                     }
                     if let Some(v) = fields.get('Y') {
-                        cursor_y = parse_index(v, 'Y', record)?;
+                        cursor_y = parse_index(v, 'Y', record_index)?;
                     }
                     cursor_seen = true;
                     if cursor_x == 0 || cursor_y == 0 {
-                        return Err(Error::ZeroIndex { index: record });
+                        return Err(Error::ZeroIndex {
+                            index: record_index,
+                        });
                     }
                     if let Some(limits) = limits {
                         for (axis, actual, limit) in [
@@ -555,7 +557,7 @@ impl Table {
                                     severity: Severity::Error,
                                     row: Some(cursor_y),
                                     column: Some(cursor_x),
-                                    record,
+                                    record: record_index,
                                     detail,
                                 });
                                 t.max_row = t.max_row.max(cursor_y);
@@ -616,7 +618,7 @@ impl Table {
                 severity: Severity::Info,
                 row: Some(row),
                 column: Some(column),
-                record: 0,
+                record,
                 detail: format!("row {row} col {column} carries an E formula"),
             });
         }

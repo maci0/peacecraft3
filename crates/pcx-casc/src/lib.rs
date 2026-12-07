@@ -106,11 +106,31 @@ pub(crate) fn bytes<'a>(
 }
 
 pub(crate) fn integer(data: &[u8], big_endian: bool) -> u64 {
+    debug_assert!(
+        data.len() <= 8,
+        "integer() reads at most 8 bytes; got {}",
+        data.len()
+    );
+    // Saturating tail: a caller passing >8 bytes gets the low 8 bytes in
+    // the named order, never a shift-overflow panic (debug) or silent
+    // wrap that drops different bytes (release). All current callers pass
+    // 2..=8 bytes (see the width checks at each site).
+    let bytes: &[u8] = if data.len() > 8 {
+        if big_endian {
+            &data[data.len() - 8..]
+        } else {
+            &data[..8]
+        }
+    } else {
+        data
+    };
     if big_endian {
-        data.iter()
+        bytes
+            .iter()
             .fold(0, |value, &byte| value << 8 | u64::from(byte))
     } else {
-        data.iter()
+        bytes
+            .iter()
             .rev()
             .fold(0, |value, &byte| value << 8 | u64::from(byte))
     }

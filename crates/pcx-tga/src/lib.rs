@@ -105,6 +105,15 @@ pub const FOOTER_SIGNATURE: &[u8] = b"TRUEVISION-XFILE.";
 /// refused instead of attempted.
 pub const MAX_RGBA_BYTES: usize = 4 * 1024 * 1024;
 
+/// Largest TGA file [`load`] will read, in bytes.
+///
+/// Distinct from [`MAX_RGBA_BYTES`]: that bounds decoded RGBA, while a
+/// stored file adds the header, optional colour map, and footer on top of
+/// up to `MAX_RGBA_BYTES` of 32bpp pixel data (or three quarters of that
+/// for 24bpp). Capping reads at the decoded budget would truncate a
+/// maximal valid file and then misreport it as a raster-size failure.
+pub const MAX_LOAD_BYTES: u64 = MAX_RGBA_BYTES as u64 + HEADER_LEN as u64 + FOOTER_LEN as u64 + 255;
+
 /// The 18-byte TGA header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
@@ -635,16 +644,17 @@ pub fn decode(d: &[u8]) -> Result<(Header, Vec<u8>), Error> {
 
 pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
     use std::io::Read;
+    let path = path.as_ref();
     let mut file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.by_ref()
-        .take(MAX_RGBA_BYTES as u64 + 1)
+        .take(MAX_LOAD_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_RGBA_BYTES {
+    if bytes.len() as u64 > MAX_LOAD_BYTES {
         return Err(Error::RasterTooLarge {
             pixels: 0,
             bytes: bytes.len(),
-            budget: MAX_RGBA_BYTES,
+            budget: MAX_LOAD_BYTES as usize,
         });
     }
     decode(&bytes)

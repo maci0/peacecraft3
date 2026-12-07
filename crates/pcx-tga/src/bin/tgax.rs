@@ -42,11 +42,11 @@ fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut b = Vec::new();
     f.by_ref()
-        .take(pcx_tga::MAX_RGBA_BYTES as u64 + 1)
+        .take(pcx_tga::MAX_LOAD_BYTES + 1)
         .read_to_end(&mut b)
         .map_err(|e| e.to_string())?;
-    if b.len() > pcx_tga::MAX_RGBA_BYTES {
-        return Err(format!("file exceeds the {} byte limit", pcx_tga::MAX_RGBA_BYTES));
+    if b.len() as u64 > pcx_tga::MAX_LOAD_BYTES {
+        return Err(format!("file exceeds the {} byte limit", pcx_tga::MAX_LOAD_BYTES));
     }
     Ok(b)
 }

@@ -57,14 +57,14 @@ fn read_texture(src: &Source<'_>, rel: Option<&str>) -> Result<Vec<u8>, String> 
             let mut f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
             let mut b = Vec::new();
             f.by_ref()
-                .take(pcx_blp::MAX_DECODED_RGBA_BYTES as u64 + 1)
+                .take(pcx_blp::MAX_LOAD_BYTES + 1)
                 .read_to_end(&mut b)
                 .map_err(|e| format!("{}: {e}", p.display()))?;
-            if b.len() > pcx_blp::MAX_DECODED_RGBA_BYTES {
+            if b.len() as u64 > pcx_blp::MAX_LOAD_BYTES {
                 return Err(format!(
                     "{}: file exceeds the {} byte limit",
                     p.display(),
-                    pcx_blp::MAX_DECODED_RGBA_BYTES
+                    pcx_blp::MAX_LOAD_BYTES
                 ));
             }
             Ok(b)

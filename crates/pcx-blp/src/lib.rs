@@ -76,6 +76,14 @@ pub const MAX_MIPS: usize = 16;
 /// so a header claiming huge dimensions cannot force an unbounded allocation.
 pub const MAX_DECODED_RGBA_BYTES: usize = 16 << 20;
 
+/// Largest BLP file [`load`] will read, in bytes.
+///
+/// Distinct from [`MAX_DECODED_RGBA_BYTES`]: a JPEG-content BLP carries a
+/// 160-byte header plus a shared JPEG header and compressed mip data on
+/// top of the decoded raster, so capping the read at the decoded budget
+/// would truncate a valid maximal file. The slack covers that framing.
+pub const MAX_LOAD_BYTES: u64 = (MAX_DECODED_RGBA_BYTES as u64) + (64 << 10);
+
 /// Where the palette starts in a BLP1.
 pub const PALETTE_BASE: usize = 0x9C;
 /// Where the palette starts in a BLP2.
@@ -760,9 +768,9 @@ pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
     let mut file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.by_ref()
-        .take(MAX_DECODED_RGBA_BYTES as u64 + 1)
+        .take(MAX_LOAD_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_DECODED_RGBA_BYTES {
+    if bytes.len() as u64 > MAX_LOAD_BYTES {
         return Err(Error::Unsupported("file exceeds the load byte limit"));
     }
     decode(&bytes)
