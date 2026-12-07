@@ -19,6 +19,11 @@ pub(super) struct Bolts {
     rows: Option<Vec<Style>>,
     /// Decoded texture per style path, with its size; decoded once per cast batch.
     textures: std::collections::HashMap<String, (UVec2, Vec<u8>)>,
+    /// One resident GPU image per texture entry, shared by every bolt drawn
+    /// with that texture. Uploading the same bytes per bolt repeats the
+    /// staging copy and texture allocation each cast.
+    uploads: std::collections::HashMap<String, Handle<Image>>,
+    gone_uploads: Vec<Handle<Image>>,
     live: Vec<Live>,
     clock: f64,
     pub(super) gap: Option<String>,
@@ -39,7 +44,6 @@ struct Owned {
     entity: Entity,
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
-    image: Handle<Image>,
 }
 
 struct Live {
@@ -49,8 +53,8 @@ struct Live {
     color: [f32; 4],
     tex_scale: f32,
     until: f64,
-    image: Vec<u8>,
-    size: UVec2,
+    /// Style path naming the decoded texture in `Bolts::textures`.
+    texture_path: String,
     owned: Option<Owned>,
 }
 
@@ -91,26 +95,21 @@ pub(super) fn queue(
                         format!("lightning point {point:?} is outside admitted terrain")
                     })
                 };
-                let (size, image) = match bolts.textures.get(&style.path) {
-                    Some((size, image)) => (*size, image.clone()),
-                    None => {
-                        let texture = reader
-                            .resolve_bounded(&style.path, 8 << 20)
-                            .map_err(|error| error.to_string())?;
-                        let decoded = pcx_gfx::load_image_bounded(
-                            &texture.bytes,
-                            &style.path,
-                            8 << 20,
-                        )
+                if !bolts.textures.contains_key(&style.path) {
+                    let texture = reader
+                        .resolve_bounded(&style.path, 8 << 20)
                         .map_err(|error| error.to_string())?;
-                        let entry = (
-                            UVec2::new(decoded.width, decoded.height),
-                            decoded.rgba,
-                        );
-                        bolts.textures.insert(style.path.clone(), entry.clone());
-                        entry
-                    }
-                };
+                    let decoded = pcx_gfx::load_image_bounded(
+                        &texture.bytes,
+                        &style.path,
+                        8 << 20,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    bolts.textures.insert(
+                        style.path.clone(),
+                        (UVec2::new(decoded.width, decoded.height), decoded.rgba),
+                    );
+                }
                 hops.push(Live {
                     from: [segment.from[0], height(segment.from)?, -segment.from[1]],
                     to: [segment.to[0], height(segment.to)?, -segment.to[1]],
@@ -118,8 +117,7 @@ pub(super) fn queue(
                     color: style.color,
                     tex_scale: style.tex_scale,
                     until: now + f64::from(style.duration),
-                    image,
-                    size,
+                    texture_path: style.path.clone(),
                     owned: None,
                 });
             }
@@ -148,6 +146,9 @@ pub(super) fn release(bolts: &mut Bolts) {
     bolts.rows = None;
     bolts.gap = None;
     bolts.clock = 0.;
+    bolts.textures.clear();
+    bolts.gone_uploads
+        .extend(bolts.uploads.drain().map(|(_, handle)| handle));
 }
 
 fn advance(bolts: &mut Bolts, now: f64) {
@@ -282,34 +283,58 @@ pub(super) fn draw(
         commands.entity(owned.entity).try_despawn();
         meshes.remove(&owned.mesh);
         materials.remove(&owned.material);
-        images.remove(&owned.image);
     }
-    for bolt in &mut bolts.live {
-        if bolt.owned.is_some() {
+    for image in bolts.gone_uploads.drain(..) {
+        images.remove(&image);
+    }
+    // One GPU upload per decoded texture, shared by every bolt using it;
+    // the per-bolt clone uploaded the same bytes and allocated a texture
+    // on each cast.
+    let paths: Vec<String> = bolts
+        .live
+        .iter()
+        .filter(|bolt| bolt.owned.is_none())
+        .map(|bolt| bolt.texture_path.clone())
+        .collect();
+    for path in paths {
+        if bolts.uploads.contains_key(&path) {
             continue;
         }
-        let Ok((corners, length)) = ribbon(bolt.from, bolt.to, bolt.width) else {
+        let Some((size, pixels)) = bolts.textures.get(&path) else {
             continue;
         };
-        let repeat = length / bolt.tex_scale;
-        let mesh = ribbon_mesh(corners, repeat);
         use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
         let mut image = Image::new(
             Extent3d {
-                width: bolt.size.x,
-                height: bolt.size.y,
+                width: size.x,
+                height: size.y,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
-            bolt.image.clone(),
+            pixels.clone(),
             TextureFormat::Rgba8Unorm,
             RenderAssetUsages::default(),
         );
         image.sampler = repeating_length_sampler();
         let image = images.add(image);
+        bolts.uploads.insert(path, image);
+    }
+    for index in 0..bolts.live.len() {
+        if bolts.live[index].owned.is_some() {
+            continue;
+        }
+        let bolt = &bolts.live[index];
+        let Ok((corners, length)) = ribbon(bolt.from, bolt.to, bolt.width) else {
+            continue;
+        };
+        let repeat = length / bolt.tex_scale;
+        let mesh = ribbon_mesh(corners, repeat);
+        let Some(image) = bolts.uploads.get(&bolt.texture_path).cloned() else {
+            continue;
+        };
         let material = materials.add(StandardMaterial {
             base_color: Color::srgba(bolt.color[0], bolt.color[1], bolt.color[2], bolt.color[3]),
-            base_color_texture: Some(image.clone()),
+            base_color_texture: Some(image),
             alpha_mode: AlphaMode::Add,
             unlit: true,
             ..default()
@@ -322,12 +347,10 @@ pub(super) fn draw(
                 Transform::IDENTITY,
             ))
             .id();
-        bolt.image.clear();
-        bolt.owned = Some(Owned {
+        bolts.live[index].owned = Some(Owned {
             entity,
             mesh,
             material,
-            image,
         });
     }
 }
@@ -421,8 +444,7 @@ mod tests {
             color: [1., 1., 1., 1.],
             tex_scale: 1.,
             until: 1.,
-            image: Vec::new(),
-            size: UVec2::ZERO,
+            texture_path: String::new(),
             owned: None,
         });
         super::advance(&mut bolts, 2.);
@@ -478,10 +500,6 @@ mod tests {
             .world_mut()
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial::default());
-        let image = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
         let mesh_id = mesh.id();
         {
             let mut bolts = app.world_mut().resource_mut::<super::Bolts>();
@@ -495,13 +513,11 @@ mod tests {
                 color: [1., 0., 0., 1.],
                 tex_scale: 1.,
                 until: 80.,
-                image: Vec::new(),
-                size: UVec2::ZERO,
+                texture_path: String::new(),
                 owned: Some(super::Owned {
                     entity,
                     mesh,
                     material,
-                    image,
                 }),
             });
             super::release(&mut bolts);
@@ -525,6 +541,56 @@ mod tests {
     }
 
     #[test]
+    fn bolts_sharing_a_texture_upload_it_once() {
+        let mut app = App::new();
+        app.init_resource::<super::Bolts>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, super::draw);
+        {
+            let mut bolts = app.world_mut().resource_mut::<super::Bolts>();
+            bolts.textures.insert(
+                "bolt.blp".to_owned(),
+                (UVec2::new(2, 2), vec![255u8; 16]),
+            );
+            for at in 0..3 {
+                bolts.live.push(super::Live {
+                    from: [at as f32, 0., 0.],
+                    to: [at as f32 + 1., 0., 0.],
+                    width: 2.,
+                    color: [1., 1., 1., 1.],
+                    tex_scale: 1.,
+                    until: 80.,
+                    texture_path: "bolt.blp".to_owned(),
+                    owned: None,
+                });
+            }
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
+        {
+            let bolts = app.world().resource::<super::Bolts>();
+            assert_eq!(bolts.uploads.len(), 1);
+            assert!(bolts.live.iter().all(|bolt| bolt.owned.is_some()));
+        }
+        app.world_mut()
+            .resource_mut::<super::Bolts>()
+            .textures
+            .remove("bolt.blp");
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
+        let mut bolts = app.world_mut().resource_mut::<super::Bolts>();
+        super::release(&mut bolts);
+        assert!(bolts.textures.is_empty());
+        assert!(bolts.uploads.is_empty());
+        assert_eq!(bolts.gone_uploads.len(), 1);
+        drop(bolts);
+        app.update();
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
+    }
+
+    #[test]
     fn expiry_returns_the_spawned_assets_for_removal() {
         let mut app = App::new();
         let entity = app.world_mut().spawn_empty().id();
@@ -542,10 +608,6 @@ mod tests {
             .world_mut()
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial::default());
-        let image = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
         let mesh_id = mesh.id();
         let mut bolts = super::Bolts::default();
         bolts.live.push(super::Live {
@@ -555,13 +617,11 @@ mod tests {
             color: [1., 0., 0., 1.],
             tex_scale: 1.,
             until: 1.,
-            image: Vec::new(),
-            size: UVec2::ZERO,
+            texture_path: String::new(),
             owned: Some(super::Owned {
                 entity,
                 mesh,
                 material,
-                image,
             }),
         });
         super::advance(&mut bolts, 2.);

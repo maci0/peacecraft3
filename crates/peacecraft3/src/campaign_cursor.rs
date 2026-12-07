@@ -696,7 +696,12 @@ fn present(
             *visibility = wanted;
         }
         if let Some(at) = cursor.position {
-            transform.translation = at.extend(0.0);
+            let wanted = at.extend(0.0);
+            // Writing an unchanged translation still marks `Transform`
+            // changed and re-extracts the cursor root every frame.
+            if transform.translation != wanted {
+                transform.translation = wanted;
+            }
         }
     }
     if !shown {

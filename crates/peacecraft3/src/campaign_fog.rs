@@ -93,16 +93,48 @@ fn project(
             return;
         }
     };
+    let wanted = DistanceFog {
+        color,
+        falloff,
+        directional_light_color: Color::NONE,
+        directional_light_exponent: 0.0,
+    };
     let mut applied = false;
     for mut distance in &mut cameras {
-        *distance = DistanceFog {
-            color,
-            falloff: falloff.clone(),
-            directional_light_color: Color::NONE,
-            directional_light_exponent: 0.0,
-        };
+        // `DistanceFog` has no `PartialEq`, so compare its public fields:
+        // assigning an equal value still marks the component changed and
+        // re-extracts the view fog uniform every frame.
+        let unchanged = distance.color == wanted.color
+            && distance.directional_light_color == wanted.directional_light_color
+            && distance.directional_light_exponent == wanted.directional_light_exponent
+            && fog_falloff_eq(&distance.falloff, &wanted.falloff);
+        if !unchanged {
+            *distance = wanted.clone();
+        }
         applied = true;
     }
     state.applied = applied;
     state.last_error = None;
+}
+
+fn fog_falloff_eq(a: &FogFalloff, b: &FogFalloff) -> bool {
+    match (a, b) {
+        (
+            FogFalloff::Linear { start: s1, end: e1 },
+            FogFalloff::Linear { start: s2, end: e2 },
+        ) => s1 == s2 && e1 == e2,
+        (
+            FogFalloff::Exponential { density: d1 },
+            FogFalloff::Exponential { density: d2 },
+        ) => d1 == d2,
+        (
+            FogFalloff::ExponentialSquared { density: d1 },
+            FogFalloff::ExponentialSquared { density: d2 },
+        ) => d1 == d2,
+        (
+            FogFalloff::Atmospheric { extinction: x1, inscattering: i1 },
+            FogFalloff::Atmospheric { extinction: x2, inscattering: i2 },
+        ) => x1 == x2 && i1 == i2,
+        _ => false,
+    }
 }
