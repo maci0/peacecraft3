@@ -614,6 +614,10 @@ pub struct ArtSource(pub std::sync::Arc<pcx_assets::Resolver>);
 
 /// Upper bound on one selected art file, read through its resolver.
 const SELECTED_ART_BYTES: u64 = 16 << 20;
+/// Decoded RGBA bound for glue art, checked in [`pcx_gfx::load_image_bounded`]
+/// before decoding. The encoded-file bound above does not limit decompressed
+/// size: a small JPEG-content BLP can claim a canvas far larger than its file.
+const MAX_GLUE_ART_RGBA_BYTES: usize = 16 << 20;
 
 fn art_source(
     entity: Entity,
@@ -1407,7 +1411,8 @@ fn load_art(
                         .ok_or_else(|| format!("{} is not readable", art.path)),
                 };
                 let decoded = bytes.and_then(|bytes| {
-                    pcx_gfx::load_image(&bytes, &art.path).map_err(|e| e.to_string())
+                    pcx_gfx::load_image_bounded(&bytes, &art.path, MAX_GLUE_ART_RGBA_BYTES)
+                        .map_err(|e| e.to_string())
                 });
                 match decoded {
                     Ok(texture) => {

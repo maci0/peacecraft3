@@ -24,6 +24,11 @@ const RECORD_FIELDS: usize = 4;
 const TRIGSTR_PREFIX: &str = "TRIGSTR_";
 const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IMAGE_SECTIONS: usize = 96;
+/// Ceiling on `[LoadingScreens]` records. The table itself arrives bounded
+/// (4 MiB via the resolver), but its declared count is text: check it against
+/// the rows actually present before reserving, so a huge count in a tiny
+/// table refuses instead of asking for a huge allocation first.
+const MAX_SCREEN_RECORDS: usize = 1 << 16;
 
 /// Virtual addresses in the reviewed image of the three bar constants
 /// (`0x549c4a`, `0x549c61` and `0x549c74` load them).
@@ -102,7 +107,13 @@ impl ScreenTable {
             return Err(LoadingError::NoSection);
         }
         let count = count.ok_or_else(|| record_error(COUNT_KEY, "missing"))?;
-        let mut records = Vec::with_capacity(count);
+        // The ceiling alone refuses before reserving; reserving is capped by
+        // the rows present, so a count beyond them still reports the first
+        // missing row rather than allocating for it.
+        if count > MAX_SCREEN_RECORDS {
+            return Err(record_error(COUNT_KEY, "count exceeds rows present"));
+        }
+        let mut records = Vec::with_capacity(count.min(rows.len()));
         for index in 0..count {
             let key = format!("{index:02}");
             let (_, value) = rows
@@ -688,6 +699,13 @@ NumScreens=1
                 "{text}"
             );
         }
+        // A huge declared count in a tiny table refuses at the count, before
+        // any allocation sized by it.
+        let huge = "[LoadingScreens]\nNumScreens=999999999\n00=0,N,0,M.mdl\n";
+        assert!(
+            matches!(ScreenTable::parse(huge), Err(LoadingError::Record { key: k, reason }) if k == COUNT_KEY && reason == "count exceeds rows present"),
+            "{huge}"
+        );
     }
 
     #[test]
