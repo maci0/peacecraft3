@@ -1,7 +1,8 @@
 //! W3M/W3N map container, the `war3map.w3e` terrain file, and the map
 //! sub-file parsers in this crate (`info`, `units`, `regions`, `pathing`,
 //! `minimap`, `cameras`, `doodads`, `shadows`, `ai_data`, `campaign_info`,
-//! `wpmp`, `ini`).
+//! `wpmp`, `ini`, `imports`), plus the terrain/pathing grid alignment check
+//! (`grid_alignment`). [`magic`] names the container magics.
 //!
 //! # The map header is not a chunk table
 //!

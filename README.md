@@ -99,11 +99,11 @@ paths independently of `PEACECRAFT3_INSTALL`.
   must contain the four archives the checks name: `war3.mpq`,
   `War3x.mpq`, `War3xlocal.mpq` and `War3Patch.mpq`.
 - The decryption check skips if `wc3/game/app/war3.mpq` is absent.
-- The Legacy identity check skips if `PEACECRAFT3_LEGACY_DIR` is unset or
-  `War3.mpq` is missing or isn't a regular file.
+- The Legacy identity check skips if `PEACECRAFT3_LEGACY_DIR` is unset, or
+  if the `War3.mpq` it names there is missing or isn't a regular file.
 - The file-backed and in-memory archive comparison skips if
-  `PEACECRAFT3_LEGACY_DIR` is unset or doesn't name a directory. It fails if
-  `War3.mpq` can't be read from that directory.
+  `PEACECRAFT3_LEGACY_DIR` is unset or doesn't name a directory. If the
+  directory exists, it fails if `War3.mpq` can't be read from it.
 
 Run `tools/rea.sh doctor` to check the local analysis tools. The optional
 `pcx-blp` `wasm_smoke` example uses `--features local-fixtures` and embeds

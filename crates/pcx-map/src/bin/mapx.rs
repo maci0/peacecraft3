@@ -700,7 +700,7 @@ fn main() -> ExitCode {
 
         other => {
             eprintln!("unknown command {other}");
-            eprintln!("usage: mapx <census|info|dump|hash|hashall|doo|shd|map|ter> ...");
+            eprintln!("usage: mapx <census|info|dump|hash|hashall|doo|shd|map|ter|w3i> ...");
             return ExitCode::from(2);
         }
     }
