@@ -1127,66 +1127,6 @@ pub fn decode_announce(family: u8, id: u8, body: &[u8]) -> Result<Announce, Lobb
 }
 
 macro_rules! lobby_frame_methods {
-    ($frame:ty, $lifetime:lifetime) => {
-        impl<$lifetime> $frame {
-            /// Reads a `W3GS_PING_FROM_HOST` tick value.
-            pub fn ping(&self) -> Result<u32, LobbyError> {
-                decode_ping(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_PONG_TO_HOST` echo value.
-            pub fn pong(&self) -> Result<u32, LobbyError> {
-                decode_pong(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_LEAVEGAME` reason word.
-            pub fn leave_reason(&self) -> Result<u32, LobbyError> {
-                decode_leave(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_GAMELOADED_SELF` frame.
-            pub fn gameloaded_self(&self) -> Result<(), LobbyError> {
-                decode_gameloaded_self(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_GAMELOADED_OTHERS` player id.
-            pub fn gameloaded_others(&self) -> Result<u8, LobbyError> {
-                decode_gameloaded_others(self.family(), self.id(), self.body())
-            }
-            /// Reads a countdown frame: true for start, false for end.
-            pub fn countdown(&self) -> Result<bool, LobbyError> {
-                decode_countdown(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_PLAYERLEAVE_OTHERS` notice.
-            pub fn player_left(&self) -> Result<PlayerLeft, LobbyError> {
-                decode_playerleave_others(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_PLAYERINFO` body.
-            pub fn player_info(&self) -> Result<ParsedPlayerInfo<'_>, LobbyError> {
-                decode_playerinfo(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_CHAT_FROM_HOST` body.
-            pub fn chat_from_host(&self) -> Result<ChatMessage<'_>, LobbyError> {
-                decode_chat_from_host(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_CHAT_TO_HOST` body.
-            pub fn chat_to_host(&self) -> Result<ChatMessage<'_>, LobbyError> {
-                decode_chat_to_host(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_START_LAG` frame.
-            pub fn start_lag(&self) -> Result<Vec<LagEntry>, LobbyError> {
-                decode_start_lag(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_STOP_LAG` frame.
-            pub fn stop_lag(&self) -> Result<LagEntry, LobbyError> {
-                decode_stop_lag(self.family(), self.id(), self.body())
-            }
-            /// Reads a `W3GS_OUTGOING_KEEPALIVE` frame.
-            pub fn keepalive(&self) -> Result<Keepalive, LobbyError> {
-                decode_keepalive(self.family(), self.id(), self.body())
-            }
-            /// Reads a LAN announce frame.
-            pub fn announce(&self) -> Result<Announce, LobbyError> {
-                decode_announce(self.family(), self.id(), self.body())
-            }
-        }
-    };
     ($frame:ty) => {
         impl $frame {
             /// Reads a `W3GS_PING_FROM_HOST` tick value.
@@ -1249,7 +1189,7 @@ macro_rules! lobby_frame_methods {
     };
 }
 
-lobby_frame_methods!(Frame<'frame>, 'frame);
+lobby_frame_methods!(Frame<'_>);
 lobby_frame_methods!(OwnedFrame);
 
 /// Address bytes the pinned `SEND_W3GS_SLOTINFOJOIN` writes: little-endian

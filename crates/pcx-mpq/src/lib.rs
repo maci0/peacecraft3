@@ -1330,6 +1330,24 @@ mod tests {
 mod memory_tests {
     use super::*;
 
+    /// The reader decrypts the tables, so a fixture must encrypt them the
+    /// way the writer did. This is the writer's inverse schedule.
+    fn encrypt(data: &mut [u8], key: u32) {
+        let table = crypt::table();
+        let mut seed1 = key;
+        let mut seed2 = 0xEEEE_EEEEu32;
+        for chunk in data.as_chunks_mut::<4>().0 {
+            seed2 = seed2.wrapping_add(table[0x400 + (seed1 & 0xFF) as usize]);
+            let plain = u32::from_le_bytes(*chunk);
+            chunk.copy_from_slice(&(plain ^ seed1.wrapping_add(seed2)).to_le_bytes());
+            seed1 = ((!seed1) << 0x15).wrapping_add(0x1111_1111) | (seed1 >> 0x0B);
+            seed2 = plain
+                .wrapping_add(seed2)
+                .wrapping_add(seed2 << 5)
+                .wrapping_add(3);
+        }
+    }
+
     #[test]
     fn missing_foreign_and_truncated_storm_sources_are_typed_refusals() {
         let directory =
@@ -1564,24 +1582,6 @@ mod memory_tests {
     /// disk must lie inside the archive, which is what the reader reads.
     #[test]
     fn a_member_outside_the_archive_is_refused() {
-        /// The reader decrypts the tables, so a fixture must encrypt them the
-        /// way the writer did. This is the writer's inverse schedule.
-        fn encrypt(data: &mut [u8], key: u32) {
-            let table = crypt::table();
-            let mut seed1 = key;
-            let mut seed2 = 0xEEEE_EEEEu32;
-            for chunk in data.as_chunks_mut::<4>().0 {
-                seed2 = seed2.wrapping_add(table[0x400 + (seed1 & 0xFF) as usize]);
-                let plain = u32::from_le_bytes(*chunk);
-                chunk.copy_from_slice(&(plain ^ seed1.wrapping_add(seed2)).to_le_bytes());
-                seed1 = ((!seed1) << 0x15).wrapping_add(0x1111_1111) | (seed1 >> 0x0B);
-                seed2 = plain
-                    .wrapping_add(seed2)
-                    .wrapping_add(seed2 << 5)
-                    .wrapping_add(3);
-            }
-        }
-
         /// One archive whose single member starts at `file_at` and is
         /// `compressed` bytes long.
         fn archive_with(file_at: u32, compressed: u32) -> MpqArchive {
@@ -1667,24 +1667,6 @@ mod memory_tests {
     /// decoded size is the codec's business.
     #[test]
     fn a_member_decoding_to_more_than_the_archive_is_not_refused() {
-        /// The reader decrypts the tables, so a fixture must encrypt them the
-        /// way the writer did. This is the writer's inverse schedule.
-        fn encrypt(data: &mut [u8], key: u32) {
-            let table = crypt::table();
-            let mut seed1 = key;
-            let mut seed2 = 0xEEEE_EEEEu32;
-            for chunk in data.as_chunks_mut::<4>().0 {
-                seed2 = seed2.wrapping_add(table[0x400 + (seed1 & 0xFF) as usize]);
-                let plain = u32::from_le_bytes(*chunk);
-                chunk.copy_from_slice(&(plain ^ seed1.wrapping_add(seed2)).to_le_bytes());
-                seed1 = ((!seed1) << 0x15).wrapping_add(0x1111_1111) | (seed1 >> 0x0B);
-                seed2 = plain
-                    .wrapping_add(seed2)
-                    .wrapping_add(seed2 << 5)
-                    .wrapping_add(3);
-            }
-        }
-
         const MEMBER: &str = "wide.bin";
         // The member's packed bytes come first, then the hash table, then
         // the block table: the header requires the tables to end at the
