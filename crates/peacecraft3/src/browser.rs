@@ -372,10 +372,29 @@ fn client_images() -> std::sync::MutexGuard<'static, ClientImageTxn> {
 /// Lends the image published for the current asset revision.
 /// The bytes stay in this slot. The callback must not re-enter the slot.
 pub(crate) fn with_committed_client_image<T>(read: impl FnOnce(&str, &[u8]) -> T) -> Option<T> {
-    let revision = *revision();
+    // Clone the owned handles and release both locks before the callback:
+    // holding CLIENT_IMAGES across arbitrary parsing would stall commit/drop
+    // and invert the REVISION-first order used at publish.
+    let revision_guard = revision();
+    let revision = *revision_guard;
     let slot = client_images();
-    let (source, bytes) = slot.committed_at(revision)?;
-    Some(read(source, bytes))
+    let Some((source, _bytes)) = slot.committed_at(revision) else {
+        return None;
+    };
+    // Clone the owned handles so CLIENT_IMAGES can be released before the
+    // callback runs; holding it across arbitrary parsing work would block
+    // commit/drop and invert the lock order against REVISION holders.
+    let source = source.to_owned();
+    let bytes = std::sync::Arc::clone(
+        &slot
+            .committed
+            .as_ref()
+            .expect("committed image checked above")
+            .bytes,
+    );
+    drop(slot);
+    drop(revision_guard);
+    Some(read(&source, &bytes))
 }
 
 /// Clone the attested source generation for this process revision without retaining a lock.
@@ -1324,6 +1343,9 @@ pub fn commit_archive_import() -> Result<Vec<String>, JsValue> {
     for (path, bytes) in assets {
         add_asset(path, bytes);
     }
+    // Publish under REVISION before bumping it, same REVISION -> CLIENT_IMAGES
+    // nesting as with_committed_client_image; releasing CLIENT_IMAGES here
+    // (scope end) before DEMO_CONTROL keeps one global lock order.
     {
         let mut images = client_images();
         images.publish(next);
