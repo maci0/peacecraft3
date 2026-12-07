@@ -1,5 +1,11 @@
 // Progress reflects caller-reported work. Unknown totals remain indeterminate.
-export function monitorWasmDownload(response, ui) {
+// Download chunks arrive as fast as the network delivers them; writing the
+// progress bar + status text (layout-affecting DOM) on every chunk is a long
+// stream of main-thread work competing with WASM compile. Report at most
+// ~1 update per 250 ms while streaming, leading-edge so the first chunk still
+// paints immediately, and always flush the final chunk + initialization phase.
+const DOWNLOAD_REPORT_INTERVAL_MS = 250;
+export function monitorWasmDownload(response, ui, now = () => performance.now()) {
   if (!response.ok) throw new Error(`Demo download: HTTP ${response.status}`);
   const length = response.headers.get('content-length');
   const totalBytes = length && /^\d+$/.test(length) ? Number(length) : undefined;
@@ -7,14 +13,21 @@ export function monitorWasmDownload(response, ui) {
   const totalReliable = !encoding || encoding === 'identity';
   ui.update({ phase: 'Downloading demo', loadedBytes: 0, totalBytes, totalReliable });
   if (!response.body) return response;
-  const reader = response.body.getReader(); let loadedBytes = 0;
+  const reader = response.body.getReader(); let loadedBytes = 0; let lastReportAt = -Infinity;
   const body = new ReadableStream({
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
-        if (done) { ui.update({ phase: 'Initializing demo' }); controller.close(); return; }
+        if (done) {
+          if (loadedBytes > 0) ui.update({ phase: 'Downloading demo', loadedBytes, totalBytes, totalReliable });
+          ui.update({ phase: 'Initializing demo' }); controller.close(); return;
+        }
         loadedBytes += value.byteLength;
-        ui.update({ phase: 'Downloading demo', loadedBytes, totalBytes, totalReliable });
+        const at = now();
+        if (at - lastReportAt >= DOWNLOAD_REPORT_INTERVAL_MS) {
+          lastReportAt = at;
+          ui.update({ phase: 'Downloading demo', loadedBytes, totalBytes, totalReliable });
+        }
         controller.enqueue(value);
       } catch (error) { controller.error(error); }
     },

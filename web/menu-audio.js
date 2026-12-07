@@ -14,9 +14,16 @@ if (BrowserAudioContext) {
   };
 }
 const localOnly = document.documentElement.dataset.localAssets === 'true' || new URLSearchParams(location.search).has('local');
-const music = localOnly ? new Audio() : new Audio('./assets/menu-music.mp3');
+// Served audio stays off the critical path: no src (and preload="none") until
+// the first gesture unlocks playback, so the mp3/wav bytes never compete with
+// the HTML/WASM needed for first paint. Browsers block audible autoplay anyway.
+const servedMusicSrc = localOnly ? null : './assets/menu-music.mp3';
+const servedClickSrc = localOnly ? null : './assets/menu-click.wav';
+const music = new Audio();
+music.preload = 'none';
 music.loop = true;
-const clickSound = localOnly ? new Audio() : new Audio('./assets/menu-click.wav');
+const clickSound = new Audio();
+clickSound.preload = 'none';
 if (!localOnly) clickSound.volume = 100 / 127; // Existing staged-file policy; local imports use authored settings.
 let enabled = !localOnly;
 let unlocked = false;
@@ -107,6 +114,10 @@ function unlock() {
   }
   if (unlocked || !enabled || introActive || (localMode && !localSources.music)) return;
   unlocked = true;
+  // First gesture on the served (non-local) path: only now attach src so the
+  // fetch starts after first paint instead of competing with it.
+  if (!music.src && servedMusicSrc) music.src = servedMusicSrc;
+  if (!clickSound.src && servedClickSrc) clickSound.src = servedClickSrc;
   music.play().catch(error => { unlocked = false; report(error); });
 }
 document.addEventListener('pointerdown', unlock, { capture: true });

@@ -77,6 +77,20 @@ test('download monitor preserves bytes and reports measured chunks before initia
   assert.equal(updates[1].totalReliable, true);
   assert.equal(updates.at(-1).phase, 'Initializing demo');
 });
+test('download progress reports are throttled while streaming but always flushed at completion', async () => {
+  const updates = [];
+  const times = [0, 10, 300, 310];
+  const ui = { update: work => updates.push(work.loadedBytes) };
+  const response = new Response(new ReadableStream({ start(controller) {
+    for (const byte of [1, 2, 3, 4]) controller.enqueue(new Uint8Array([byte]));
+    controller.close();
+  } }), { headers: { 'content-length': '4', 'content-type': 'application/wasm' } });
+  const measured = monitorWasmDownload(response, ui, () => times.shift() ?? 9999);
+  assert.deepEqual(new Uint8Array(await measured.arrayBuffer()), new Uint8Array([1, 2, 3, 4]));
+  // Initial 0, leading-edge chunk at 0 ms, chunk at 300 ms; the 10 ms and
+  // 310 ms chunks are suppressed, and the final total is flushed before init.
+  assert.deepEqual(updates, [0, 1, 3, 4, undefined]);
+});
 test('encoded or missing content lengths stay indeterminate and download failures propagate', async () => {
   for (const headers of [{ 'content-length': '2', 'content-encoding': 'gzip' }, {}]) {
     const { ui, progress } = fixture();

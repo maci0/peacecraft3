@@ -12,3 +12,28 @@ test('intro module stays off the critical path to first paint', async () => {
   assert.match(loader, /if \(!demoOnly\) \{\s*import\('\.\/intro\.js'\)\.catch\(error => fail\('intro module', error\)\);/);
   assert.match(loader, /if \(!localImportActive\) await loadGlueArt\(\);/);
 });
+
+test('entry pages modulepreload the loader static dependency graph, not deferred chunks', async () => {
+  for (const entry of ['index.html', 'demo.html']) {
+    const html = await readFile(new URL(`../../web/${entry}`, import.meta.url), 'utf8');
+    for (const dep of ['./loading.js', './menu-settings.js', './game-cache.js']) {
+      assert.ok(html.includes(`<link rel="modulepreload" href="${dep}">`), `${entry} must modulepreload ${dep}`);
+    }
+    for (const deferred of ['./intro.js', './iso/import.js', './local-archives.js', './map-configuration.js', './menu-audio.js']) {
+      assert.ok(!html.includes(`<link rel="modulepreload" href="${deferred}">`), `${entry} must not modulepreload deferred ${deferred}`);
+    }
+  }
+  const loader = await readFile(new URL('../../web/loader.js', import.meta.url), 'utf8');
+  assert.match(loader, /from '\.\/loading\.js'/);
+  assert.match(loader, /import '\.\/menu-settings\.js'/);
+  assert.match(loader, /import '\.\/game-cache\.js'/);
+});
+
+test('served menu audio is not fetched until the first playback gesture', async () => {
+  const audio = await readFile(new URL('../../web/menu-audio.js', import.meta.url), 'utf8');
+  assert.match(audio, /music\.preload = 'none'/);
+  assert.match(audio, /clickSound\.preload = 'none'/);
+  assert.doesNotMatch(audio, /new Audio\('\.\/assets\/menu-(?:music|click)/);
+  assert.match(audio, /if \(!music\.src && servedMusicSrc\) music\.src = servedMusicSrc;/);
+  assert.match(audio, /if \(!clickSound\.src && servedClickSrc\) clickSound\.src = servedClickSrc;/);
+});
