@@ -5,7 +5,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     math::DVec3,
-    mesh::MeshVertexBufferLayoutRef,
+    mesh::{MeshVertexAttributeId, MeshVertexBufferLayoutRef},
     mesh::{Indices, PrimitiveTopology},
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
@@ -491,6 +491,28 @@ impl Buffer {
             .extend(draw::Quad::INDICES.map(|index| index + base));
         Ok(())
     }
+    fn matches(&self, mesh: &Mesh) -> bool {
+        use bevy::mesh::VertexAttributeValues;
+        fn bits<const N: usize>(a: &[f32; N], b: &[f32; N]) -> bool {
+            a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+        }
+        let float3 = |kind: MeshVertexAttributeId, new: &[[f32; 3]]| {
+            matches!(mesh.attribute(kind), Some(VertexAttributeValues::Float32x3(old))
+                if old.len() == new.len()
+                    && old.iter().zip(new).all(|(a, b)| bits(a, b)))
+        };
+        float3(Mesh::ATTRIBUTE_POSITION.into(), &self.positions)
+            && float3(Mesh::ATTRIBUTE_NORMAL.into(), &self.normals)
+            && matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_0), Some(VertexAttributeValues::Float32x2(old))
+                if old.len() == self.uv.len()
+                    && old.iter().zip(&self.uv).all(|(a, b)| bits(a, b)))
+            && matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR), Some(VertexAttributeValues::Float32x4(old))
+                if old.len() == self.rgba.len()
+                    && old.iter().zip(&self.rgba).all(|(a, b)| bits(a, b)))
+            && matches!(mesh.indices(), Some(Indices::U32(old))
+                if old.len() == self.indices.len()
+                    && old.iter().zip(&self.indices).all(|(a, b)| a == b))
+    }
     fn into_mesh(self) -> Mesh {
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -667,9 +689,16 @@ impl ParticleScene {
             .map_err(|_| Error::Invalid("visibility allocation failed"))?;
         for (emitter, buffer) in self.emitters.iter().zip(buffers) {
             let visible = !buffer.positions.is_empty();
-            *meshes
-                .get_mut(&emitter.mesh)
-                .expect("all particle meshes preflighted") = buffer.into_mesh();
+            // Identical bytes would only re-mark the mesh modified and
+            // re-upload it; keep the resident GPU copy instead.
+            let current = meshes
+                .get(&emitter.mesh)
+                .expect("all particle meshes preflighted");
+            if !buffer.matches(current) {
+                *meshes
+                    .get_mut(&emitter.mesh)
+                    .expect("all particle meshes preflighted") = buffer.into_mesh();
+            }
             changes.push((emitter.entity, visible));
         }
         Ok(changes)

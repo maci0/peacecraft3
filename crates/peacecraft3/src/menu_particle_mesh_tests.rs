@@ -96,6 +96,28 @@ fn actual_bevy_mesh_extraction_skips_empty_then_reextracts_same_handle_when_popu
 }
 
 #[test]
+fn buffer_matches_resident_mesh_only_on_bit_identical_contents() {
+    let mesh = populated();
+    let mut same = Buffer::default();
+    same.reserve(1).unwrap();
+    same.push(quad()).unwrap();
+    assert!(same.matches(&mesh), "identical rebuild must not re-upload");
+    assert!(Buffer::default().matches(&empty_mesh()));
+    let mut moved = quad();
+    moved.positions[0][0] = 2.0;
+    let mut different = Buffer::default();
+    different.reserve(1).unwrap();
+    different.push(moved).unwrap();
+    assert!(!different.matches(&mesh));
+    let mut recoloured = quad();
+    recoloured.rgba = [-0.0, 1.0, 1.0, 1.0];
+    let mut signed_zero = Buffer::default();
+    signed_zero.reserve(1).unwrap();
+    signed_zero.push(recoloured).unwrap();
+    assert!(!signed_zero.matches(&mesh), "-0.0 differs in bits");
+}
+
+#[test]
 fn source_depth_flag_sorts_only_its_emitter_and_preserves_other_source_order() {
     let (bytes, _) = super::super::particle_tests::synthetic(|_, flags| *flags |= cpu::SORT_FAR_Z);
     let model = pcx_mdl::Mdlx::parse(&bytes).unwrap();

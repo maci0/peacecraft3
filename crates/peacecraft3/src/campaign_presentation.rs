@@ -286,17 +286,30 @@ fn project(
         match shown.sample(now) {
             Ok(sample) => {
                 let material = state.material.as_ref().expect("shown filter material");
-                let mut value = assets
-                    .materials
-                    .get_mut(material)
-                    .expect("retained filter material");
-                value.uv = Vec4::new(
+                let uv = Vec4::new(
                     sample.uv[2] - sample.uv[0],
                     sample.uv[3] - sample.uv[1],
                     sample.uv[0],
                     sample.uv[1],
                 );
-                value.color = Vec4::from_array(sample.color);
+                let color = Vec4::from_array(sample.color);
+                // DerefMut on get_mut queues Modified (GPU re-upload) even
+                // for equal values; compare via get() and write only on change.
+                let unchanged = assets
+                    .materials
+                    .get(material)
+                    .expect("retained filter material");
+                if unchanged.uv.to_array().map(f32::to_bits) != uv.to_array().map(f32::to_bits)
+                    || unchanged.color.to_array().map(f32::to_bits)
+                        != color.to_array().map(f32::to_bits)
+                {
+                    let mut value = assets
+                        .materials
+                        .get_mut(material)
+                        .expect("retained filter material");
+                    value.uv = uv;
+                    value.color = color;
+                }
                 if state.overlay.is_none() {
                     state.overlay = Some(
                         commands
