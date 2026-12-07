@@ -44,10 +44,14 @@ def _target_cpu_flags(value):
                 yield items[index + 1].split("=", 1)[1]
             index += 2
             continue
-        if item.startswith("-Ctarget-cpu="):
-            yield item.split("=", 1)[1]
-        elif item.startswith("target-cpu="):
-            yield item.split("=", 1)[1]
+        # rustc also accepts --codegen=<opt>=<value> (and -C<opt>=<value>).
+        option = item
+        if option.startswith("--codegen="):
+            option = option[len("--codegen="):]
+        elif option.startswith("-C") and option not in ("-C",):
+            option = option[2:]
+        if option.startswith("target-cpu="):
+            yield option.split("=", 1)[1]
         index += 1
 
 
@@ -68,13 +72,15 @@ def _target_feature_enables(value):
             if items[index + 1].startswith("target-feature="):
                 features = items[index + 1].split("=", 1)[1]
             index += 2
-        elif item.startswith("-Ctarget-feature="):
-            features = item.split("=", 1)[1]
-            index += 1
-        elif item.startswith("target-feature="):
-            features = item.split("=", 1)[1]
-            index += 1
         else:
+            # rustc also accepts --codegen=<opt>=<value> (and -C<opt>=<value>).
+            option = item
+            if option.startswith("--codegen="):
+                option = option[len("--codegen="):]
+            elif option.startswith("-C") and option not in ("-C",):
+                option = option[2:]
+            if option.startswith("target-feature="):
+                features = option.split("=", 1)[1]
             index += 1
         if features:
             for feature in features.split(","):
@@ -186,6 +192,10 @@ def self_test():
         {"RUSTFLAGS": "-Ctarget-feature=+atomics"},
         {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+simd128"},
         {"RUSTFLAGS": "-C target-feature=+bulk-memory,+simd128"},
+        {"RUSTFLAGS": "--codegen=target-cpu=native"},
+        {"CARGO_ENCODED_RUSTFLAGS": "--codegen\x1ftarget-cpu=native"},
+        {"RUSTFLAGS": "--codegen=target-feature=+simd128"},
+        {"RUSTFLAGS": "--codegen target-feature=+atomics"},
     ):
         try:
             shipped_rustflags(hostile)
