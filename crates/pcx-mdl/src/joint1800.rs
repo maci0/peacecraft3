@@ -106,7 +106,10 @@ impl SkinRecord1800 {
         SkinWeightDiagnostics1800 {
             sum: self.weight_words.iter().map(|word| u32::from(*word)).sum(),
             nonzero_lanes: self.weight_words.iter().filter(|word| **word != 0).count() as u8,
-            max_word: self.weight_words.iter().copied().max().unwrap(),
+            // `weight_words` is a fixed `[u16; 4]`, so it is never empty;
+            // `unwrap_or_default` keeps the type contract explicit instead
+            // of panicking if the field ever changes shape.
+            max_word: self.weight_words.iter().copied().max().unwrap_or_default(),
         }
     }
 }

@@ -376,8 +376,15 @@ impl Header {
             e @ (Encoding::Dxt | Encoding::Bgra | Encoding::Jpeg) => Ok(e),
             _ => match bytes_per_pixel(d, self, index)? {
                 Some(BPP_INDEX) => Ok(Encoding::Paletted),
-                // `None` is an empty mip; a third value already failed above.
-                _ => Ok(Encoding::PalettedWithAlpha),
+                Some(BPP_INDEX_ALPHA) => Ok(Encoding::PalettedWithAlpha),
+                // `None` is an empty mip: it carries no plane, so it cannot
+                // claim the alpha-plane encoding.
+                None => Ok(Encoding::Paletted),
+                // Unreachable by `bytes_per_pixel`'s contract (it rejects
+                // any ratio above `BPP_INDEX_ALPHA` and cannot return 0
+                // for a non-empty mip); classify conservatively rather
+                // than inventing a third plane layout.
+                Some(_) => Ok(Encoding::PalettedWithAlpha),
             },
         }
     }
@@ -408,7 +415,12 @@ pub fn palette(d: &[u8], h: &Header) -> Result<[[u8; 4]; PALETTE_ENTRIES], Error
             have: end,
         });
     }
-    let avail = (end - base) / 4;
+    // Cap at the entries this function returns: a span longer than 256
+    // entries (only reachable from a hand-built header) must not demand
+    // bytes past the 256th entry, which the copy below would never read.
+    // `end - base` cannot overflow, and `avail * 4 <= end - base`, so
+    // `base + avail * 4 <= end` on every target.
+    let avail = ((end - base) / 4).min(PALETTE_ENTRIES);
     let slice = d.get(base..base + avail * 4).ok_or(Error::Truncated {
         what: "palette",
         need: base + avail * 4,
@@ -426,6 +438,10 @@ pub fn palette(d: &[u8], h: &Header) -> Result<[[u8; 4]; PALETTE_ENTRIES], Error
 /// On a JPEG-content header this calculation can count header bytes, so it
 /// cannot establish whether a palette exists.
 pub fn palette_entry_count(h: &Header) -> usize {
+    // Floor division: a span of 6 bytes holds one whole BGRX entry; the
+    // trailing partial entry is not counted. Uncapped on purpose — this
+    // reports the span in the file, unlike `palette`, which returns at
+    // most [`PALETTE_ENTRIES`].
     (h.mip_offsets[0] as usize).saturating_sub(h.palette_base()) / 4
 }
 
@@ -768,7 +784,13 @@ impl Framing {
             palette_base,
             payload_start,
             palette_entries: payload_start.saturating_sub(palette_base) / 4,
-            mip_bytes: h.mip_sizes[..n].iter().map(|s| *s as usize).sum(),
+            // Saturating: sixteen `u32` sizes cannot overflow `usize` on
+            // 64-bit, but on 32-bit a hand-built header could; saturation
+            // keeps `sums()` false instead of wrapping into a match.
+            mip_bytes: h
+                .mip_sizes[..n]
+                .iter()
+                .fold(0usize, |acc, s| acc.saturating_add(*s as usize)),
             bytes_per_pixel: bytes_per_pixel(d, h, 0).unwrap_or(None),
             jpeg_header_len: jpeg,
             jpeg_gap_len: jpeg.map(|len| payload_start.saturating_sub(JPEG_HEADER_AT + len)),
@@ -777,7 +799,11 @@ impl Framing {
 
     /// Check that the file length equals the first mip offset plus all mip sizes.
     pub fn sums(&self) -> bool {
-        self.file_len == self.payload_start + self.mip_bytes
+        // Checked: `payload_start + mip_bytes` overflowing `usize` must
+        // read as "does not sum", not wrap into a false match.
+        self.payload_start
+            .checked_add(self.mip_bytes)
+            .is_some_and(|total| total == self.file_len)
     }
 
     /// Check that the payload begins at or after the palette base and on a
@@ -816,8 +842,13 @@ impl Framing {
         let (Some(len), Some(gap)) = (self.jpeg_header_len, self.jpeg_gap_len) else {
             return true;
         };
-        let start = JPEG_HEADER_AT + len;
-        let Some(tail) = d.get(start..start + gap) else {
+        let Some(start) = JPEG_HEADER_AT.checked_add(len) else {
+            return false;
+        };
+        let Some(tail) = start
+            .checked_add(gap)
+            .and_then(|end| d.get(start..end))
+        else {
             return false;
         };
         let has_eoi = match tail.first() {
@@ -852,7 +883,7 @@ impl Framing {
         if !self.jpeg_gap_is_padding(d) {
             out.push(format!(
                 "bytes [{}, payload_start={}) after the {}-byte JPEG header are not padding",
-                JPEG_HEADER_AT + self.jpeg_header_len.unwrap_or(0),
+                JPEG_HEADER_AT.saturating_add(self.jpeg_header_len.unwrap_or(0)),
                 self.payload_start,
                 self.jpeg_header_len.unwrap_or(0)
             ));
@@ -990,6 +1021,45 @@ mod tests {
     fn shipped(rel: &str) -> Option<Vec<u8>> {
         let dir = install_dir()?;
         pcx_mpq::MpqSet::open_wc3(dir).ok()?.extract(rel).ok()
+    }
+
+    /// Hand-built BLP1 header for synthetic bytes (no install needed).
+    fn synthetic_header(width: u32, height: u32, mip0_offset: u32, mip0_size: u32) -> Header {
+        let mut h = Header {
+            magic: *b"BLP1",
+            width,
+            height,
+            alpha_bits: 0,
+            picture_type: 0,
+            has_mipmaps: false,
+            content: 1,
+            mip_offsets: [0; MAX_MIPS],
+            mip_sizes: [0; MAX_MIPS],
+            format: 0,
+        };
+        h.mip_offsets[0] = mip0_offset;
+        h.mip_sizes[0] = mip0_size;
+        h
+    }
+
+    #[test]
+    fn empty_mip_is_not_paletted_with_alpha() {
+        // Unpopulated mip slot (size 0): `bytes_per_pixel` is `None`, and
+        // an empty mip carries no alpha plane to claim.
+        let h = synthetic_header(4, 4, 0, 0);
+        assert_eq!(h.mip_encoding(&[], 0).unwrap(), Encoding::Paletted);
+    }
+
+    #[test]
+    fn palette_span_past_256_entries_does_not_demand_more_bytes() {
+        // Hand-built header claiming a 300-entry span in a file that only
+        // holds 256 entries: `palette` returns at most 256 entries and
+        // must not fail demanding bytes past the 256th entry.
+        let h = synthetic_header(1, 1, (PALETTE_BASE + 300 * 4) as u32, 1);
+        let mut d = vec![0u8; PALETTE_BASE + 256 * 4 + 1];
+        d[PALETTE_BASE] = 9;
+        let pal = palette(&d, &h).unwrap();
+        assert_eq!(pal[0][0], 9);
     }
 
     const PALETTED: &[&str] = &[
