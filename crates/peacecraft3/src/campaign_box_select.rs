@@ -410,7 +410,7 @@ fn hits(
                 _ => continue,
             }
         }
-        let scale = crate::campaign_actors::scalar(&unit.definition, "scale")?;
+        let scale = input.scalars.scalar(id, unit, "scale")?;
         let radius = scale * circles.scale_factor * 0.5;
         let shape = footprint(
             [x, y],

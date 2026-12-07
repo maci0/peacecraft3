@@ -99,6 +99,8 @@ pub(crate) struct UnitActors {
     item_models: BTreeMap<String, Arc<pcx_play::unit_model::Model>>,
     item_source_bytes: usize,
     failed: BTreeMap<HandleId, Option<(i32, u64)>>,
+    /// Memoized `teamColor` reads for the per-frame projection loop.
+    scalars: ScalarCache,
     image_bytes: usize,
     vertices: usize,
     parameters: Option<Arc<pcx_play::menu_lighting::Parameters>>,
@@ -686,6 +688,35 @@ pub(crate) fn original_team_color(
             .map_err(|e| e.to_string());
     }
     let value = scalar(&unit.definition, "teamColor")?;
+    original_team_color_value(objects, unit, value)
+}
+
+/// [`team_color`] with the `teamColor` column already read through a
+/// [`ScalarCache`]: the branch on `unit.team_color` runs first, exactly as
+/// in [`original_team_color`], so an assigned colour never reads the column.
+pub(crate) fn team_color_cached(
+    objects: &pcx_play::playercolor_host::ObjectHost,
+    cache: &mut ScalarCache,
+    id: HandleId,
+    unit: &ExecutedUnit,
+) -> Result<i32, String> {
+    let value = if unit.team_color.is_none() {
+        Some(cache.scalar(id, unit, "teamColor")?)
+    } else {
+        None
+    };
+    let original = match value {
+        Some(value) => original_team_color_value(objects, unit, value),
+        None => original_team_color(objects, unit),
+    };
+    objects.display_team_color(unit, original?)
+}
+
+fn original_team_color_value(
+    objects: &pcx_play::playercolor_host::ObjectHost,
+    unit: &ExecutedUnit,
+    value: f32,
+) -> Result<i32, String> {
     if value == -1. {
         unit.creation_color
             .map(|color| {
@@ -767,6 +798,44 @@ pub(crate) fn scalar(unit: &Definition, column: &str) -> Result<f32, String> {
         return Err(format!("nonfinite unit field {column}"));
     }
     Ok(number)
+}
+
+/// Per-handle memo of [`scalar`] results for the per-frame loops that read
+/// one definition column per unit per frame (cursor hover, selection
+/// circles, actor team colour). The key carries the unit handle, its
+/// `definition_revision` — the documented signal that the definition alone
+/// changed — and the column, so a hit returns the identical `Ok` value or
+/// the identical `Err` string the scan would produce now. A definition
+/// changes only when its revision does (morph/upgrade commits bump it), so
+/// no input is missing. Errors are cached too because every loop here
+/// re-asks the same column each frame. Entries for handles absent from a
+/// purge's live set are dropped, so removed units do not linger; the whole
+/// cache is dropped with its owner at session end.
+#[derive(Default)]
+pub(crate) struct ScalarCache {
+    entries: std::collections::HashMap<(HandleId, u64, &'static str), Result<f32, String>>,
+}
+
+impl ScalarCache {
+    pub(crate) fn scalar(
+        &mut self,
+        id: HandleId,
+        unit: &ExecutedUnit,
+        column: &'static str,
+    ) -> Result<f32, String> {
+        let key = (id, unit.definition_revision, column);
+        if let Some(hit) = self.entries.get(&key) {
+            return hit.clone();
+        }
+        let value = scalar(&unit.definition, column);
+        self.entries.insert(key, value.clone());
+        value
+    }
+
+    /// Drop entries whose handle is not in `live`.
+    pub(crate) fn retain_handles(&mut self, live: &BTreeSet<HandleId>) {
+        self.entries.retain(|(id, _, _), _| live.contains(id));
+    }
 }
 
 #[derive(Clone)]
@@ -2007,6 +2076,7 @@ fn project(
         )
         .chain(objects.destructables_with_handles().map(|(id, _, _)| id))
         .collect();
+    state.scalars.retain_handles(&live);
     let retired: Vec<_> = state
         .actors
         .keys()
@@ -2061,7 +2131,7 @@ fn project(
                 continue;
             }
         };
-        let color = match team_color(objects, unit) {
+        let color = match team_color_cached(objects, &mut state.scalars, id, unit) {
             Ok(v) => v,
             Err(e) => {
                 state.failed.insert(id, None);
@@ -2863,6 +2933,33 @@ mod tests {
             unit.definition.fields.get_mut(b"S001").unwrap().value = Ok(value);
             assert_eq!(scalar(&unit.definition, "hideOnMinimap").ok(), expected);
         }
+    }
+    #[test]
+    fn scalar_cache_serves_the_scan_result_until_the_definition_revision_changes() {
+        let mut unit = unit();
+        let mut cache = ScalarCache::default();
+        let id = unit.owner;
+        // First read scans; a repeat at the same revision is the memo, and a
+        // mutated field underneath proves no rescan happened.
+        assert_eq!(cache.scalar(id, &unit, "modelScale").unwrap(), 1.25);
+        unit.definition.fields.get_mut(b"S001").unwrap().value =
+            Ok(FieldValue::Override(pcx_objects::Value::Unreal(2.75)));
+        assert_eq!(cache.scalar(id, &unit, "modelScale").unwrap(), 1.25);
+        // A revision bump (the morph/upgrade commit) re-reads the definition.
+        unit.definition_revision += 1;
+        assert_eq!(cache.scalar(id, &unit, "modelScale").unwrap(), 2.75);
+        // Errors are memoized identically, and purging a dead handle drops them.
+        assert_eq!(
+            cache.scalar(id, &unit, "noSuchColumn"),
+            scalar(&unit.definition, "noSuchColumn")
+        );
+        assert!(
+            cache
+                .entries
+                .contains_key(&(id, unit.definition_revision, "noSuchColumn"))
+        );
+        cache.retain_handles(&BTreeSet::new());
+        assert!(cache.entries.is_empty());
     }
     #[test]
     fn palette_prefix_and_count_come_from_the_selected_skin() {

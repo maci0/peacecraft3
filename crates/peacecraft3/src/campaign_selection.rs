@@ -40,6 +40,9 @@ pub(crate) struct CampaignSelection {
     pub last_error: Option<String>,
     last_counts: Option<(usize, usize, usize)>,
     placement: Option<Result<pcx_play::selection_circle::Parameters, String>>,
+    /// Memoized `scale` reads for circles drawn every frame. Handles are
+    /// never reused; cleared when the session changes in `draw`.
+    scalars: crate::campaign_actors::ScalarCache,
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -145,21 +148,28 @@ fn draw(
         state.last_error = None;
         state.last_counts = None;
         state.placement = None;
+        state.scalars = Default::default();
         for (entity, ..) in &drawn {
             commands.entity(entity).despawn();
         }
         return;
     }
-    let mut wanted = wanted_circles(&mut session, &input, &ground, &mut state.last_error);
+    let CampaignSelection {
+        scalars,
+        last_error,
+        ..
+    } = &mut *state;
+    let mut wanted = wanted_circles(&mut session, &input, scalars, &ground, last_error);
     // Live drag preselect uses the authored dotted band (`CPreselectUI` exists in
     // the exe; its draw rule was not read, so the dotted band is a recreation
     // choice that reuses the profile's own preselect texture).
     wanted.extend(preselect_circles(
         &mut session,
         &input,
+        scalars,
         drag.as_deref(),
         &ground,
-        &mut state.last_error,
+        last_error,
     ));
     let z_offset = if wanted.is_empty() {
         None
@@ -351,6 +361,7 @@ type Wanted = Vec<(HandleId, Transform, (String, [u8; 4]))>;
 fn wanted_circles(
     session: &mut MapScriptSession<MapStartupHost>,
     input: &crate::campaign_input::CampaignInput,
+    scalars: &mut crate::campaign_actors::ScalarCache,
     ground: &GroundPublication,
     last_error: &mut Option<String>,
 ) -> Wanted {
@@ -384,7 +395,7 @@ fn wanted_circles(
             let [x, y] = unit.position.ok_or("missing unit position")?;
             let z = pcx_tera::world::sample_world_z(&context.terrain, x, y)
                 .ok_or("unit position outside admitted terrain")?;
-            let scale = crate::campaign_actors::scalar(&unit.definition, "scale")?;
+            let scale = scalars.scalar(id, unit, "scale")?;
             let size = scale * scale_factor;
             let relation = objects
                 .local_relation(id)
@@ -411,6 +422,7 @@ fn wanted_circles(
 fn preselect_circles(
     session: &mut MapScriptSession<MapStartupHost>,
     input: &crate::campaign_input::CampaignInput,
+    scalars: &mut crate::campaign_actors::ScalarCache,
     drag: Option<&crate::campaign_box_select::BoxSelect>,
     ground: &GroundPublication,
     last_error: &mut Option<String>,
@@ -456,7 +468,7 @@ fn preselect_circles(
             let [x, y] = unit.position.ok_or("missing unit position")?;
             let z = pcx_tera::world::sample_world_z(&context.terrain, x, y)
                 .ok_or("unit position outside admitted terrain")?;
-            let scale = crate::campaign_actors::scalar(&unit.definition, "scale")?;
+            let scale = scalars.scalar(id, unit, "scale")?;
             let size = scale * scale_factor;
             let relation = objects
                 .local_relation(id)

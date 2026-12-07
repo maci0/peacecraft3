@@ -188,6 +188,10 @@ pub(crate) struct CampaignCursor {
     position: Option<Vec2>,
     pub diagnostics: Vec<CursorDiagnostic>,
     pub last_error: Option<String>,
+    /// Memoized `scale` reads for the per-frame hover pick. Handles are never
+    /// reused and the whole cursor is replaced at session end, so entries are
+    /// bounded by handles issued this session (like the arena itself).
+    scalars: crate::campaign_actors::ScalarCache,
 }
 
 impl CampaignCursor {
@@ -525,6 +529,7 @@ impl Hover<'_, '_> {
 /// The unit under `point`, by the click picker's rule: the nearest visible live unit whose
 /// selection circle covers the ground point.
 fn hovered_unit(
+    scalars: &mut crate::campaign_actors::ScalarCache,
     objects: &ObjectHost,
     circles: &pcx_objects::editor::selection::SelectionCircles,
     point: [f32; 2],
@@ -557,7 +562,7 @@ fn hovered_unit(
         {
             continue;
         }
-        let Ok(scale) = crate::campaign_actors::scalar(&unit.definition, "scale") else {
+        let Ok(scale) = scalars.scalar(id, unit, "scale") else {
             continue;
         };
         let distance = ((x - point[0]).powi(2) + (y - point[1]).powi(2)).sqrt();
@@ -627,7 +632,7 @@ fn hovered(
     let ray = camera.viewport_to_world(transform, at).ok()?;
     let point = ground_point(ray, terrain, projection.far())?;
     let objects = session.host()?.objects();
-    let found = hovered_unit(objects, circles, point)
+    let found = hovered_unit(&mut cursor.scalars, objects, circles, point)
         .map_err(|error| cursor.last_error = Some(error))
         .ok()??;
     Some(Hovered {

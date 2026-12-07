@@ -55,6 +55,10 @@ pub(crate) struct CampaignInput {
     /// Shift is held, so the orders issued this frame wait behind each unit's current
     /// order. The client reads Shift when it sends the order (`0x5fd2f0`).
     pub queue_orders: bool,
+    /// Memoized `scale` reads for click picks. The whole input is replaced at
+    /// session change in [`load_circles`], and handles are never reused, so
+    /// entries are bounded by handles issued this session.
+    pub scalars: crate::campaign_actors::ScalarCache,
 }
 
 /// Copies the Shift state onto the orders of this frame.
@@ -753,7 +757,7 @@ fn release_inventory_drag(
             let Ok(visibility) = pick_sight(objects, &mut input) else {
                 return;
             };
-            match unit_at(objects, &circles, visibility, point) {
+            match unit_at(&mut input.scalars, objects, &circles, visibility, point) {
                 Ok(Some(unit)) => ItemDrop::Unit(unit),
                 Ok(None) => ItemDrop::Ground(point),
                 Err(error) => {
@@ -963,6 +967,7 @@ pub(crate) fn pick_sight(
 /// are skipped the way the down handler tests its per-unit flag (`0x5fd820`).
 /// `Err` is a vision read that failed; the pick must stop there.
 fn unit_at(
+    scalars: &mut crate::campaign_actors::ScalarCache,
     objects: &ObjectHost,
     circles: &SelectionCircles,
     visibility: Option<(HandleId, bool, bool)>,
@@ -987,7 +992,7 @@ fn unit_at(
                     }
                 }
             }
-            let scale = crate::campaign_actors::scalar(&unit.definition, "scale").ok()?;
+            let scale = scalars.scalar(id, unit, "scale").ok()?;
             let distance = ((x - point[0]).powi(2) + (y - point[1]).powi(2)).sqrt();
             (distance <= scale * scale_factor * 0.5).then_some((id, distance))
         })
@@ -1314,7 +1319,7 @@ fn click(
         Ok(gate) => gate,
         Err(()) => return,
     };
-    let picked = match unit_at(objects, &circles, visibility, point) {
+    let picked = match unit_at(&mut input.scalars, objects, &circles, visibility, point) {
         Ok(picked) => picked,
         Err(error) => {
             input.last_error = Some(error);
