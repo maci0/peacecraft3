@@ -454,13 +454,13 @@ fn build_quads(
 ) -> Result<[Option<Quad>; 2], Failure> {
     let mut pieces = [None, None];
     if let Some(uv) = a.cell_corners(false) {
+        let facing = a.xy_facing.map(|angle| f64::from(angle).sin_cos());
         let mut positions = [[0.; 3]; 4];
         for (out, [x, y]) in positions
             .iter_mut()
             .zip([[-1., -1.], [-1., 1.], [1., 1.], [1., -1.]])
         {
-            let offset = if let Some(angle) = a.xy_facing {
-                let (sin, cos) = f64::from(angle).sin_cos();
+            let offset = if let Some((sin, cos)) = facing {
                 [x * cos - y * sin, x * sin + y * cos, 0.]
             } else {
                 std::array::from_fn(|i| x * camera.right[i] + y * camera.up[i])

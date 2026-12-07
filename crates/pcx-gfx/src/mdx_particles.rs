@@ -92,9 +92,10 @@ fn slerp(a: [f64; 4], mut b: [f64; 4], t: f64) -> Result<[f64; 4], Failure> {
         (1. - t, t)
     } else {
         let angle = dot.clamp(-1., 1.).acos();
+        let sin_angle = angle.sin();
         (
-            ((1. - t) * angle).sin() / angle.sin(),
-            (t * angle).sin() / angle.sin(),
+            ((1. - t) * angle).sin() / sin_angle,
+            (t * angle).sin() / sin_angle,
         )
     };
     normalize(std::array::from_fn(|i| left * a[i] + right * b[i]))
@@ -1042,13 +1043,23 @@ impl Plan {
     }
 
     pub fn sample_emitter(&self, index: usize, elapsed_ms: u64) -> Result<EmitterSample, Error> {
-        let (phase, _) = self.phase(elapsed_ms);
+        let (phase, origin) = self.phase(elapsed_ms);
+        let frame = phase.local_frame(elapsed_ms.saturating_sub(origin));
+        self.sample_emitter_frame(index, elapsed_ms, phase, frame)
+    }
+
+    fn sample_emitter_frame(
+        &self,
+        index: usize,
+        elapsed_ms: u64,
+        phase: &Self,
+        frame: u32,
+    ) -> Result<EmitterSample, Error> {
         let result = || -> Result<EmitterSample, Failure> {
             let profile = phase
                 .profiles
                 .get(index)
                 .ok_or(Failure::Malformed("particle emitter"))?;
-            let frame = self.frame(elapsed_ms);
             let translation = profile
                 .translation
                 .as_ref()
@@ -1084,13 +1095,15 @@ impl Plan {
 
     /// One sample per emitter at this clock. A mesh batch reuses these poses.
     pub fn sample_emitters(&self, elapsed_ms: u64) -> Result<Vec<EmitterSample>, Error> {
-        let count = self.phase(elapsed_ms).0.profiles.len();
+        let (phase, origin) = self.phase(elapsed_ms);
+        let frame = phase.local_frame(elapsed_ms.saturating_sub(origin));
+        let count = phase.profiles.len();
         let mut samples = Vec::new();
         samples
             .try_reserve_exact(count)
             .map_err(|_| self.error(0, Failure::Allocation))?;
         for index in 0..count {
-            samples.push(self.sample_emitter(index, elapsed_ms)?);
+            samples.push(self.sample_emitter_frame(index, elapsed_ms, phase, frame)?);
         }
         Ok(samples)
     }
@@ -1472,6 +1485,7 @@ impl Simulation {
             }
             self.scratch.clear();
             self.next_remainders.copy_from_slice(&self.remainders);
+            let frame = plan.frame(ms);
             for particle in &self.particles {
                 if let Some(next) = advance_particle(
                     *particle,
@@ -1543,7 +1557,7 @@ impl Simulation {
                             Ok([f64::from(profile.properties.emission_rate), 0., 0., 0.]),
                             |channel| {
                                 channel.sample(
-                                    plan.frame(ms),
+                                    frame,
                                     ms,
                                     [f64::from(profile.properties.emission_rate), 0., 0., 0.],
                                 )
@@ -1607,7 +1621,7 @@ impl Simulation {
                 // idle tick cannot fail on an unused channel.
                 let birth = (count > 0)
                     .then(|| {
-                        birth_scalars(profile, plan.frame(ms), ms)
+                        birth_scalars(profile, frame, ms)
                             .map_err(|failure| plan.error(index, failure))
                     })
                     .transpose()?;
