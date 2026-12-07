@@ -7,6 +7,7 @@
 //! Install lookup tries `PEACECRAFT3_LEGACY_DIR`, `PEACECRAFT3_INSTALL`, then
 //! `wc3/game/app`.
 
+use std::num::NonZero;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -311,15 +312,36 @@ const WARMUP_FRAMES: u32 = 40;
 /// into the GPU texture behind the handle, so the only way back to the CPU is
 /// the renderer's own readback. [`Screenshot`] copies that texture into a
 /// buffer and hands it over as [`ScreenshotCaptured`] when the GPU is done.
+/// Frames to wait for `ScreenshotCaptured` after requesting it.
+const READBACK_TIMEOUT_FRAMES: u32 = 600;
+
 fn save_when_ready(
     mut commands: Commands,
     mut shot: ResMut<Shot>,
     mut frames: Local<u32>,
+    mut pending: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if shot.requested {
         if shot.saved {
-            exit.write(AppExit::Success);
+            // Mirror `failed` into the exit code so a caller that only
+            // checks the process status also fails loudly.
+            exit.write(if shot.failed {
+                AppExit::Error(NonZero::new(1).unwrap())
+            } else {
+                AppExit::Success
+            });
+        } else {
+            // Screenshot never arrived (no device, lost device): fail
+            // instead of running forever or, worse, exiting 0 blank.
+            *pending += 1;
+            if *pending >= READBACK_TIMEOUT_FRAMES {
+                eprintln!(
+                    "capture: no readback after {READBACK_TIMEOUT_FRAMES} frames"
+                );
+                shot.failed = true;
+                shot.saved = true;
+            }
         }
         return;
     }

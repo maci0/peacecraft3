@@ -58,6 +58,8 @@ pub enum Error {
     },
     #[error("{source_name}: compressed DDS reader refused: {detail}")]
     Reader { source_name: String, detail: String },
+    #[error("{source_name}: device has no limits (max_texture_dimension_2d=0); refusing import")]
+    NoLimits { source_name: String },
 }
 
 fn layout(source: &str, bytes: u64) -> Result<(), dds::Error> {
@@ -182,6 +184,11 @@ fn import_enabled(
     asset_usage: RenderAssetUsages,
 ) -> Result<Imported, Error> {
     let profile = inspect(bytes, source, limits)?;
+    if maximum == 0 {
+        return Err(Error::NoLimits {
+            source_name: source.into(),
+        });
+    }
     if !enabled.contains(WgpuFeatures::TEXTURE_COMPRESSION_BC) {
         return Err(Error::Capability {
             source_name: source.into(),
@@ -306,6 +313,13 @@ mod tests {
         assert!(matches!(
             imported.image.sampler,
             ImageSampler::Descriptor(_)
+        ));
+    }
+    #[test]
+    fn test_policy_zero_device_limit_is_typed_not_extent() {
+        assert!(matches!(
+            policy(&fixture(), WgpuFeatures::TEXTURE_COMPRESSION_BC, 0),
+            Err(Error::NoLimits { .. })
         ));
     }
     #[test]

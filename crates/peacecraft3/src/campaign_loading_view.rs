@@ -636,7 +636,10 @@ fn build(
                 high.max(plan.model.maximum_extent[2]),
             )
         });
-    let frame_box = crate::launch_gui::frame_viewport(window);
+    // Zero-size drawable: refuse to build viewports from a 1×1 invention;
+    // `sync_view` retries once the window has a real extent.
+    let frame_box = crate::launch_gui::frame_viewport(window)
+        .ok_or("loading screen: zero-size window")?;
     let models = commands
         .spawn((
             Transform::default(),
@@ -878,11 +881,18 @@ fn sync_view(
         return;
     };
     if view.built.is_none() && view.generation != generation {
-        view.generation = generation;
-        let window = windows
+        // Zero-size (minimized) or absent window: wait for a real extent
+        // instead of building the screen into a 1×1 viewport. Generation
+        // is only consumed once `build` succeeds or definitively refuses.
+        let Some(window) = windows
             .single()
+            .ok()
             .map(|w| UVec2::new(w.physical_width(), w.physical_height()))
-            .unwrap_or(UVec2::new(1, 1));
+            .filter(|size| size.min_element() > 0)
+        else {
+            return;
+        };
+        view.generation = generation;
         match build(&mut commands, &request, window, &mut s) {
             Ok(built) => view.built = Some(built),
             Err(error) => {
@@ -923,7 +933,10 @@ fn fit_cameras(windows: Query<&Window>, mut cameras: Query<&mut Camera, With<Loa
         return;
     };
     let full = UVec2::new(window.physical_width(), window.physical_height());
-    let desired = crate::launch_gui::frame_viewport(full);
+    // Zero-size drawable (minimized): keep the last valid viewport.
+    let Some(desired) = crate::launch_gui::frame_viewport(full) else {
+        return;
+    };
     for mut camera in &mut cameras {
         // The black bar camera is the only one without a viewport and is left alone.
         let Some(current) = camera.viewport.as_ref() else {

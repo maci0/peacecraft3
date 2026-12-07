@@ -2044,20 +2044,27 @@ struct MenuUiCameraState<'w, 's> {
 }
 
 /// The authored 4:3 frame's pixel box in a window of `full` pixels.
-pub(crate) fn frame_viewport(full: UVec2) -> bevy::camera::Viewport {
+///
+/// `None` for a zero-size (minimized) drawable: inventing a 1×1 viewport
+/// there would resize the camera to a bogus frame instead of keeping the
+/// last valid one until the window is restored.
+pub(crate) fn frame_viewport(full: UVec2) -> Option<bevy::camera::Viewport> {
+    if full.min_element() == 0 {
+        return None;
+    }
     // Classic square/5:4 displays use the original direct conversion.
     // Portrait browser windows contain the authored UI to keep it usable.
     let (width, height) = if full.x >= full.y && u64::from(full.x) * 3 <= u64::from(full.y) * 4 {
-        (full.x.max(1), full.y.max(1))
+        (full.x, full.y)
     } else {
-        let height = full.y.min((full.x as u64 * 3 / 4) as u32).max(1);
-        (full.x.min((height as u64 * 4 / 3) as u32).max(1), height)
+        let height = full.y.min((full.x as u64 * 3 / 4) as u32);
+        (full.x.min((height as u64 * 4 / 3) as u32), height)
     };
-    bevy::camera::Viewport {
+    Some(bevy::camera::Viewport {
         physical_position: (full.saturating_sub(UVec2::new(width, height))) / 2,
         physical_size: UVec2::new(width, height),
         ..default()
-    }
+    })
 }
 
 fn show_menu_or_launcher(
@@ -2090,7 +2097,7 @@ fn show_menu_or_launcher(
     // The original CFrame renderer has a centered 4:3 branch. Its main-menu
     // live flags are unmeasured; keep the authored extent without stretching.
     let viewport = if !menu.is_empty() {
-        windows.single().ok().map(|window| {
+        windows.single().ok().and_then(|window| {
             frame_viewport(UVec2::new(
                 window.physical_width(),
                 window.physical_height(),
@@ -4212,6 +4219,27 @@ fn do_stage(l: &mut Launcher) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_viewport_refuses_zero_size_and_preserves_nonzero_boxes() {
+        // Minimized drawable: no invented 1x1 viewport.
+        assert!(frame_viewport(UVec2::ZERO).is_none());
+        assert!(frame_viewport(UVec2::new(0, 600)).is_none());
+        assert!(frame_viewport(UVec2::new(800, 0)).is_none());
+        // 4:3 containment and direct-conversion branches unchanged.
+        let wide = frame_viewport(UVec2::new(1600, 900)).unwrap();
+        assert_eq!(wide.physical_size, UVec2::new(1200, 900));
+        assert_eq!(wide.physical_position, UVec2::new(200, 0));
+        let square = frame_viewport(UVec2::new(800, 800)).unwrap();
+        assert_eq!(square.physical_size, UVec2::new(800, 800));
+        assert_eq!(square.physical_position, UVec2::ZERO);
+        for size in [UVec2::new(1, 1), UVec2::new(800, 600), UVec2::new(600, 800)] {
+            let viewport = frame_viewport(size).unwrap();
+            assert!(viewport.physical_size.min_element() >= 1);
+            assert!(viewport.physical_size.x <= size.x);
+            assert!(viewport.physical_size.y <= size.y);
+        }
+    }
 
     #[test]
     fn launcher_controls_use_project_assets_and_have_keyboard_targets() {

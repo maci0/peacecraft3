@@ -50,6 +50,12 @@ fn render_app() -> App {
         );
     app.finish();
     app.cleanup();
+    // A GPU test with no device must fail loudly (panic), not pass blank:
+    // RenderDevice presence is the proof a Vulkan adapter was acquired.
+    assert!(
+        app.world().get_resource::<RenderDevice>().is_some(),
+        "Vulkan adapter unavailable: GPU test not run (RenderDevice missing)"
+    );
     app
 }
 #[test]
