@@ -75,10 +75,7 @@ fn rejects_bad_version() {
 
 #[test]
 fn preserves_child_eca() {
-    // append a child to the single ECA instead of flat
     let mut b = base();
-    // remove trailing child count 0 already at end? rebuild quickly by replacing last 4 bytes
-    // last 4 bytes is child count 0 -> set to 1 and append child ECA
     let n = b.len();
     b[n - 4..n].copy_from_slice(&1u32.to_le_bytes());
     // child: kind action, group 1, name DoNothing, enabled 1, no params, branch 0, 0 children
@@ -88,7 +85,6 @@ fn preserves_child_eca() {
     b.extend_from_slice(&1u32.to_le_bytes()); // enabled
     b.extend_from_slice(&0u32.to_le_bytes()); // branch
     b.extend_from_slice(&0u32.to_le_bytes()); // child count
-    // fix original parent child_count already set to 1 above; trailing root still has trigger. Parse:
     let w = wtg_v7::WtgV7::parse(&b, &arity()).unwrap();
     assert_eq!(w.triggers()[0].ecas[0].child_ecas.len(), 1);
     assert_eq!(w.triggers()[0].ecas[0].child_ecas[0].group, Some(1));

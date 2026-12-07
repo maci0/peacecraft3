@@ -1234,19 +1234,19 @@ impl<'a> Wtg<'a> {
         let mut categories = Vec::with_capacity(cat_count.min(1 << 16));
         for _ in 0..cat_count {
             let id = read_u32(data, &mut p, "category id")?;
-            let name = read_cstring(data, &mut p, "category name")?;
+            let name = read_cstring(data, &mut p)?;
             categories.push(Category { id, name });
         }
         let unknown_root = read_u32(data, &mut p, "unknown root word")?;
         let var_count = read_u32(data, &mut p, "variable count")? as usize;
         let mut variables = Vec::with_capacity(var_count.min(1 << 16));
         for _ in 0..var_count {
-            let name = read_cstring(data, &mut p, "variable name")?;
-            let type_name = read_cstring(data, &mut p, "variable type")?;
+            let name = read_cstring(data, &mut p)?;
+            let type_name = read_cstring(data, &mut p)?;
             let unknown = read_u32(data, &mut p, "variable unknown word")?;
             let is_array = read_u32(data, &mut p, "variable is-array")?;
             let is_initialized = read_u32(data, &mut p, "variable is-initialized")?;
-            let initial_value = read_cstring(data, &mut p, "variable initial value")?;
+            let initial_value = read_cstring(data, &mut p)?;
             variables.push(Variable {
                 name,
                 type_name,
@@ -1259,8 +1259,8 @@ impl<'a> Wtg<'a> {
         let trig_count = read_u32(data, &mut p, "trigger count")? as usize;
         let mut triggers = Vec::with_capacity(trig_count.min(1 << 16));
         for _ in 0..trig_count {
-            let name = read_cstring(data, &mut p, "trigger name")?;
-            let description = read_cstring(data, &mut p, "trigger description")?;
+            let name = read_cstring(data, &mut p)?;
+            let description = read_cstring(data, &mut p)?;
             let is_enabled = read_u32(data, &mut p, "trigger is-enabled")?;
             let is_custom = read_u32(data, &mut p, "trigger is-custom")?;
             let is_initially_off = read_u32(data, &mut p, "trigger is-initially-off")?;
@@ -1372,7 +1372,7 @@ fn read_eca(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Eca, Err
     let at = *p;
     let kind_word = read_u32(data, p, "ECA kind")?;
     let kind = EcaKind::of(kind_word).ok_or(Error::BadEcaKind { got: kind_word, at })?;
-    let name = read_cstring(data, p, "ECA name")?;
+    let name = read_cstring(data, p)?;
     let is_enabled = read_u32(data, p, "ECA is-enabled")?;
     let n = arity_of(arity, &name)?;
     let mut params = Vec::with_capacity(n.min(1 << 12));
@@ -1397,7 +1397,7 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
     let at = *p;
     let type_word = read_u32(data, p, "parameter type")? as i32;
     let kind = ParamKind::of(type_word).ok_or(Error::BadParamType { got: type_word, at })?;
-    let value = read_cstring(data, p, "parameter value")?;
+    let value = read_cstring(data, p)?;
     let has_sub_at = *p;
     let has_sub = read_u32(data, p, "has-sub")?;
     let sub = match has_sub {
@@ -1442,7 +1442,7 @@ fn read_sub(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Sub, Err
     let at = *p;
     let kind_word = read_u32(data, p, "sub kind")?;
     let kind = SubKind::of(kind_word).ok_or(Error::BadSubKind { got: kind_word, at })?;
-    let name = read_cstring(data, p, "sub name")?;
+    let name = read_cstring(data, p)?;
     let flag_at = *p;
     let flag = read_u32(data, p, "sub flag")?;
     if flag != 1 {
@@ -1573,12 +1573,11 @@ fn read_u32(data: &[u8], p: &mut usize, what: &'static str) -> Result<u32, Error
     Ok(v)
 }
 
-fn read_cstring(data: &[u8], p: &mut usize, what: &'static str) -> Result<Vec<u8>, Error> {
+fn read_cstring(data: &[u8], p: &mut usize) -> Result<Vec<u8>, Error> {
     let at = *p;
     let Some(nul) = data.get(at..).and_then(|s| s.iter().position(|b| *b == 0)) else {
         return Err(Error::UnterminatedCString { at });
     };
-    let _ = what;
     let s = data[at..at + nul].to_vec();
     *p = at + nul + 1;
     Ok(s)

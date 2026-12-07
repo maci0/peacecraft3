@@ -208,7 +208,6 @@ pub struct WtgV7<'a> {
     version: u32,
     unknown_root: u32,
     categories: Vec<Category>,
-    unknown_between: u32,
     variables: Vec<Variable>,
     triggers: Vec<Trigger>,
 }
@@ -240,10 +239,8 @@ impl<'a> WtgV7<'a> {
             let id = ru32(data, &mut p, "category id")?;
             let name = rcstr(data, &mut p, "category name")?;
             let is_comment = ru32(data, &mut p, "category is_comment")?;
-            let is_expandable = ru32(data, &mut p, "category is_expandable")?; // retained as checked field but unused
-            let _ = is_expandable;
-            let parent_id = ru32(data, &mut p, "category parent id")?;
-            let _ = parent_id;
+            let _ = ru32(data, &mut p, "category is_expandable")?;
+            let _ = ru32(data, &mut p, "category parent id")?;
             categories.push(Category {
                 id,
                 name,
@@ -302,8 +299,6 @@ impl<'a> WtgV7<'a> {
             });
         }
 
-        let unknown_between = 0;
-
         if p != data.len() {
             return Err(Error::Trailing {
                 end: p,
@@ -315,7 +310,6 @@ impl<'a> WtgV7<'a> {
             version,
             unknown_root,
             categories,
-            unknown_between,
             variables,
             triggers,
         })
@@ -412,7 +406,6 @@ fn read_eca(data: &[u8], p: &mut usize, arity: &TriggerArity, child: bool) -> Re
     for _ in 0..child_count {
         child_ecas.push(read_eca(data, p, arity, true)?);
     }
-    let _ = group;
     Ok(Eca {
         kind,
         group,
@@ -458,7 +451,6 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
     let trailer = ru32(data, p, "param trailer")?;
     let array_index = if kind == ParamKind::Function {
         if trailer != 0 {
-            // treat nonzero trailer on function as refused
             return Err(Error::BadSubFlag {
                 got: trailer,
                 at: *p,
@@ -538,7 +530,7 @@ fn write_param(p: &Param, out: &mut Vec<u8>) {
     }
     out.extend_from_slice(&p.trailer.to_le_bytes());
     if let Some(idx) = &p.array_index {
-        idx_write(idx, out);
+        write_param(idx, out);
     }
 }
 
@@ -550,9 +542,4 @@ fn write_sub(s: &Sub, out: &mut Vec<u8>) {
     for pm in &s.params {
         write_param(pm, out);
     }
-}
-
-fn idx_write(p: &Param, out: &mut Vec<u8>) {
-    // array index parameter is written fully
-    write_param(p, out);
 }
