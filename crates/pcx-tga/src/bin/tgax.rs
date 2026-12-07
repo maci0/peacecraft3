@@ -5,6 +5,7 @@
 //! The decoder refuses variants it cannot prove, so this is also how a new
 //! encoding shows up before anyone guesses at it.
 
+use std::fmt::Write as _;
 use std::process::ExitCode;
 
 use pcx_tga::{Header, fnv1a64};
@@ -15,7 +16,7 @@ fn hex(data: &[u8]) -> String {
         if i > 0 {
             s.push(' ');
         }
-        s.push_str(&format!("{b:02x}"));
+        let _ = write!(s, "{b:02x}");
     }
     s
 }

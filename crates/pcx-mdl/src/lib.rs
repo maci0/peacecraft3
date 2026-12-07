@@ -1450,7 +1450,7 @@ fn span(track: &BoneTrack, frame: u32, first: usize, end: usize) -> Option<Span>
     let mut lo = first;
     let mut hi = end - 1;
     while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
+        let mid = usize::midpoint(lo, hi);
         if track.key_time(mid).unwrap_or(0) <= frame {
             lo = mid;
         } else {
@@ -1747,7 +1747,7 @@ fn anim_interior_span(track: &AnimTrack, frame: u32) -> Option<(usize, usize, u3
     let mut lo = 0usize;
     let mut hi = n - 1;
     while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
+        let mid = usize::midpoint(lo, hi);
         if track.frame(mid) <= frame {
             lo = mid;
         } else {

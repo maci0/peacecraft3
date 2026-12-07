@@ -78,7 +78,7 @@ struct Tracer<'a> {
     policy: CommentPolicy,
 }
 
-impl<'a> Tracer<'a> {
+impl Tracer<'_> {
     fn flush(&mut self, before: u32, out: &mut Out) {
         loop {
             let c_at = self.comments.get(self.ci).map(|c| c.span.start);

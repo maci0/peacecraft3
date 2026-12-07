@@ -483,10 +483,6 @@ impl Table {
             }
 
             match kind {
-                RecordKind::Id => {
-                    // The signature is checked byte-exactly above; nothing in
-                    // the payload after `I` is read.
-                }
                 RecordKind::Begin => {
                     if let Some(d) = read_dimensions(&fields, record)? {
                         t.declared = Some(d);
@@ -568,7 +564,8 @@ impl Table {
                         }
                     }
                 }
-                RecordKind::Print | RecordKind::Outline | RecordKind::End => {}
+                // `Id` was checked byte-exactly above; nothing after `I` is read.
+                RecordKind::Id | RecordKind::Print | RecordKind::Outline | RecordKind::End => {}
             }
             if kind == RecordKind::End {
                 terminated = true;

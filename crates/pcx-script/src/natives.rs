@@ -97,8 +97,7 @@ impl NativeImpl {
                 &[TypeKind::Real, TypeKind::Integer, TypeKind::Integer],
                 TypeKind::String,
             ),
-            Self::StringLength => (&[TypeKind::String], TypeKind::Integer),
-            Self::StringHash => (&[TypeKind::String], TypeKind::Integer),
+            Self::StringLength | Self::StringHash => (&[TypeKind::String], TypeKind::Integer),
             Self::StringCase => (&[TypeKind::String, TypeKind::Boolean], TypeKind::String),
             Self::SubString => (
                 &[TypeKind::String, TypeKind::Integer, TypeKind::Integer],

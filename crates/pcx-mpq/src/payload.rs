@@ -853,7 +853,9 @@ mod tests {
             at += sector.len() as u32;
             raw.extend(at.to_le_bytes());
         }
-        sectors.iter().for_each(|sector| raw.extend(sector));
+        for sector in &sectors {
+            raw.extend(sector);
+        }
         let expected: Vec<u8> = [first, second, third].concat();
         let decoded = decode_block(
             &raw,

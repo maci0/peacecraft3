@@ -306,7 +306,7 @@ impl Source {
 
     fn len(&self) -> u64 {
         match self {
-            Source::File(f) => f.get_ref().metadata().map(|m| m.len()).unwrap_or(0),
+            Source::File(f) => f.get_ref().metadata().map_or(0, |m| m.len()),
             Source::Memory(v) => v.len() as u64,
         }
     }
@@ -321,14 +321,15 @@ impl Source {
                 f.read_exact(&mut buf)?;
                 Ok(buf)
             }
-            Source::Memory(v) => {
-                v.get(start..start + len)
-                    .map(|s| s.to_vec())
-                    .ok_or(Error::NotFound(format!(
+            Source::Memory(v) => v
+                .get(start..start + len)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| {
+                    Error::NotFound(format!(
                         "read of {len} bytes at {offset} is past the end of the {}-byte buffer",
                         v.len()
-                    )))
-            }
+                    ))
+                }),
         }
     }
 }
@@ -701,7 +702,7 @@ impl MpqArchive {
                     && matches!(self.file, Source::File(_)) =>
             {
                 self.huffman_checked = true;
-                let directory = self.path.parent().unwrap_or(Path::new("."));
+                let directory = self.path.parent().unwrap_or_else(|| Path::new("."));
                 let Some(source) = codec_source(directory)? else {
                     return Err(payload::PayloadError::UnsupportedCompression { mask }.into());
                 };
@@ -968,7 +969,7 @@ impl MpqSet {
         let mut key = String::new();
         let mut out = Vec::new();
         let mut missing = Vec::new();
-        for a in self.members.iter_mut() {
+        for a in &mut self.members {
             match a.extract("(listfile)") {
                 Ok(bytes) => {
                     let Ok(text) = String::from_utf8(bytes) else {

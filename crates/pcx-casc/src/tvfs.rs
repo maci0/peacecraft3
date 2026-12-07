@@ -389,7 +389,7 @@ fn parse_spans(
 }
 
 fn offset_width(size: usize) -> usize {
-    ((usize::BITS - size.leading_zeros()).div_ceil(8) as usize).max(1)
+    (size.bit_width().div_ceil(8) as usize).max(1)
 }
 
 pub(crate) fn unsupported(

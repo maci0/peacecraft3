@@ -95,7 +95,7 @@ fn parse_impl(src: &str) -> (Result<Script, Error>, usize) {
 /// [`usize::abs_diff`] rather than assuming a direction.
 fn stack_address() -> usize {
     let probe = 0u8;
-    &probe as *const u8 as usize
+    std::ptr::from_ref(&probe) as usize
 }
 
 /// Byte offsets of every line start, for the line-orientation checks.

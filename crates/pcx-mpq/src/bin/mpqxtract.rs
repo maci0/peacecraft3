@@ -150,7 +150,7 @@ fn main() -> ExitCode {
                 }
             }
             if !done {
-                let _ = writeln!(w, "{}\tERR\t-", key);
+                let _ = writeln!(w, "{key}\tERR\t-");
             }
         }
         return ExitCode::SUCCESS;

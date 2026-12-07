@@ -40,6 +40,7 @@ impl Span {
 
     /// Smallest span covering both inputs. Used to give a node the span of
     /// its first through last token.
+    #[must_use]
     pub fn join(self, other: Span) -> Span {
         Span {
             start: if self.start <= other.start {

@@ -569,7 +569,7 @@ pub fn decode_with(d: &[u8], h: &Header) -> Result<Vec<u8>, Error> {
             bytes: usize::MAX,
             budget: MAX_RGBA_BYTES,
         })?;
-        let span = d.get(at..at + want).ok_or(Error::RawTooShort {
+        let span = d.get(at..at + want).ok_or_else(|| Error::RawTooShort {
             at,
             want,
             have: d.len().saturating_sub(at),

@@ -398,11 +398,13 @@ fn paused_out(
                 next,
             } => {
                 let (name, args) = catalog.call(*span)?;
-                let after = got
+                let after_count = got
                     .len()
                     .checked_add(1)
                     .ok_or("checkpoint argument index overflow")?;
-                if name != callee || rest.get(*next..) != args.get(after..) {
+                // `rest[next..]` retains `args[after_count..]`; both slices
+                // are relative to their own start, not the same absolute index.
+                if name != callee || rest.get(*next..) != args.get(after_count..) {
                     return Err("checkpoint argument source differs".into());
                 }
                 out.byte(5)?;

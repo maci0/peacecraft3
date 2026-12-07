@@ -53,7 +53,7 @@ pub struct HashResult {
     pub name2: u32,
 }
 
-fn hash_normalized<'a>(bytes: &'a [u8], seed_slice: u32) -> u32 {
+fn hash_normalized(bytes: &[u8], seed_slice: u32) -> u32 {
     // Hash in place: '/' is fed as '\\', exactly the normalised form WC3
     // stores, without allocating a copy of the path per lookup.
     let t = table();
@@ -88,13 +88,21 @@ pub fn hash_string_both(name: &str) -> (u32, u32) {
 }
 
 /// The slot a lookup for `name` starts at, in a table of `entries` slots.
+///
+/// # Panics
+/// Panics when `entries == 0`.
 pub fn start_slot(name: &str, entries: usize) -> usize {
+    assert!(entries > 0, "start_slot requires at least one entry");
     (hash_normalized(name.as_bytes(), SEED_INDEX) as usize) % entries
 }
 
 /// Start slot for a lookup whose `(name1, name2)` are already known, plus those
 /// hashes and the index hash, in one allocation-free pass.
 pub(crate) fn start_slot_and_hashes(name: &str, entries: usize) -> (usize, u32, u32) {
+    assert!(
+        entries > 0,
+        "start_slot_and_hashes requires at least one entry"
+    );
     let bytes = name.as_bytes();
     let slot = (hash_normalized(bytes, SEED_INDEX) as usize) % entries;
     (
@@ -149,5 +157,11 @@ mod tests {
             let s = start_slot("units\\human\\footman\\footman.mdl", n);
             assert!(s < n);
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "at least one entry")]
+    fn start_slot_rejects_zero_entries() {
+        let _ = start_slot("units\\human\\footman\\footman.mdl", 0);
     }
 }
