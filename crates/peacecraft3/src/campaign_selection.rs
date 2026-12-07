@@ -370,6 +370,8 @@ fn wanted_circles(
         return Vec::new();
     };
     let objects = host.objects();
+    // Frame-constant factor of every circle size; hoisted verbatim.
+    let scale_factor = circles.scale_factor;
     let mut wanted = Vec::new();
     for &id in objects.selection() {
         let circle = (|| -> Result<_, String> {
@@ -383,7 +385,7 @@ fn wanted_circles(
             let z = pcx_tera::world::sample_world_z(&context.terrain, x, y)
                 .ok_or("unit position outside admitted terrain")?;
             let scale = crate::campaign_actors::scalar(&unit.definition, "scale")?;
-            let size = scale * circles.scale_factor;
+            let size = scale * scale_factor;
             let relation = objects
                 .local_relation(id)
                 .ok_or("missing local-player relationship")?;
@@ -435,6 +437,8 @@ fn preselect_circles(
         return Vec::new();
     };
     let objects = host.objects();
+    // Frame-constant factor of every circle size; hoisted verbatim.
+    let scale_factor = circles.scale_factor;
     let selected: std::collections::BTreeSet<HandleId> =
         objects.selection().iter().copied().collect();
     let mut wanted = Vec::new();
@@ -453,7 +457,7 @@ fn preselect_circles(
             let z = pcx_tera::world::sample_world_z(&context.terrain, x, y)
                 .ok_or("unit position outside admitted terrain")?;
             let scale = crate::campaign_actors::scalar(&unit.definition, "scale")?;
-            let size = scale * circles.scale_factor;
+            let size = scale * scale_factor;
             let relation = objects
                 .local_relation(id)
                 .ok_or("missing local-player relationship")?;

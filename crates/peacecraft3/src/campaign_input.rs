@@ -969,6 +969,8 @@ fn unit_at(
     point: [f32; 2],
 ) -> Result<Option<HandleId>, String> {
     let mut vision_error = None;
+    // Frame-constant factor of every acceptance radius; hoisted verbatim.
+    let scale_factor = circles.scale_factor;
     let picked = objects
         .executed_units()
         .filter(|(_, unit)| unit.shown && unit.combat.as_ref().is_none_or(|c| !c.dead))
@@ -987,7 +989,7 @@ fn unit_at(
             }
             let scale = crate::campaign_actors::scalar(&unit.definition, "scale").ok()?;
             let distance = ((x - point[0]).powi(2) + (y - point[1]).powi(2)).sqrt();
-            (distance <= scale * circles.scale_factor * 0.5).then_some((id, distance))
+            (distance <= scale * scale_factor * 0.5).then_some((id, distance))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(id, _)| id);

@@ -540,6 +540,8 @@ fn hovered_unit(
         }
     };
     let mut best: Option<(HandleId, f32)> = None;
+    // Frame-constant factor of every acceptance radius; hoisted verbatim.
+    let scale_factor = circles.scale_factor;
     for (id, unit) in objects.executed_units() {
         let Some([x, y]) = unit.position else {
             continue;
@@ -559,7 +561,7 @@ fn hovered_unit(
             continue;
         };
         let distance = ((x - point[0]).powi(2) + (y - point[1]).powi(2)).sqrt();
-        if distance <= scale * circles.scale_factor * 0.5
+        if distance <= scale * scale_factor * 0.5
             && best.is_none_or(|(_, nearest)| distance < nearest)
         {
             best = Some((id, distance));
