@@ -1472,12 +1472,15 @@ pub fn apply_opacity<F: bevy::ecs::query::QueryFilter>(
             let mut material = materials.get_mut(handle).expect("checked material");
             material.base.base_color = material.base.base_color.with_alpha(alpha);
         }
-        if let Ok(mut visibility) = visibility.get_mut(*entity) {
-            *visibility = if alpha <= 0.0 {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            };
+        let wanted = if alpha <= 0.0 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        if let Ok(mut visibility) = visibility.get_mut(*entity)
+            && *visibility != wanted
+        {
+            *visibility = wanted;
         }
     }
 }
@@ -2041,7 +2044,11 @@ pub fn advance(
             error!("{}: CAMS: {error}", scene.texture_bindings.source);
             return;
         }
-        *camera = pose;
+        // Writing an unchanged pose still marks `Transform` changed and
+        // re-extracts the camera every frame.
+        if *camera != pose {
+            *camera = pose;
+        }
     }
     if let Some(particles) = scene.particles.as_mut()
         && particles.enabled()
@@ -2062,19 +2069,24 @@ pub fn advance(
         match result {
             Ok(changes) => {
                 for (entity, visible) in changes {
-                    if let Ok(mut state) = visibility.get_mut(entity) {
-                        *state = if visible {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        };
+                    let wanted = if visible {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                    if let Ok(mut state) = visibility.get_mut(entity)
+                        && *state != wanted
+                    {
+                        *state = wanted;
                     }
                 }
             }
             Err(error) => {
                 error!("{}: PRE2 disabled: {error}", particles.source());
                 for entity in particles.disable() {
-                    if let Ok(mut state) = visibility.get_mut(entity) {
+                    if let Ok(mut state) = visibility.get_mut(entity)
+                        && *state != Visibility::Hidden
+                    {
                         *state = Visibility::Hidden;
                     }
                 }

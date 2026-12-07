@@ -324,6 +324,7 @@ struct ActorQueries<'w, 's> {
         With<CampaignSceneCamera>,
     >,
     scene: sky::SceneCameras<'w, 's>,
+    sky_view: sky::SkyCameraView<'w, 's>,
 }
 
 #[derive(Clone, Copy)]
@@ -1418,7 +1419,9 @@ impl Actor {
             self.interval = sample.interval;
         }
         self.world_transform = visual.transform(terrain, self.scale, self.height)?;
-        if let Ok(mut transform) = transforms.get_mut(self.root) {
+        if let Ok(mut transform) = transforms.get_mut(self.root)
+            && *transform != self.world_transform
+        {
             *transform = self.world_transform;
         }
         if self.posed && view.is_some_and(|view| !self.in_view(view)) {
@@ -1727,12 +1730,15 @@ impl Actor {
             )
             .map_err(|e| e.to_string())?
         {
-            if let Ok(mut value) = visibility.get_mut(entity) {
-                *value = if shown {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
+            let wanted = if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if let Ok(mut value) = visibility.get_mut(entity)
+                && *value != wanted
+            {
+                *value = wanted;
             }
         }
         self.particle_clock = target;
@@ -1889,7 +1895,12 @@ fn project(
         for entity in &queries.actors {
             commands.entity(entity).try_despawn();
         }
-        sky::release(&mut commands, &mut state, &mut queries.scene);
+        sky::release(
+            &mut commands,
+            &mut state,
+            &mut queries.scene,
+            &mut queries.sky_view,
+        );
         *state = UnitActors {
             session: witness,
             ..default()

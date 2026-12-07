@@ -84,6 +84,22 @@ pub(super) type SceneCameras<'w, 's> = Query<
     With<CampaignSceneCamera>,
 >;
 
+/// The sky camera's components, read to skip redundant writes. Disjoint from
+/// [`SceneCameras`] by the scene-camera marker it excludes.
+pub(super) type SkyCameraView<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Camera,
+        &'static Camera3d,
+        &'static Transform,
+        &'static Projection,
+        &'static RenderLayers,
+        Option<&'static RenderTarget>,
+    ),
+    (With<SkyCamera>, Without<CampaignSceneCamera>),
+>;
+
 fn load(reader: &Resolver, edition: &str, script: &str, now: f64) -> Result<SkyState, String> {
     let member = item_model::model_member(script)?;
     let model = item_model::read_model(reader, edition, member, MODEL_BYTES)?;
@@ -135,9 +151,14 @@ fn sun(sky: &SkyState, fraction: Option<f32>) -> Result<pcx_play::day_night::Sun
 /// Despawns the dome and its camera. The scene clear colour is restored by the next sync.
 /// Session replacement: restore the scene camera clear and drop the dome before the
 /// actor state resets, so a replaced session never inherits the sky override.
-pub(super) fn release(commands: &mut Commands, state: &mut UnitActors, scene: &mut SceneCameras) {
+pub(super) fn release(
+    commands: &mut Commands,
+    state: &mut UnitActors,
+    scene: &mut SceneCameras,
+    sky_view: &mut SkyCameraView,
+) {
     retire(commands, state);
-    sync_scene_camera(commands, &mut state.sky, scene, false);
+    sync_scene_camera(commands, &mut state.sky, scene, sky_view, false);
 }
 
 pub(super) fn retire(commands: &mut Commands, state: &mut UnitActors) {
@@ -153,6 +174,18 @@ pub(super) fn retire(commands: &mut Commands, state: &mut UnitActors) {
     }
 }
 
+/// `Camera3d` has no `PartialEq`; its two public fields decide equality here.
+/// The depth load op compares by its clear value.
+fn camera3d_eq(a: &Camera3d, b: &Camera3d) -> bool {
+    use bevy::camera::Camera3dDepthLoadOp;
+    let depth_eq = match (&a.depth_load_op, &b.depth_load_op) {
+        (Camera3dDepthLoadOp::Clear(x), Camera3dDepthLoadOp::Clear(y)) => x == y,
+        (Camera3dDepthLoadOp::Load, Camera3dDepthLoadOp::Load) => true,
+        _ => false,
+    };
+    depth_eq && a.depth_texture_usages.0 == b.depth_texture_usages.0
+}
+
 /// Keeps one sky camera mirroring the scene camera while shown. The scene camera's clear
 /// colour is saved before it is set to `None`, and restored only if it is still `None`
 /// when the sky hides. Other scene camera fields are never written.
@@ -160,6 +193,7 @@ pub(super) fn sync_scene_camera(
     commands: &mut Commands,
     sky: &mut Sky,
     scene: &mut SceneCameras,
+    sky_view: &mut SkyCameraView,
     showing: bool,
 ) {
     let live: Vec<Entity> = scene.iter().map(|(entity, ..)| entity).collect();
@@ -189,8 +223,7 @@ pub(super) fn sync_scene_camera(
                 .spawn((SkyCamera, Name::new("Campaign sky camera")))
                 .id()
         });
-        // Only the settings that select where and what the camera draws are mirrored.
-        commands.entity(sky_camera).insert((
+        let wanted = (
             Camera {
                 order: CAMERA_ORDER,
                 is_active: camera.is_active,
@@ -207,9 +240,59 @@ pub(super) fn sync_scene_camera(
             *transform,
             projection.clone(),
             RenderLayers::layer(RENDER_LAYER),
-        ));
-        if let Some(target) = target {
-            commands.entity(sky_camera).insert(target.clone());
+        );
+        // Only the settings that select where and what the camera draws are
+        // mirrored. Re-inserting equal values still marks every component
+        // changed and re-extracts the sky camera every frame, so compare
+        // against the current values first. `Camera`, `Camera3d`,
+        // `Projection`, `Viewport`, `ClearColorConfig` and `RenderTarget`
+        // have no `PartialEq`; compare their public fields (Debug for the
+        // last three kinds). `RenderLayers` compares by its layers.
+        let current = sky_view.get(sky_camera).ok();
+        let mirrored = current.is_some_and(
+            |(live, live_3d, live_transform, live_projection, live_layers, live_target)| {
+                // `Viewport`, `ClearColorConfig` and `RenderTarget` have no
+                // `PartialEq`; compare their public fields instead.
+                let viewport_eq = match (&live.viewport, &wanted.0.viewport) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        a.physical_position == b.physical_position
+                            && a.physical_size == b.physical_size
+                            && a.depth == b.depth
+                    }
+                    _ => false,
+                };
+                let clear_eq = match (&live.clear_color, &wanted.0.clear_color) {
+                    (ClearColorConfig::Default, ClearColorConfig::Default) => true,
+                    (ClearColorConfig::None, ClearColorConfig::None) => true,
+                    (
+                        ClearColorConfig::Custom(a),
+                        ClearColorConfig::Custom(b),
+                    ) => a == b,
+                    _ => false,
+                };
+                let target_eq = match (live_target, target) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => format!("{a:?}") == format!("{b:?}"),
+                    _ => false,
+                };
+                live.order == wanted.0.order
+                    && live.is_active == wanted.0.is_active
+                    && viewport_eq
+                    && live.sub_camera_view == wanted.0.sub_camera_view
+                    && clear_eq
+                    && camera3d_eq(live_3d, &wanted.1)
+                    && *live_transform == wanted.2
+                    && format!("{live_projection:?}") == format!("{:?}", wanted.3)
+                    && *live_layers == wanted.4
+                    && target_eq
+            },
+        );
+        if !mirrored {
+            commands.entity(sky_camera).insert(wanted);
+            if let Some(target) = target {
+                commands.entity(sky_camera).insert(target.clone());
+            }
         }
     }
     if !showing && let Some(camera) = sky.camera.take() {
@@ -222,9 +305,10 @@ pub(super) fn sync_frame(
     commands: &mut Commands,
     state: &mut UnitActors,
     scene: &mut SceneCameras,
+    sky_view: &mut SkyCameraView,
 ) {
     let showing = state.sky.is_shown();
-    sync_scene_camera(commands, &mut state.sky, scene, showing);
+    sync_scene_camera(commands, &mut state.sky, scene, sky_view, showing);
 }
 
 fn fail(commands: &mut Commands, state: &mut UnitActors, script: &str, error: String) {
@@ -342,7 +426,7 @@ pub(super) fn project(
     input: Input,
 ) {
     show(commands, state, assets, queries, &input);
-    sync_frame(commands, state, &mut queries.scene);
+    sync_frame(commands, state, &mut queries.scene, &mut queries.sky_view);
 }
 
 #[cfg(test)]
@@ -427,6 +511,7 @@ mod tests {
         mut state: ResMut<UnitActors>,
         mut script: ResMut<Script>,
         mut scene: SceneCameras,
+        mut sky_view: SkyCameraView,
     ) {
         match script.0.pop_front() {
             None => {}
@@ -449,7 +534,7 @@ mod tests {
                 return;
             }
         }
-        sync_frame(&mut commands, &mut state, &mut scene);
+        sync_frame(&mut commands, &mut state, &mut scene, &mut sky_view);
     }
 
     fn app(steps: impl IntoIterator<Item = Step>, scene_clear: ClearColorConfig) -> App {
