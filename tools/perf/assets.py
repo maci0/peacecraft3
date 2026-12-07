@@ -453,7 +453,10 @@ def command_lower(args: argparse.Namespace) -> int:
         # budget fails unchanged code, a string crashes the gate.
         undecidable = [f for f in ("allocations", "reallocations", "allocated_bytes") if not is_count(report[f])]
         if isinstance(report["work"], dict):
-            if any(not is_count(v) for v in report["work"].values()):
+            # An empty table has no non-count value for any() to catch, yet
+            # is_work_count refuses it: lowered whole, it would mint a
+            # budget every later check refuses, failing unchanged code.
+            if not is_work_count(report["work"]):
                 undecidable.append("work")
         elif not is_count(report["work"]):
             # Real reports carry a work dict; a scalar work must still be a

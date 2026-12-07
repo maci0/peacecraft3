@@ -391,6 +391,22 @@ class RefusalCompletenessTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('zero budget', err)
 
+    def test_lower_refuses_an_empty_work_table_for_a_new_workload(self):
+        # any() over an empty dict is False, so an empty work table slipped
+        # past the non-count check and minted a budget violations() always
+        # refuses, failing unchanged code on every later check.
+        with tempfile.TemporaryDirectory() as tmp:
+            budgets_path = Path(tmp) / 'assets.json'
+            budgets_path.write_text(json.dumps({'version': assets.BUDGET_VERSION, 'workloads': {}}))
+            result = Path(tmp) / 'result.json'
+            result.write_text(json.dumps(document(report('new-work', work={}))))
+            with patch.object(assets, 'BUDGETS', budgets_path):
+                code, _, err = capture(assets.command_lower, type('Args', (), {'result': str(result)})())
+                stored = json.loads(budgets_path.read_text())
+        self.assertEqual(code, 1)
+        self.assertIn('work', err)
+        self.assertEqual(stored['workloads'], {})
+
 
 if __name__ == '__main__':
     unittest.main()

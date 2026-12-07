@@ -61,10 +61,16 @@ def merged(runs):
         # vanished from the verdict.
         for run in runs:
             value = run['limits'][name]
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
                 raise SystemExit(f'counter {name} observed {value!r}; refusing a run that did no counted work')
         highest = max(run['limits'][name] for run in runs)
         limits[name] = math.ceil(highest * (100 + headroom_percent(name)) / 100)
+    # A single zero counter is a legitimately idle counter (the committed
+    # budget holds zero limits), and its limit stays zero after headroom,
+    # so it still fails on any work. Only a run where every counter is
+    # zero did no counted work at all.
+    if any(all(value == 0 for value in run['limits'].values()) for run in runs):
+        raise SystemExit('a run did no counted work; refusing to lower')
     return workloads.pop(), limits
 
 

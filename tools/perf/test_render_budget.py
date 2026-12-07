@@ -71,6 +71,14 @@ class MergeTests(unittest.TestCase):
             budgets.merged([observed({'a': 0})])
         self.assertIn('did no counted work', str(refusal.exception))
 
+    def test_an_idle_counter_at_zero_merges_to_a_zero_limit(self):
+        workload, limits = budgets.merged([
+            observed({'scene.frames': 10, 'scene.textures_created': 0}),
+            observed({'scene.frames': 12, 'scene.textures_created': 0}),
+        ])
+        self.assertEqual(workload, 'mounted-campaign')
+        self.assertEqual(limits, {'scene.frames': 12, 'scene.textures_created': 0})
+
 
 class CommandTests(unittest.TestCase):
     def invoke(self, *args):
