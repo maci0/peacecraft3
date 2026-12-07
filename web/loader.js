@@ -674,7 +674,15 @@ isoImport.addEventListener('click', async () => {
 // The menu cannot be opened until glue art finishes below, so deferring this
 // 3.3 KB module off the parse path costs nothing; a load failure is logged
 // and the WASM intro guard treats the missing namespace as finished.
+// intro.css (381 B) rides with the JS as a <link> injected here instead of
+// inline <style> in <head>: demo.html never shows the intro (demoOnly) and
+// index.html shows it only after glue art, so neither entry pays those bytes
+// or the parse work before first paint.
 if (!demoOnly) {
+  const introCss = document.createElement('link');
+  introCss.rel = 'stylesheet';
+  introCss.href = './intro.css';
+  document.head.append(introCss);
   import('./intro.js').catch(error => fail('intro module', error));
 }
 

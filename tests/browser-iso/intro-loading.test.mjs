@@ -9,8 +9,20 @@ test('intro module stays off the critical path to first paint', async () => {
     assert.match(html, /src="\.\/loader\.js"/);
   }
   const loader = await readFile(new URL('../../web/loader.js', import.meta.url), 'utf8');
-  assert.match(loader, /if \(!demoOnly\) \{\s*import\('\.\/intro\.js'\)\.catch\(error => fail\('intro module', error\)\);/);
+  assert.match(loader, /if \(!demoOnly\) \{[\s\S]*?import\('\.\/intro\.js'\)\.catch\(error => fail\('intro module', error\)\);/);
   assert.match(loader, /if \(!localImportActive\) await loadGlueArt\(\);/);
+});
+
+test('intro css loads with the deferred intro module, not inline in entry heads', async () => {
+  for (const entry of ['index.html', 'demo.html']) {
+    const html = await readFile(new URL(`../../web/${entry}`, import.meta.url), 'utf8');
+    assert.ok(!html.includes('.intro-video'), `${entry} must not inline intro.css`);
+    assert.ok(!html.includes('href="./intro.css"'), `${entry} must not load intro.css at parse`);
+  }
+  const loader = await readFile(new URL('../../web/loader.js', import.meta.url), 'utf8');
+  assert.match(loader, /introCss\.href = '\.\/intro\.css'/);
+  const introCss = await readFile(new URL('../../web/intro.css', import.meta.url), 'utf8');
+  assert.match(introCss, /\.intro-video/);
 });
 
 test('entry pages modulepreload the loader static dependency graph, not deferred chunks', async () => {
