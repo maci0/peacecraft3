@@ -283,5 +283,47 @@ class MissingFieldTests(unittest.TestCase):
         self.assertIn('refusing to lower', err)
 
 
+class RefusalCompletenessTests(unittest.TestCase):
+    def test_empty_results_are_not_a_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / 'before.json'; right = Path(tmp) / 'after.json'
+            left.write_text(json.dumps(document())); right.write_text(json.dumps(document()))
+            args = type('Args', (), {'before': str(left), 'after': str(right), 'tolerance': 2.0})()
+            code, _, err = capture(assets.command_compare, args)
+        self.assertEqual(code, 1)
+        self.assertIn('no workloads', err)
+
+    def test_nonfinite_tolerance_is_not_a_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / 'before.json'; right = Path(tmp) / 'after.json'
+            left.write_text(json.dumps(document(report()))); right.write_text(json.dumps(document(report(instructions_user=10**9))))
+            args = type('Args', (), {'before': str(left), 'after': str(right), 'tolerance': float('nan')})()
+            code, _, err = capture(assets.command_compare, args)
+        self.assertEqual(code, 1)
+        self.assertIn('tolerance', err)
+
+    def test_lower_without_environment_refuses_without_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budgets_path = Path(tmp) / 'assets.json'
+            budgets_path.write_text(json.dumps({'version': assets.BUDGET_VERSION, 'workloads': {}}))
+            result = Path(tmp) / 'result.json'
+            result.write_text(json.dumps({'results': [report('new-work')]}))
+            with patch.object(assets, 'BUDGETS', budgets_path):
+                code, _, err = capture(assets.command_lower, type('Args', (), {'result': str(result)})())
+        self.assertEqual(code, 1)
+        self.assertIn('rustc', err)
+
+    def test_lower_refuses_a_zero_new_workload_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budgets_path = Path(tmp) / 'assets.json'
+            budgets_path.write_text(json.dumps({'version': assets.BUDGET_VERSION, 'workloads': {}}))
+            result = Path(tmp) / 'result.json'
+            result.write_text(json.dumps(document(report('new-work', allocations=0, allocated_bytes=0))))
+            with patch.object(assets, 'BUDGETS', budgets_path):
+                code, _, err = capture(assets.command_lower, type('Args', (), {'result': str(result)})())
+        self.assertEqual(code, 1)
+        self.assertIn('zero budget', err)
+
+
 if __name__ == '__main__':
     unittest.main()

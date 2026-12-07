@@ -167,5 +167,43 @@ class InstructionCountTests(unittest.TestCase):
                     sim_run.instruction_count(text)
 
 
+class MispairedVariantTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def committed(self):
+        return json.loads(sim_run.BUDGETS.read_text())
+
+    def write(self, document):
+        path = self.root / 'sim.json'
+        path.write_text(json.dumps(document))
+        return path
+
+    def check(self, reports, modes, budgets=None, committed=None, with_assets=False):
+        budgets = self.committed() if budgets is None else budgets
+        committed = self.committed() if committed is None else committed
+        with patch.object(sim_run, 'BUDGETS', self.write(budgets)), \
+                patch.object(sim_run, 'committed_budgets', lambda: committed):
+            return sim_run.check(reports, modes, with_assets)
+
+    def test_a_report_for_other_ticks_is_refused(self):
+        base = dict(self.committed()['workloads']['human03 4096'])
+        budgets = self.committed()
+        budgets['workloads'] = {'human03 4096': base}
+        wrong = report(digest=base['digest'], workload='sim-human03-v1', ticks=0,
+                       allocations=base['allocations'], reallocations=base['reallocations'],
+                       allocated_bytes=base['allocated_bytes'])
+        failures = self.check([wrong], ['human03 4096'], budgets=budgets, committed=budgets, with_assets=True)
+        self.assertTrue(any('mispaired' in f for f in failures), failures)
+
+    def test_a_budget_without_input_identities_is_refused(self):
+        budgets = self.committed()
+        del budgets['inputs']
+        failures = self.check([report()], ['script-vm baseline'], budgets=budgets, committed=budgets, with_assets=True)
+        self.assertTrue(any('no inputs identities' in f for f in failures), failures)
+
+
 if __name__ == '__main__':
     unittest.main()

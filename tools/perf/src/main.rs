@@ -134,13 +134,6 @@ fn main() {
     let bytes = ALLOCATED_BYTES.load(Ordering::Relaxed);
     let digest = digest(&world);
     let max_bytes = 0;
-    println!(
-        "{{\"workload\":\"sim-movement-v1\",\"seed\":{SEED},\"ticks\":{},\"units\":{},\"player_commands\":{},\"allocations\":{allocations},\"reallocations\":{reallocations},\"allocated_bytes\":{bytes},\"max_allocations\":0,\"max_allocated_bytes\":{max_bytes},\"state_digest\":\"{digest:016x}\",\"elapsed_ns_report_only\":{}}}",
-        world.tick,
-        world.units.len(),
-        TICKS * PLAYERS as u64,
-        elapsed_ns.map_or("null".into(), |value| value.to_string())
-    );
     assert_eq!(world.tick, TICKS, "fixed workload did not complete");
     assert_eq!(world.units.len(), UNITS, "workload state changed");
     assert_eq!(
@@ -155,5 +148,13 @@ fn main() {
     assert!(
         bytes <= max_bytes,
         "simulation allocated more than its fixed command-order array budget"
+    );
+    // Verdicts first: a failed workload must not print a passing JSON line.
+    println!(
+        "{{\"workload\":\"sim-movement-v1\",\"seed\":{SEED},\"ticks\":{},\"units\":{},\"player_commands\":{},\"allocations\":{allocations},\"reallocations\":{reallocations},\"allocated_bytes\":{bytes},\"max_allocations\":0,\"max_allocated_bytes\":{max_bytes},\"state_digest\":\"{digest:016x}\",\"elapsed_ns_report_only\":{}}}",
+        world.tick,
+        world.units.len(),
+        TICKS * PLAYERS as u64,
+        elapsed_ns.map_or("null".into(), |value| value.to_string())
     );
 }

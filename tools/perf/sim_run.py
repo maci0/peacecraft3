@@ -138,18 +138,42 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
     for mode, report in zip(modes, reports):
         name = report.get('workload')
         bare = mode.split()[0]
+        # A report naming no workload is a synthetic helper report; its
+        # variant cannot be proved from params it does not carry, so only
+        # real reports (which name a workload) are variant-checked below.
         if name is not None and name != bare and bare not in name:
             return [f'mode {mode!r} paired with report for workload {name!r}: refusing a mispaired run']
+        # Bare workload name cannot tell variants apart (human03 0 vs 4096,
+        # script-vm baseline vs run): the params the report carries must
+        # match the mode's own arguments, or a variant's report is judged
+        # against another variant's budget.
+        if name == 'sim-human03-v1':
+            ticks = mode.split()[1] if len(mode.split()) > 1 else None
+            if ticks is not None and report.get('ticks') != int(ticks):
+                return [f'mode {mode!r} paired with human03 report for ticks {report.get("ticks")!r}: refusing a mispaired run']
+        elif name == 'sim-script-vm-v1':
+            expected = mode.split()[1] if len(mode.split()) > 1 else None
+            if expected is not None and report.get('executed') != ('run' == expected):
+                return [f'mode {mode!r} paired with script-vm report executed={report.get("executed")!r}: refusing a mispaired run']
+        elif name == 'sim-script-front-end-v1':
+            expected = mode.split()[1] if len(mode.split()) > 1 else None
+            if expected is not None and report.get('stage') != expected:
+                return [f'mode {mode!r} paired with script-front-end report stage={report.get("stage")!r}: refusing a mispaired run']
         paired.append((mode, report))
     failures: list[str] = []
     if len(reports) != len(modes):
         failures.append(f'{len(reports)} reports for {len(modes)} modes; refusing the run')
         return failures
     if with_assets:
+        # A budget file without its input identities decides nothing for
+        # real-asset modes: refuse instead of KeyError or a silent skip.
+        budget_inputs = budgets.get('inputs')
+        if not isinstance(budget_inputs, dict):
+            return [f'budget {BUDGETS}: no inputs identities; refusing the run']
         measured = input_identities()
         for name, value in measured.items():
-            if budgets['inputs'].get(name) != value:
-                failures.append(f'input {name} is {value}, the budgets were measured on {budgets["inputs"].get(name)}')
+            if budget_inputs.get(name) != value:
+                failures.append(f'input {name} is {value}, the budgets were measured on {budget_inputs.get(name)}')
     for mode, report in paired:
         budget = budgets['workloads'].get(mode)
         if budget is None:
@@ -178,6 +202,10 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
             else:
                 print(f'{mode}: {counter} {report[counter]} within the budget {budget[counter]}')
     previous = committed_budgets()
+    if previous is None:
+        # No committed budget to judge a raise by: say so instead of
+        # passing silently as if budgets-only-go-down had been checked.
+        print(f'note: no committed budgets at HEAD; budgets-only-go-down not checked', file=sys.stderr)
     if previous is not None:
         for mode, old in previous['workloads'].items():
             for counter in COUNTERS:
@@ -201,6 +229,8 @@ def main() -> None:
         missing = [name for name in ('PCX_SIM_BENCH_INSTALL', 'PCX_SIM_BENCH_MAP') if name not in os.environ]
         if missing:
             raise SystemExit(f'set {", ".join(missing)} or pass --no-assets')
+    # A failed run must not leave last run's verdict readable as this run's.
+    (RESULTS / 'sim.json').unlink(missing_ok=True)
     reports = [instructions(binary, mode) for mode in modes]
     (RESULTS / 'sim.json').write_text(json.dumps(reports, indent=2) + '\n')
     for report in reports:

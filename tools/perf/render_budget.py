@@ -40,6 +40,10 @@ def load(path):
     data = json.loads(Path(path).read_text())
     if data.get('version') != VERSION:
         raise SystemExit(f'{path}: version {data.get("version")} is not {VERSION}')
+    # A document without the fields the verdict reads decides nothing:
+    # refuse it by name instead of KeyError or a silently empty limit set.
+    if not isinstance(data.get('workload'), str) or not isinstance(data.get('limits'), dict) or not data['limits']:
+        raise SystemExit(f'{path}: missing workload or limits; refusing the run')
     return data
 
 
@@ -55,7 +59,7 @@ def merged(runs):
         highest = max(run['limits'][name] for run in runs)
         # Zero/negative observation means the fix never reached the work;
         # lowering to it would gate nothing (a 0 limit passes only 0).
-        if not isinstance(highest, (int, float)) or not math.isfinite(highest) or highest <= 0:
+        if isinstance(highest, bool) or not isinstance(highest, (int, float)) or not math.isfinite(highest) or highest <= 0:
             raise SystemExit(f'counter {name} observed {highest!r}; refusing a run that did no counted work')
         limits[name] = math.ceil(highest * (100 + headroom_percent(name)) / 100)
     return workloads.pop(), limits

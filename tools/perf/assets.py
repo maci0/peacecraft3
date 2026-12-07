@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -295,9 +296,11 @@ def measure(args: argparse.Namespace, label: str) -> Report:
 
 
 def command_run(args: argparse.Namespace) -> int:
-    document = measure(args, args.label)
-    RESULTS.mkdir(parents=True, exist_ok=True)
     path = Path(args.output) if args.output else RESULTS / f"{args.label}.json"
+    # A failed run must not leave last run's verdict readable as this run's.
+    path.unlink(missing_ok=True)
+    document = measure(args, args.label)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2) + "\n")
     print(f"wrote {path}")
     return 0
@@ -405,6 +408,14 @@ def command_lower(args: argparse.Namespace) -> int:
         entry = budget_entry(report)
         old = budgets["workloads"].get(name)
         if old is None:
+            # A new workload's first budget decides every later verdict:
+            # a zero counter means the work never ran, not a zero budget.
+            zeroed = [f for f in ("allocations", "reallocations", "allocated_bytes") if isinstance(report[f], bool) or not isinstance(report[f], (int, float)) or report[f] <= 0]
+            if isinstance(report["work"], dict) and any(isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0 for v in report["work"].values()):
+                zeroed.append("work")
+            if zeroed:
+                refused.append(f"{name}: {', '.join(zeroed)} not positive in a new-workload report; a zero budget gates nothing, refusing to lower")
+                continue
             budgets["workloads"][name] = entry
             continue
         ungated = [f for f in BUDGET_FIELDS if f not in old]
@@ -423,11 +434,16 @@ def command_lower(args: argparse.Namespace) -> int:
                 )
             else:
                 old[field] = entry[field]
-    for failure in refused:
-        print(f"FAIL {failure}", file=sys.stderr)
+    # Either every report lowers or nothing is written: a partial lower
+    # would move some verdicts on evidence the same run refused for others.
+    env = document.get("environment") or {}
+    if "rustc" not in env:
+        refused.append("result has no environment.rustc; refusing to lower")
     if refused:
+        for failure in refused:
+            print(f"FAIL {failure}", file=sys.stderr)
         return 1
-    budgets["rustc"] = document["environment"]["rustc"]
+    budgets["rustc"] = env["rustc"]
     BUDGETS.parent.mkdir(parents=True, exist_ok=True)
     BUDGETS.write_text(json.dumps(budgets, indent=2, sort_keys=True) + "\n")
     print(f"wrote {BUDGETS}")
@@ -441,6 +457,15 @@ def percent(before: int, after: int) -> float:
 def command_compare(args: argparse.Namespace) -> int:
     before_doc = json.loads(Path(args.before).read_text())
     after_doc = json.loads(Path(args.after).read_text())
+    # A non-finite or negative tolerance decides nothing: NaN never exceeds
+    # any growth, so every regression reads as a pass.
+    if not math.isfinite(args.tolerance) or args.tolerance < 0:
+        print(f"FAIL tolerance {args.tolerance!r} is not a finite non-negative percent; not a comparison", file=sys.stderr)
+        return 1
+    # An empty pair decides nothing: no workload was compared at all.
+    if not before_doc.get("results") or not after_doc.get("results"):
+        print("FAIL a result file has no workloads; not a comparison", file=sys.stderr)
+        return 1
     # Counts from different toolchains, profiles, flags or thread counts do
     # not compare: the same change reads as gain or regression by build, not
     # by work. Refuse whole, as with differing input digests.
@@ -497,6 +522,12 @@ def command_compare(args: argparse.Namespace) -> int:
         failures.append("threads differ, not a comparison")
     if len(before_document["results"]) != len(before) or len(after_document["results"]) != len(after):
         failures.append("duplicate workload in a result file, not a comparison")
+    # Duplicates collapsed above would silently drop later records: refuse
+    # before printing a table that reads as a full comparison.
+    if failures:
+        for failure in failures:
+            print(f"FAIL {failure}", file=sys.stderr)
+        return 1
     print(
         f"{'workload':28} {'instr before':>15} {'instr after':>15} {'delta':>8} {'allocs before':>14} {'after':>10}"
     )

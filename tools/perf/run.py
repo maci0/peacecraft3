@@ -29,10 +29,16 @@ def instruction_count(path):
         if line.startswith('events:'):
             events = line.split()[1:]
         if line.startswith('summary:'):
-            summary = [int(value) for value in line.split()[1:]]
+            try:
+                summary = [int(value) for value in line.split()[1:]]
+            except ValueError:
+                raise RuntimeError('Callgrind summary is not a count; refusing it') from None
     if events is None or summary is None or 'Ir' not in events:
         raise RuntimeError('Callgrind did not report instruction counts')
-    count = summary[events.index('Ir')]
+    index = events.index('Ir')
+    if index >= len(summary):
+        raise RuntimeError('Callgrind summary does not cover the Ir event; refusing a short count')
+    count = summary[index]
     if count == 0:
         raise RuntimeError('No workload instructions collected; check the pcx_perf_measure symbol')
     return count
@@ -90,13 +96,16 @@ def main():
             raise RuntimeError('Valgrind is not installed; the allocation gate does not require it')
         valgrind_version = command([valgrind, '--version'])
         profile = RESULTS / 'simulation.callgrind'
+        profile.unlink(missing_ok=True)
         invocation = [valgrind, '--tool=callgrind', '--collect-atstart=no', '--toggle-collect=*pcx_perf_measure*', f'--callgrind-out-file={profile}', *invocation]
+    result_path = RESULTS / ('instructions.json' if args.instructions else 'timing.json' if args.timing else 'gate.json')
+    # A failed run must not leave last run's verdict readable as this run's.
+    result_path.unlink(missing_ok=True)
     report = json.loads(command(invocation, profiling=args.instructions))
     report.update({'target_arch': platform.machine(), 'os': platform.system(), 'compiler': command(['rustc', '--version']), 'profile': 'release-opt3-cgu1-lto-off', 'rustflags': os.environ.get('RUSTFLAGS', ''), 'host_target_level': host_target_level(), 'valgrind': valgrind_version})
     if args.instructions:
         report['instructions_report_only'] = instruction_count(profile)
-    path = RESULTS / ('instructions.json' if args.instructions else 'timing.json' if args.timing else 'gate.json')
-    path.write_text(json.dumps(report, indent=2) + '\n')
+    result_path.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, sort_keys=True))
 
 
