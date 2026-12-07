@@ -131,7 +131,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--control" => parsed.control = Some(value("--control")?),
             "--ack" => parsed.ack = Some(value("--ack")?),
             "--timing" => parsed.timing = true,
-            flag if flag.starts_with("--") => return Err(format!("unknown flag {flag}")),
+            flag if flag.starts_with('-') => return Err(format!("unknown flag {flag}")),
             _ => parsed.positional.push(arg.clone()),
         }
     }

@@ -208,6 +208,18 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
     # refuse whole instead of KeyError.
     if not isinstance(budgets.get('workloads'), dict):
         return [f'budget {BUDGETS}: no workloads table; refusing the run']
+    # Every budgeted counter zero means the work never ran; it would
+    # pass every bound while gating nothing.
+    zero_modes = []
+    for mode, report in paired:
+        budget = budgets['workloads'].get(mode)
+        if isinstance(budget, dict) and budget and any(c in budget for c in COUNTERS) and all(
+            c in report and is_count(report[c]) and report[c] == 0
+            for c in COUNTERS if c in budget
+        ):
+            zero_modes.append(mode)
+    for mode in zero_modes:
+        failures.append(f'{mode}: every counter is zero; the run did no counted work; refusing the run')
     for mode, report in paired:
         budget = budgets['workloads'].get(mode)
         if budget is None:

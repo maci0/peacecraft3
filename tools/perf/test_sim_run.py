@@ -111,6 +111,11 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('no budget', failures[0])
 
+    def test_an_all_zero_run_did_no_counted_work(self):
+        budget = self.committed()['workloads']['script-vm baseline']
+        failures = self.check([report(digest=budget['digest'], allocations=0, reallocations=0, allocated_bytes=0)], ['script-vm baseline'])
+        self.assertTrue(any('every counter is zero' in f for f in failures), failures)
+
     def test_fewer_reports_than_modes_is_refused(self):
         failures = self.check([], ['script-vm baseline', 'script-vm run'])
         self.assertEqual(len(failures), 1, failures)

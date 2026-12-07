@@ -207,6 +207,13 @@ class CommandLineTests(unittest.TestCase):
                 self.assertIn('usage:', result.stderr)
 
 
+class StaleStatTests(unittest.TestCase):
+    def test_run_once_clears_a_stale_stat_before_measuring(self):
+        # A prior run's csv under the same name must not survive into the
+        # next count: run_once deletes it before perf runs.
+        src = Path(assets.__file__).read_text()
+        self.assertIn('stat.unlink(missing_ok=True)', src.split('def run_once')[1].split('def run_workload')[0])
+
 class InstructionCountTests(unittest.TestCase):
     def test_a_counted_window_is_read(self):
         self.assertEqual(assets.instructions_from('289643,,instructions:u,410560,100.00,,\n'), 289643)

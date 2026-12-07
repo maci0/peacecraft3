@@ -129,6 +129,9 @@ def run_once(binary: Path, name: str, install: Path, threads: int) -> Report:
     for fifo in (control, ack):
         fifo.unlink(missing_ok=True)
         os.mkfifo(fifo)
+    # A stale stat from a prior run under the same pid would be read as
+    # this run's count if perf exits 0 without writing: refuse it whole.
+    stat.unlink(missing_ok=True)
     try:
         completed = subprocess.run(
             [
