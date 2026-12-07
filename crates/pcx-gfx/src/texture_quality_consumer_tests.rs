@@ -60,6 +60,12 @@ fn consumer_loads_selected_mip_as_image() {
     assert_eq!(r.texture.rgba, [11, 37, 83, 149].repeat(8));
     assert!(r.texture.mipmaps.is_empty());
     assert_eq!(r.image.data.as_deref(), Some(r.texture.rgba.as_slice()));
+    // BLP colour bytes must stay sRGB-decoded (as in `viewer::rgba_image`),
+    // not downgraded to linear `Rgba8Unorm`.
+    assert_eq!(
+        r.image.texture_descriptor.format,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb
+    );
 }
 
 #[test]

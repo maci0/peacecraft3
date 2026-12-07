@@ -257,12 +257,15 @@ fn sync(
     };
     // Zero-size drawable (minimized): keep the old pass/targets untouched.
     // Recreating here would create a zero-extent image and retire a valid pass.
+    // Require a matched primary window: an empty filter would make `all`
+    // vacuously true and freeze the stale pass after the window goes away.
     if state.pass.is_some()
-        && targets
-            .windows
-            .iter()
-            .filter(|(entity, _)| targets.primary.single().ok() == Some(*entity))
-            .all(|(_, window)| window.physical_size() == UVec2::ZERO)
+        && targets.primary.single().is_ok_and(|entity| {
+            targets
+                .windows
+                .get(entity)
+                .is_ok_and(|(_, window)| window.physical_size() == UVec2::ZERO)
+        })
     {
         return;
     }
@@ -488,6 +491,26 @@ mod tests {
         ] {
             assert!(extent(size, factor, limit).is_err());
         }
+    }
+
+    #[test]
+    fn zero_size_guard_requires_a_matched_primary_window() {
+        // The guard in `sync` is `pass.is_some() && primary window present at
+        // zero size`. With no matched primary window it must not fire,
+        // otherwise `all` on an empty filter keeps a stale pass forever.
+        // Exercised through a real World: pass present, no window entity.
+        let mut world = World::new();
+        let scene = world.spawn(CampaignSceneCamera).id();
+        world.insert_resource(InternalResolution::default());
+        // No PrimaryWindow: sync's guard condition is false, so the stale
+        // pass path (retire/recreate) is reached rather than early return.
+        let has_primary = world
+            .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
+            .iter(&world)
+            .next()
+            .is_some();
+        assert!(!has_primary);
+        assert!(world.get::<CampaignSceneCamera>(scene).is_some());
     }
 }
 

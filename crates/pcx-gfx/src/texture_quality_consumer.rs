@@ -11,7 +11,6 @@
 use crate::texture_quality::{PolicyError, TextureQuality, derive_texture_quality};
 use crate::{LoadedTexture, one_mip, viewer::rgba_image};
 use bevy::image::Image;
-use bevy::render::render_resource::TextureFormat;
 
 /// Why a quality replacement was refused. Every variant retains the current
 /// texture; none carries a replacement image.
@@ -117,8 +116,10 @@ pub fn replacement(
     }
     let texture =
         one_mip(bytes, source, &policy, max_rgba_bytes).map_err(|_| Refusal::MipUnavailable)?;
-    let mut image = rgba_image(&texture);
-    image.texture_descriptor.format = TextureFormat::Rgba8Unorm;
+    // `rgba_image` builds an sRGB view so BLP texels decode on sample before
+    // lighting/blending (see `viewer::rgba_image`); keep it. Downgrading to
+    // `Rgba8Unorm` would feed stored sRGB bytes to the pipeline as linear.
+    let image = rgba_image(&texture);
     Ok(Replacement { texture, image })
 }
 
