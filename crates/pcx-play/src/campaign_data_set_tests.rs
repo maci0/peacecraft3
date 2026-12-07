@@ -1506,3 +1506,65 @@ fn concurrent_snapshot_copies_match_single_copy_bytes_for_every_job() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn threaded_snapshot_copies_match_the_inline_every_job_fallback() {
+    use std::io::{Read, Seek};
+
+    let dir = table_temp_dir("snapshot-inline-fallback");
+    let mut sources = Vec::new();
+    let mut contents = Vec::new();
+    for (step, len) in [0usize, 1, 65_537, 3].into_iter().enumerate() {
+        let content = pattern(len + step);
+        let path = dir.join(format!("inline{step}.mpq"));
+        std::fs::write(&path, &content).unwrap();
+        sources.push((path, content.len() as u64));
+        contents.push(Some(content));
+    }
+    sources.insert(2, (dir.join("inline-missing.mpq"), 9));
+    contents.insert(2, None);
+    sources.push(sources[0].clone());
+    contents.push(contents[0].clone());
+
+    let threaded = copy_snapshots(&sources, &dir);
+    let inline = copy_snapshots_inline(&sources, &dir);
+    assert_eq!(threaded.len(), sources.len());
+    assert_eq!(inline.len(), sources.len());
+    for (index, (threaded_result, inline_result)) in threaded.iter().zip(&inline).enumerate() {
+        match (&threaded_result, &inline_result) {
+            (Err(threaded_error), Err(inline_error)) => {
+                assert_eq!(
+                    threaded_error.to_string(),
+                    inline_error.to_string(),
+                    "job {index}"
+                );
+            }
+            (Ok(threaded_snapshot), Ok(inline_snapshot)) => {
+                assert_eq!(
+                    threaded_snapshot.sha256, inline_snapshot.sha256,
+                    "job {index}"
+                );
+                let mut threaded_file = threaded_snapshot.file.try_clone().unwrap();
+                threaded_file.rewind().unwrap();
+                let mut threaded_bytes = Vec::new();
+                threaded_file.read_to_end(&mut threaded_bytes).unwrap();
+                let mut inline_file = inline_snapshot.file.try_clone().unwrap();
+                inline_file.rewind().unwrap();
+                let mut inline_bytes = Vec::new();
+                inline_file.read_to_end(&mut inline_bytes).unwrap();
+                assert_eq!(threaded_bytes, inline_bytes, "job {index}");
+                if let Some(want) = &contents[index] {
+                    assert_eq!(&threaded_bytes, want, "job {index}");
+                }
+            }
+            (threaded_result, inline_result) => {
+                panic!(
+                    "job {index}: threaded is_ok={} inline is_ok={}",
+                    threaded_result.is_ok(),
+                    inline_result.is_ok()
+                )
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

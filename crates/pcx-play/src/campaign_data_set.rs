@@ -1236,6 +1236,20 @@ fn copy_snapshots(sources: &[(PathBuf, u64)], directory: &Path) -> Vec<Result<Sn
     })
 }
 
+/// Test-only: [`copy_snapshots`] with no thread ever started, so every job
+/// takes the inline fallback the `Err` arm above runs when a spawn fails.
+/// Lets tests prove threaded == inline without forcing a spawn failure.
+#[cfg(test)]
+fn copy_snapshots_inline(
+    sources: &[(PathBuf, u64)],
+    directory: &Path,
+) -> Vec<Result<Snapshot, Error>> {
+    sources
+        .iter()
+        .map(|(path, len)| copy_snapshot(path, *len, directory))
+        .collect()
+}
+
 struct OpenedArchive {
     path: PathBuf,
     archive: Arc<Mutex<pcx_mpq::MpqArchive>>,

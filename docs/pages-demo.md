@@ -91,8 +91,20 @@ Install the `wasm32-unknown-unknown` Rust target, the `wasm-bindgen` CLI
 version matching `Cargo.lock`, and `wasm-opt`. See the
 [codec build prerequisites](../tools/freearc-codec/README.md#build-and-test).
 
+The shipped browser level is `-C target-cpu=generic` for
+`wasm32-unknown-unknown` (rustc's generic features for that target: no
+`simd128`, no `atomics`), matching the desktop shipped level in
+`tools/build-desktop.py`. Without the pin, ambient `RUSTFLAGS` (for
+example `-C target-feature=+simd128`) silently raises the level and the
+module faults in browsers without that proposal. Refuse any ambient
+`RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` naming `target-cpu` or a
+`target-feature` enable of `simd128`/`atomics` before building; a
+`generic` pin alone would shadow, not refuse, the wider level.
+
 ```sh
-cargo build --locked --release -p peacecraft3 --target wasm32-unknown-unknown
+# Refuses ambient target-cpu/target-feature raises via shipped_rustflags():
+python3 tools/build-desktop.py --self-test
+cargo build --locked --release -p peacecraft3 --target wasm32-unknown-unknown -C target-cpu=generic
 wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir web/pkg \
   target/wasm32-unknown-unknown/release/peacecraft3.wasm
 wasm-opt web/pkg/peacecraft3_bg.wasm -Oz -o web/pkg/peacecraft3_bg.optimized.wasm

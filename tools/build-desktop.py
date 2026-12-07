@@ -51,12 +51,52 @@ def _target_cpu_flags(value):
         index += 1
 
 
+def _target_feature_enables(value):
+    """Yield every `+feature` named by a -C target-feature=... flag."""
+    if value is None:
+        return
+    if isinstance(value, (list, tuple)):
+        items = [str(item) for item in value]
+    else:
+        items = str(value).split()
+    items = [item for part in items for item in part.split("\x1f") if item]
+    index = 0
+    while index < len(items):
+        item = items[index]
+        features = None
+        if item in ("-C", "--codegen") and index + 1 < len(items):
+            if items[index + 1].startswith("target-feature="):
+                features = items[index + 1].split("=", 1)[1]
+            index += 2
+        elif item.startswith("-Ctarget-feature="):
+            features = item.split("=", 1)[1]
+            index += 1
+        elif item.startswith("target-feature="):
+            features = item.split("=", 1)[1]
+            index += 1
+        else:
+            index += 1
+        if features:
+            for feature in features.split(","):
+                if feature.startswith("+"):
+                    yield feature[1:]
+
+
+# Wasm features a generic wasm32 build must not gain from ambient flags:
+# simd128/atomics would fault in browsers without those proposals, and a
+# later -C target-cpu=generic pin shadows but does not refuse them.
+SHIPPED_WASM_FORBIDDEN_FEATURES = ("simd128", "atomics")
+
+
 def shipped_rustflags(environment):
     """Rustflags for a shipped build: -Dwarnings plus the pinned level.
 
     Any ambient target-cpu other than the shipped level (native, a named
     host CPU) would silently raise the shipped level, so refuse it
-    instead of appending a second, shadowed flag.
+    instead of appending a second, shadowed flag. Ambient enables of
+    shipped-forbidden wasm features (`+simd128`, `+atomics`) are refused
+    the same way: appending the generic pin afterwards would leave the
+    wider feature in force.
     """
     for source, value in (
         ("CARGO_ENCODED_RUSTFLAGS", environment.get("CARGO_ENCODED_RUSTFLAGS")),
@@ -67,6 +107,12 @@ def shipped_rustflags(environment):
                 raise RuntimeError(
                     f"{source} sets -C target-cpu={cpu}; shipped builds pin "
                     f"target-cpu={SHIPPED_TARGET_CPU}"
+                )
+        for feature in _target_feature_enables(value):
+            if feature in SHIPPED_WASM_FORBIDDEN_FEATURES:
+                raise RuntimeError(
+                    f"{source} enables -C target-feature=+{feature}; shipped "
+                    f"builds pin target-cpu={SHIPPED_TARGET_CPU} without it"
                 )
     pin = f"-C target-cpu={SHIPPED_TARGET_CPU}"
     encoded = environment.get("CARGO_ENCODED_RUSTFLAGS")
@@ -136,6 +182,10 @@ def self_test():
         {"RUSTFLAGS": "-Ctarget-cpu=x86-64-v3 -Dwarnings"},
         {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native"},
         {"CARGO_ENCODED_RUSTFLAGS": "--codegen\x1ftarget-cpu=haswell", "RUSTFLAGS": "-C target-cpu=generic"},
+        {"RUSTFLAGS": "-C target-feature=+simd128"},
+        {"RUSTFLAGS": "-Ctarget-feature=+atomics"},
+        {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-feature=+simd128"},
+        {"RUSTFLAGS": "-C target-feature=+bulk-memory,+simd128"},
     ):
         try:
             shipped_rustflags(hostile)
