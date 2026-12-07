@@ -8,6 +8,9 @@ fn to_working(value: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    if factor == 0u {
+        return vec4<f32>(0.0);
+    }
     let size = textureDimensions(source);
     let output_size = size / factor;
     let pixel = min(vec2<u32>(uv * vec2<f32>(output_size)), output_size - vec2<u32>(1u));

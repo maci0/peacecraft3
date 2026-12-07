@@ -20,6 +20,8 @@ pub(crate) struct RenderedImage {
     #[uniform(1)]
     pub(crate) factor: u32,
 }
+// WGSL @binding(1): single u32 in a uniform block (internal_resolution.wgsl).
+const _: () = assert!(std::mem::size_of::<u32>() == 4 && std::mem::align_of::<u32>() == 4);
 impl UiMaterial for RenderedImage {
     fn fragment_shader() -> ShaderRef {
         "embedded://peacecraft3/internal_resolution.wgsl".into()

@@ -434,6 +434,8 @@ pub struct AdditiveImage {
     #[uniform(2)]
     pub(crate) uv_transform: Vec4,
 }
+// WGSL @binding(2): single vec4<f32> uniform block (glue_additive.wgsl).
+const _: () = assert!(std::mem::size_of::<Vec4>() == 16 && std::mem::align_of::<Vec4>() == 16);
 
 impl AdditiveImage {
     pub(crate) fn new(texture: Handle<Image>) -> Self {
@@ -485,6 +487,8 @@ pub(crate) struct BackdropImage {
     #[uniform(3)]
     pub(crate) uv_rows: Vec4,
 }
+// WGSL @binding(2)/(3): each a single vec4<f32> uniform block (glue_backdrop.wgsl).
+const _: () = assert!(std::mem::size_of::<Vec4>() == 16 && std::mem::align_of::<Vec4>() == 16);
 
 impl UiMaterial for BackdropImage {
     fn fragment_shader() -> ShaderRef {

@@ -102,6 +102,9 @@ struct GroundUniform {
 // WGSL uniform block: layer array (4 vec4) + 7 vec4 members = 11 vec4s.
 const _: () = assert!(std::mem::size_of::<GroundUniform>() == 11 * std::mem::size_of::<Vec4>());
 const _: () = assert!(std::mem::align_of::<GroundUniform>() == std::mem::align_of::<Vec4>());
+const _: () = assert!(std::mem::offset_of!(GroundUniform, boundary_color) == 4 * 16);
+const _: () = assert!(std::mem::offset_of!(GroundUniform, shadow_color) == 6 * 16);
+const _: () = assert!(std::mem::offset_of!(GroundUniform, light_direction) == 8 * 16);
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct GroundMaterial {
