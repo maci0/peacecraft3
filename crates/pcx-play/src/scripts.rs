@@ -230,86 +230,6 @@ impl<'a, H> LocalizedHost<'a, H> {
         }
     }
 }
-impl<H: Host> Host for LocalizedHost<'_, H> {
-    fn begin_script_call(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Option<pcx_script::ScriptCall>, String> {
-        self.inner.begin_script_call(name, args)
-    }
-    fn begin_initialized_script_call(
-        &mut self,
-        name: &str,
-        args: &[Value],
-        owner: pcx_script::eval::InitializedVmCall<'_>,
-    ) -> Result<Option<pcx_script::ScriptCall>, String> {
-        self.inner.begin_initialized_script_call(name, args, owner)
-    }
-    fn continue_script_call(&mut self, value: Value) -> Result<pcx_script::ScriptCall, String> {
-        self.inner.continue_script_call(value)
-    }
-    fn abort_script_calls(&mut self) {
-        self.inner.abort_script_calls();
-    }
-    fn real_ops(&self) -> Option<&dyn pcx_script::RealOps> {
-        self.inner.real_ops()
-    }
-
-    fn script_entry_error(&self) -> Option<String> {
-        self.inner.script_entry_error()
-    }
-    fn retain_script_failure(&mut self, diagnostic: &str) {
-        self.inner.retain_script_failure(diagnostic);
-    }
-
-    fn checkpoint(&mut self, name: &str, args: &[Value]) -> Result<bool, String> {
-        self.inner.checkpoint(name, args)
-    }
-    fn suspend(&mut self, name: &str, args: &[Value]) -> bool {
-        self.inner.suspend(name, args)
-    }
-    fn park_thread(&mut self) -> Result<u64, String> {
-        self.inner.park_thread()
-    }
-    fn resume_thread(&mut self, ticket: u64) -> Result<(), String> {
-        self.inner.resume_thread(ticket)
-    }
-    fn leave_thread(&mut self) -> Result<(), String> {
-        self.inner.leave_thread()
-    }
-    fn after_script_spawn(&mut self) -> Result<Option<pcx_script::ScriptCall>, String> {
-        self.inner.after_script_spawn()
-    }
-    fn native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        let lookup = |id| resolve_native_table_string(self.table, self.label, id);
-        self.inner.native_with_strings(name, args, &lookup)
-    }
-    fn string_hash(&self, bytes: &[u8]) -> Result<i32, String> {
-        self.inner.string_hash(bytes)
-    }
-    fn string_case(&self, bytes: &[u8], upper: bool) -> Result<pcx_script::ScriptString, String> {
-        self.inner.string_case(bytes, upper)
-    }
-    fn substring(
-        &self,
-        bytes: &[u8],
-        start: i32,
-        end: i32,
-    ) -> Result<Option<pcx_script::ScriptString>, String> {
-        self.inner.substring(bytes, start, end)
-    }
-    fn native_table_string(&self, id: u32) -> Result<Option<String>, String> {
-        resolve_native_table_string(self.table, self.label, id)
-    }
-    fn resolve_table_string(&self, id: u32) -> Result<Option<String>, String> {
-        resolve_table_string(self.table, self.label, id)
-    }
-    fn code_tag(&self, tag: &str) -> Option<String> {
-        self.inner.code_tag(tag)
-    }
-}
-
 /// A localized host retaining precisely the compiled map context its VM uses.
 pub struct OwnedLocalizedHost<H> {
     pub inner: H,
@@ -325,89 +245,152 @@ impl<H> OwnedLocalizedHost<H> {
         self.context.render_diagnostic(source, error)
     }
 }
-impl<H: Host> Host for OwnedLocalizedHost<H> {
-    fn begin_script_call(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Result<Option<pcx_script::ScriptCall>, String> {
-        self.inner.begin_script_call(name, args)
-    }
-    fn begin_initialized_script_call(
-        &mut self,
-        name: &str,
-        args: &[Value],
-        owner: pcx_script::eval::InitializedVmCall<'_>,
-    ) -> Result<Option<pcx_script::ScriptCall>, String> {
-        self.inner.begin_initialized_script_call(name, args, owner)
-    }
-    fn continue_script_call(&mut self, value: Value) -> Result<pcx_script::ScriptCall, String> {
-        self.inner.continue_script_call(value)
-    }
-    fn abort_script_calls(&mut self) {
-        self.inner.abort_script_calls();
-    }
-    fn real_ops(&self) -> Option<&dyn pcx_script::RealOps> {
-        self.inner.real_ops()
-    }
+/// String-table access for [`LocalizedHost`] and [`OwnedLocalizedHost`]: the
+/// borrowed host reads through references, the owned host through its retained
+/// `MapScripts`. The remaining `Host` methods forward to `inner` unchanged.
+trait StringTableHost: Host {
+    fn inner_mut(&mut self) -> &mut dyn Host;
+    fn inner_ref(&self) -> &dyn Host;
+    fn native_string(&self, id: u32) -> Result<Option<String>, String>;
+    fn table_string_resolved(&self, id: u32) -> Result<Option<String>, String>;
+    fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Value, String>;
+}
 
-    fn script_entry_error(&self) -> Option<String> {
-        self.inner.script_entry_error()
+impl<H: Host> StringTableHost for LocalizedHost<'_, H> {
+    fn inner_mut(&mut self) -> &mut dyn Host {
+        &mut self.inner
     }
-    fn retain_script_failure(&mut self, diagnostic: &str) {
-        self.inner.retain_script_failure(diagnostic);
+    fn inner_ref(&self) -> &dyn Host {
+        &self.inner
     }
-
-    fn checkpoint(&mut self, name: &str, args: &[Value]) -> Result<bool, String> {
-        self.inner.checkpoint(name, args)
+    fn native_string(&self, id: u32) -> Result<Option<String>, String> {
+        resolve_native_table_string(self.table, self.label, id)
     }
-    fn suspend(&mut self, name: &str, args: &[Value]) -> bool {
-        self.inner.suspend(name, args)
-    }
-    fn park_thread(&mut self) -> Result<u64, String> {
-        self.inner.park_thread()
-    }
-    fn resume_thread(&mut self, ticket: u64) -> Result<(), String> {
-        self.inner.resume_thread(ticket)
-    }
-    fn leave_thread(&mut self) -> Result<(), String> {
-        self.inner.leave_thread()
-    }
-    fn after_script_spawn(&mut self) -> Result<Option<pcx_script::ScriptCall>, String> {
-        self.inner.after_script_spawn()
-    }
-    fn native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        let lookup = |id| self.context.native_table_string(id);
+    fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        let (table, label) = (self.table, self.label);
+        let lookup = |id| resolve_native_table_string(table, label, id);
         self.inner.native_with_strings(name, args, &lookup)
     }
-    fn string_hash(&self, bytes: &[u8]) -> Result<i32, String> {
-        self.inner.string_hash(bytes)
+    fn table_string_resolved(&self, id: u32) -> Result<Option<String>, String> {
+        resolve_table_string(self.table, self.label, id)
     }
-    fn string_case(&self, bytes: &[u8], upper: bool) -> Result<pcx_script::ScriptString, String> {
-        self.inner.string_case(bytes, upper)
+}
+
+impl<H: Host> StringTableHost for OwnedLocalizedHost<H> {
+    fn inner_mut(&mut self) -> &mut dyn Host {
+        &mut self.inner
     }
-    fn substring(
-        &self,
-        bytes: &[u8],
-        start: i32,
-        end: i32,
-    ) -> Result<Option<pcx_script::ScriptString>, String> {
-        self.inner.substring(bytes, start, end)
+    fn inner_ref(&self) -> &dyn Host {
+        &self.inner
     }
-    fn native_table_string(&self, id: u32) -> Result<Option<String>, String> {
+    fn native_string(&self, id: u32) -> Result<Option<String>, String> {
         self.context.native_table_string(id)
     }
-    fn resolve_table_string(&self, id: u32) -> Result<Option<String>, String> {
+    fn call_native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        let context = &self.context;
+        let lookup = |id| context.native_table_string(id);
+        self.inner.native_with_strings(name, args, &lookup)
+    }
+    fn table_string_resolved(&self, id: u32) -> Result<Option<String>, String> {
         resolve_table_string(
             self.context.wts.as_ref(),
             self.context.wts_label.as_deref(),
             id,
         )
     }
-    fn code_tag(&self, tag: &str) -> Option<String> {
-        self.inner.code_tag(tag)
-    }
 }
+
+macro_rules! host_forward {
+    ($ty:ty) => {
+        impl<H: Host> Host for $ty {
+            fn begin_script_call(
+                &mut self,
+                name: &str,
+                args: &[Value],
+            ) -> Result<Option<pcx_script::ScriptCall>, String> {
+                self.inner_mut().begin_script_call(name, args)
+            }
+            fn begin_initialized_script_call(
+                &mut self,
+                name: &str,
+                args: &[Value],
+                owner: pcx_script::eval::InitializedVmCall<'_>,
+            ) -> Result<Option<pcx_script::ScriptCall>, String> {
+                self.inner_mut()
+                    .begin_initialized_script_call(name, args, owner)
+            }
+            fn continue_script_call(
+                &mut self,
+                value: Value,
+            ) -> Result<pcx_script::ScriptCall, String> {
+                self.inner_mut().continue_script_call(value)
+            }
+            fn abort_script_calls(&mut self) {
+                self.inner_mut().abort_script_calls()
+            }
+            fn real_ops(&self) -> Option<&dyn pcx_script::RealOps> {
+                self.inner_ref().real_ops()
+            }
+            fn script_entry_error(&self) -> Option<String> {
+                self.inner_ref().script_entry_error()
+            }
+            fn retain_script_failure(&mut self, diagnostic: &str) {
+                self.inner_mut().retain_script_failure(diagnostic)
+            }
+            fn checkpoint(&mut self, name: &str, args: &[Value]) -> Result<bool, String> {
+                self.inner_mut().checkpoint(name, args)
+            }
+            fn suspend(&mut self, name: &str, args: &[Value]) -> bool {
+                self.inner_mut().suspend(name, args)
+            }
+            fn park_thread(&mut self) -> Result<u64, String> {
+                self.inner_mut().park_thread()
+            }
+            fn resume_thread(&mut self, ticket: u64) -> Result<(), String> {
+                self.inner_mut().resume_thread(ticket)
+            }
+            fn leave_thread(&mut self) -> Result<(), String> {
+                self.inner_mut().leave_thread()
+            }
+            fn after_script_spawn(&mut self) -> Result<Option<pcx_script::ScriptCall>, String> {
+                self.inner_mut().after_script_spawn()
+            }
+            fn native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+                self.call_native(name, args)
+            }
+            fn string_hash(&self, bytes: &[u8]) -> Result<i32, String> {
+                self.inner_ref().string_hash(bytes)
+            }
+            fn string_case(
+                &self,
+                bytes: &[u8],
+                upper: bool,
+            ) -> Result<pcx_script::ScriptString, String> {
+                self.inner_ref().string_case(bytes, upper)
+            }
+            fn substring(
+                &self,
+                bytes: &[u8],
+                start: i32,
+                end: i32,
+            ) -> Result<Option<pcx_script::ScriptString>, String> {
+                self.inner_ref().substring(bytes, start, end)
+            }
+            fn native_table_string(&self, id: u32) -> Result<Option<String>, String> {
+                self.native_string(id)
+            }
+            fn resolve_table_string(&self, id: u32) -> Result<Option<String>, String> {
+                self.table_string_resolved(id)
+            }
+            fn code_tag(&self, tag: &str) -> Option<String> {
+                self.inner_ref().code_tag(tag)
+            }
+        }
+    };
+}
+
+host_forward!(LocalizedHost<'_, H>);
+host_forward!(OwnedLocalizedHost<H>);
 
 fn resolve_native_table_string(
     table: Option<&Table>,

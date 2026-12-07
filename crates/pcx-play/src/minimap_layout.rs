@@ -29,6 +29,51 @@ pub struct Rules {
     mapping_corners: [usize; 4],
 }
 
+/// Camera-margin mapping rows: profile key, section, call site, arithmetic and store.
+type MappingRow = (usize, u32, u32, u32, u32, &'static [u8], u32, &'static [u8]);
+const MAPPING_ROWS: [MappingRow; 4] = [
+    (
+        0,
+        0x6370c7,
+        0x6370cc,
+        0x6370d4,
+        0x6370f9,
+        &[0xf3, 0x0f, 0x5c, 0xc1],
+        0x6370fd,
+        &[0xf3, 0x0f, 0x11, 0x87, 0x78, 1, 0, 0],
+    ),
+    (
+        1,
+        0x6370e3,
+        0x6370ef,
+        0x637105,
+        0x637122,
+        &[0xf3, 0x0f, 0x58, 0x87, 0x80, 1, 0, 0],
+        0x63712a,
+        &[0xf3, 0x0f, 0x11, 0x87, 0x80, 1, 0, 0],
+    ),
+    (
+        2,
+        0x637141,
+        0x63714d,
+        0x637163,
+        0x637189,
+        &[0xf3, 0x0f, 0x58, 0x87, 0x7c, 1, 0, 0],
+        0x637191,
+        &[0xf3, 0x0f, 0x11, 0x87, 0x7c, 1, 0, 0],
+    ),
+    (
+        3,
+        0x63710c,
+        0x637111,
+        0x637132,
+        0x637157,
+        &[0xf3, 0x0f, 0x5c, 0xc1],
+        0x63715b,
+        &[0xf3, 0x0f, 0x11, 0x87, 0x74, 1, 0, 0],
+    ),
+];
+
 impl Rules {
     pub fn reviewed_legacy(image: &[u8], origin: AssetIdentity) -> Result<Self, String> {
         let fail = |reason: String| format!("minimap layout {}: {reason}", origin.source);
@@ -248,48 +293,9 @@ impl Rules {
         // Join profile references to their arithmetic destinations in the map rectangle.
         let mut mapping_keys = [0; 4];
         let mut mapping_section = None;
-        for (index, key_va, section_va, call_va, arithmetic_va, arithmetic, store_va, store) in [
-            (
-                0,
-                0x6370c7,
-                0x6370cc,
-                0x6370d4,
-                0x6370f9,
-                &[0xf3, 0x0f, 0x5c, 0xc1][..],
-                0x6370fd,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x78, 1, 0, 0][..],
-            ),
-            (
-                1,
-                0x6370e3,
-                0x6370ef,
-                0x637105,
-                0x637122,
-                &[0xf3, 0x0f, 0x58, 0x87, 0x80, 1, 0, 0][..],
-                0x63712a,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x80, 1, 0, 0][..],
-            ),
-            (
-                2,
-                0x637141,
-                0x63714d,
-                0x637163,
-                0x637189,
-                &[0xf3, 0x0f, 0x58, 0x87, 0x7c, 1, 0, 0][..],
-                0x637191,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x7c, 1, 0, 0][..],
-            ),
-            (
-                3,
-                0x63710c,
-                0x637111,
-                0x637132,
-                0x637157,
-                &[0xf3, 0x0f, 0x5c, 0xc1][..],
-                0x63715b,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x74, 1, 0, 0][..],
-            ),
-        ] {
+        for (index, key_va, section_va, call_va, arithmetic_va, arithmetic, store_va, store) in
+            MAPPING_ROWS
+        {
             mapping_keys[index] = word(operand(&mut read, key_va, &[0x68], 4)?)?;
             let section = word(operand(&mut read, section_va, &[0x68], 4)?)?;
             if mapping_section
@@ -510,48 +516,9 @@ mod tests {
         put(&mut d, 0x4000, b".blp\0.tga\0");
         op(&mut d, 0x658bae, &[0xc7, 0x45, 0xe8], 0x6d53412b);
         op(&mut d, 0x658bb5, &[0xc7, 0x45, 0xec], 0x6d53412b);
-        for (index, key_va, section_va, call_va, arithmetic_va, arithmetic, store_va, store) in [
-            (
-                0,
-                0x6370c7,
-                0x6370cc,
-                0x6370d4,
-                0x6370f9,
-                &[0xf3, 0x0f, 0x5c, 0xc1][..],
-                0x6370fd,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x78, 1, 0, 0][..],
-            ),
-            (
-                1,
-                0x6370e3,
-                0x6370ef,
-                0x637105,
-                0x637122,
-                &[0xf3, 0x0f, 0x58, 0x87, 0x80, 1, 0, 0][..],
-                0x63712a,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x80, 1, 0, 0][..],
-            ),
-            (
-                2,
-                0x637141,
-                0x63714d,
-                0x637163,
-                0x637189,
-                &[0xf3, 0x0f, 0x58, 0x87, 0x7c, 1, 0, 0][..],
-                0x637191,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x7c, 1, 0, 0][..],
-            ),
-            (
-                3,
-                0x63710c,
-                0x637111,
-                0x637132,
-                0x637157,
-                &[0xf3, 0x0f, 0x5c, 0xc1][..],
-                0x63715b,
-                &[0xf3, 0x0f, 0x11, 0x87, 0x74, 1, 0, 0][..],
-            ),
-        ] {
+        for (index, key_va, section_va, call_va, arithmetic_va, arithmetic, store_va, store) in
+            MAPPING_ROWS
+        {
             op(&mut d, key_va, &[0x68], 0x5000 + index as u32 * 16);
             op(&mut d, section_va, &[0x68], 0x5100);
             op(
