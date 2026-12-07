@@ -1098,13 +1098,56 @@ fn truncate(s: &str, n: usize) -> String {
     s.chars().take(n).chain(['…']).collect()
 }
 
+/// Byte ceiling for [`load`]'s file read. The largest shipped table
+/// (`Units\UnitWeapons.slk`) is 828 KB; tools and user-supplied tables are
+/// refused past this instead of being read whole without bound.
+pub const MAX_LOAD_BYTES: u64 = 8 << 20;
+
+/// Read one `.slk` file, refusing anything past [`MAX_LOAD_BYTES`] before
+/// allocating for its contents.
 pub fn load(path: impl AsRef<Path>) -> Result<Table, Error> {
-    Table::parse(&std::fs::read(path)?)
+    use std::io::Read;
+    let path = path.as_ref();
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_LOAD_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_LOAD_BYTES {
+        return Err(Error::Unsupported {
+            what: "file exceeds the load byte limit",
+            detail: Some(format!(
+                "{}: over {} bytes",
+                path.display(),
+                MAX_LOAD_BYTES
+            )),
+        });
+    }
+    Table::parse(&bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_refuses_a_file_past_the_byte_limit() {
+        let dir = std::env::temp_dir().join(format!("pcx-slq-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("huge.slk");
+        let mut f = std::fs::File::create(&path).unwrap();
+        use std::io::Write;
+        f.write_all(b"ID;PWXL;N;E\r\n").unwrap();
+        let chunk = vec![b'C'; 1 << 20];
+        for _ in 0..9 {
+            f.write_all(&chunk).unwrap();
+        }
+        drop(f);
+        let err = load(&path).unwrap_err();
+        assert!(matches!(err, Error::Unsupported { .. }), "got {err:?}");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     /// Where to find a WC3 install.
     ///

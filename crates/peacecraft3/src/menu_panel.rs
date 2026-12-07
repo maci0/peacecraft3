@@ -325,6 +325,13 @@ pub fn bezier(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
 fn vrtx_of(data: &[u8]) -> Option<Vec<[f32; 3]>> {
     let at = data.windows(4).position(|w| w == b"VRTX")?;
     let count = u32::from_le_bytes(data.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+    // Bound the declared count by the bytes actually present before reserving,
+    // like the KMTA reader below: a corrupt count must not ask for a huge
+    // allocation against a short entry.
+    let available = data.len().saturating_sub(at + 8) / 12;
+    if count > available {
+        return None;
+    }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let base = at + 8 + i * 12;
@@ -905,6 +912,23 @@ mod tests {
         assert_eq!(reads, ["custom.mdx"]);
         assert!(failure.contains("custom.mdx"));
         assert!(failure.contains("model did not parse"));
+    }
+
+    #[test]
+    fn vrtx_of_refuses_a_count_beyond_the_bytes_present() {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"VRTX");
+        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        data.extend_from_slice(&[0u8; 12]);
+        assert!(vrtx_of(&data).is_none());
+        // A count the bytes present cover still decodes.
+        let mut ok = Vec::new();
+        ok.extend_from_slice(b"VRTX");
+        ok.extend_from_slice(&1u32.to_le_bytes());
+        ok.extend_from_slice(&1f32.to_le_bytes());
+        ok.extend_from_slice(&2f32.to_le_bytes());
+        ok.extend_from_slice(&3f32.to_le_bytes());
+        assert_eq!(vrtx_of(&ok), Some(vec![[1.0, 2.0, 3.0]]));
     }
 
     /// `bounds_of` over the measured quad returns the measured bounds.

@@ -132,6 +132,8 @@ pub enum PayloadError {
     SectorOutOfRange { index: usize, count: usize },
     #[error("block claims {file_size} bytes but sectors produced {produced}")]
     SizeMismatch { file_size: usize, produced: usize },
+    #[error("block claims {file_size} decoded bytes, over the {limit}-byte decoder ceiling")]
+    DecodedTooLarge { file_size: usize, limit: usize },
 }
 
 /// The key Storm uses for a file's payload.
@@ -451,6 +453,16 @@ pub fn decode_block_with_huffman(
     sector_size: u32,
     table: Option<&crate::huffman::HuffmanTable>,
 ) -> Result<Vec<u8>, PayloadError> {
+    // Refuse an oversized decoded claim before any allocation sized from it.
+    // Archive callers check their own budgets first; this ceiling keeps a
+    // direct decoder call from reserving a multi-gigabyte buffer for a
+    // block-table value. It matches the legacy unbounded extraction ceiling.
+    if file_size > crate::MAX_UNBOUNDED_DECODED_BYTES {
+        return Err(PayloadError::DecodedTooLarge {
+            file_size: file_size as usize,
+            limit: crate::MAX_UNBOUNDED_DECODED_BYTES as usize,
+        });
+    }
     if sector_size == 0 {
         if file_size == 0 {
             return Ok(Vec::new());
@@ -791,6 +803,21 @@ mod tests {
                 Err(PayloadError::SectorOutOfRange { .. })
             ));
         }
+    }
+
+    #[test]
+    fn oversized_decoded_claim_is_refused_before_allocation() {
+        let over = crate::MAX_UNBOUNDED_DECODED_BYTES + 1;
+        assert!(matches!(
+            decode_block(b"", 0, over, 0, 4096),
+            Err(PayloadError::DecodedTooLarge { file_size, limit })
+                if file_size == over as usize
+                    && limit == crate::MAX_UNBOUNDED_DECODED_BYTES as usize
+        ));
+        assert!(matches!(
+            decode_block(b"x", 0, u32::MAX, flags::SINGLE_UNIT | flags::COMPRESS, 4096),
+            Err(PayloadError::DecodedTooLarge { .. })
+        ));
     }
 
     #[test]
