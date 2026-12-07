@@ -7,6 +7,13 @@ crates apply the same policy to local Cargo commands. Each job builds and tests
 the executable on its target OS and CPU, verifies its header, and uploads an
 archive with a SHA-256 checksum.
 
+Every shipped build pins `-C target-cpu=generic` — the shipped
+instruction-set level for all four targets — so a binary tested on a build
+runner cannot require that runner's CPU. An ambient `RUSTFLAGS` or
+`CARGO_ENCODED_RUSTFLAGS` naming any other target-cpu (for example
+`native`) makes the build helper refuse rather than silently raise the
+shipped level.
+
 | OS | CPU | Rust target | GitHub runner | Download |
 | --- | --- | --- | --- | --- |
 | Windows | Intel / AMD x64 | `x86_64-pc-windows-msvc` | `windows-2025` | `.zip` |

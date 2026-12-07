@@ -65,12 +65,43 @@ def instruction_count(stat_csv: str) -> int:
     raise RuntimeError(f'no instructions:u line in perf output: {stat_csv!r}')
 
 
+def host_target_level() -> dict | None:
+    """The shipped/host instruction-set level this build was measured at.
+
+    This runner sets no -C target-cpu, so the level is rustc's host
+    default for the host target (see run.py). Named on every report so a
+    count measured with host-default lanes never reads as a generic-level
+    or shipped-level count.
+    """
+    machine = {'x86_64': 'x86_64-unknown-linux-gnu', 'aarch64': 'aarch64-unknown-linux-gnu'}.get(
+        subprocess.run(['uname', '-m'], capture_output=True, text=True, check=False).stdout.strip()
+    )
+    if machine is None or sys.platform != 'linux':
+        return None
+    try:
+        cfg = subprocess.run(['rustc', '--print', 'cfg', '--target', machine],
+                             capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return None
+    features = sorted(
+        line.split('=', 1)[1].strip('"')
+        for line in cfg.splitlines()
+        if line.startswith('target_feature=')
+    )
+    return {
+        'target': machine,
+        'target_cpu': '(rustc host default; no -C target-cpu set by this runner)',
+        'features': features,
+    }
+
+
 def instructions(binary: Path, mode: str) -> dict:
     stat = RESULTS / 'stat.txt'
     run = subprocess.run(['perf', 'stat', '-e', 'instructions:u', '-x,', '-o', str(stat), str(binary), *mode.split()],
                          cwd=ROOT, check=True, text=True, capture_output=True)
     report = json.loads(run.stdout)
     report['instructions_user'] = instruction_count(stat.read_text())
+    report['host_target_level'] = host_target_level()
     return report
 
 

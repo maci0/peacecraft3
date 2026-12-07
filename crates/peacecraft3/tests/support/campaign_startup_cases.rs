@@ -854,6 +854,72 @@ fn host_assembly_does_not_inherit_a_small_callers_stack() {
     assert!(Arc::ptr_eq(host.context(), &expected));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn threaded_host_assembly_matches_inline_assembly() {
+    use pcx_script::Host as _;
+
+    let mut app = App::new();
+    peacecraft3::map_requests::install(&mut app);
+    peacecraft3::campaign_startup::install(&mut app);
+    app.init_resource::<SelectedMapSources>();
+    deliver(&mut app, MAP_OK, 7);
+    let requests = app.world().resource::<MapRequests>();
+    let context = requests.admission.shared_context().unwrap();
+    let catalog = Arc::clone(&requests.bindings.as_ref().unwrap().catalog.0);
+
+    let mut threaded = pcx_play::map_startup_host::assemble(
+        Arc::clone(&context),
+        host_inputs(Arc::clone(&catalog)),
+    )
+    .unwrap();
+    // Inline admission needs the same deep stack the threaded path grants
+    // itself; run it on an equally large stack so both sides do equal work.
+    let mut inline = std::thread::Builder::new()
+        .name("Inline admission caller".into())
+        .stack_size(32 << 20)
+        .spawn({ let context = Arc::clone(&context);
+        move || pcx_play::map_startup_host::assemble_inline(context, host_inputs(catalog)) })
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap();
+
+    assert!(Arc::ptr_eq(threaded.context(), &context));
+    assert!(Arc::ptr_eq(inline.context(), &context));
+    assert_eq!(
+        threaded.objects().player_slots(),
+        inline.objects().player_slots()
+    );
+    assert_eq!(
+        threaded.objects().inner().handles(),
+        inline.objects().inner().handles()
+    );
+    let slots = inline.objects().player_slots().unwrap_or(0);
+    for number in 0..i32::try_from(slots).unwrap() {
+        assert_eq!(
+            threaded.objects().player_identity(number),
+            inline.objects().player_identity(number),
+            "player {number}"
+        );
+    }
+    // Observable behaviour past admission: same native answers on both hosts.
+    for host in [&mut threaded, &mut inline] {
+        let player = host.objects_mut().native("Player", &[Value::Int(2)]).unwrap();
+        let neutral = host.objects_mut().native("Player", &[Value::Int(12)]).unwrap();
+        assert_ne!(player, neutral);
+    }
+    let threaded_player = threaded
+        .objects_mut()
+        .native("Player", &[Value::Int(2)])
+        .unwrap();
+    let inline_player = inline
+        .objects_mut()
+        .native("Player", &[Value::Int(2)])
+        .unwrap();
+    assert_eq!(threaded_player, inline_player);
+}
+
 #[test]
 fn campaign_ai_uses_the_published_world_and_map_timer_order() {
     use pcx_play::map_startup_host::MapStartupError;

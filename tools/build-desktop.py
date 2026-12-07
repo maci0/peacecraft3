@@ -18,6 +18,62 @@ TARGETS = (
     "aarch64-apple-darwin",
 )
 
+# Shipped instruction-set level: each target's generic CPU. Without an
+# explicit target-cpu these builds inherit whatever RUSTFLAGS or a runner
+# default sets (native on a host toolchain), so a release binary measured
+# and tested on the build runner can fault on an older shipped CPU.
+# Pinning `generic` names one level for every job; the level's default
+# features come from rustc, never hard-coded here.
+SHIPPED_TARGET_CPU = "generic"
+
+
+def _target_cpu_flags(value):
+    """Yield every -C target-cpu value named by a rustflags string/sequence."""
+    if value is None:
+        return
+    if isinstance(value, (list, tuple)):
+        items = [str(item) for item in value]
+    else:
+        items = str(value).split()
+    items = [item for part in items for item in part.split("\x1f") if item]
+    index = 0
+    while index < len(items):
+        item = items[index]
+        if item in ("-C", "--codegen") and index + 1 < len(items):
+            if items[index + 1].startswith("target-cpu="):
+                yield items[index + 1].split("=", 1)[1]
+            index += 2
+            continue
+        if item.startswith("-Ctarget-cpu="):
+            yield item.split("=", 1)[1]
+        elif item.startswith("target-cpu="):
+            yield item.split("=", 1)[1]
+        index += 1
+
+
+def shipped_rustflags(environment):
+    """Rustflags for a shipped build: -Dwarnings plus the pinned level.
+
+    Any ambient target-cpu other than the shipped level (native, a named
+    host CPU) would silently raise the shipped level, so refuse it
+    instead of appending a second, shadowed flag.
+    """
+    for source, value in (
+        ("CARGO_ENCODED_RUSTFLAGS", environment.get("CARGO_ENCODED_RUSTFLAGS")),
+        ("RUSTFLAGS", environment.get("RUSTFLAGS")),
+    ):
+        for cpu in _target_cpu_flags(value):
+            if cpu != SHIPPED_TARGET_CPU:
+                raise RuntimeError(
+                    f"{source} sets -C target-cpu={cpu}; shipped builds pin "
+                    f"target-cpu={SHIPPED_TARGET_CPU}"
+                )
+    pin = f"-C target-cpu={SHIPPED_TARGET_CPU}"
+    encoded = environment.get("CARGO_ENCODED_RUSTFLAGS")
+    if encoded is not None:
+        return encoded + "\x1f-Dwarnings\x1f" + pin
+    return environment.get("RUSTFLAGS", "") + " -Dwarnings " + pin
+
 
 def verify_header(data, target):
     """Reject an executable for the wrong OS or CPU before naming its archive."""
@@ -70,6 +126,23 @@ def self_test():
                 pass
             else:
                 raise AssertionError("accepted a malformed executable")
+    # Shipped level: pinned generic, ambient native/host CPUs refused.
+    probe = shipped_rustflags({})
+    assert "target-cpu=generic" in probe and "-Dwarnings" in probe, probe
+    assert shipped_rustflags({"RUSTFLAGS": "-C target-cpu=generic"}).count(
+        "target-cpu=generic") == 2
+    for hostile in (
+        {"RUSTFLAGS": "-C target-cpu=native"},
+        {"RUSTFLAGS": "-Ctarget-cpu=x86-64-v3 -Dwarnings"},
+        {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native"},
+        {"CARGO_ENCODED_RUSTFLAGS": "--codegen\x1ftarget-cpu=haswell", "RUSTFLAGS": "-C target-cpu=generic"},
+    ):
+        try:
+            shipped_rustflags(hostile)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("accepted a non-generic shipped target-cpu: " + repr(hostile))
     print("All four executable formats checked; wrong architecture and truncated inputs rejected.")
 
 
@@ -86,9 +159,9 @@ def build(target):
     environment = os.environ.copy()
     encoded = environment.get("CARGO_ENCODED_RUSTFLAGS")
     if encoded is not None:
-        environment["CARGO_ENCODED_RUSTFLAGS"] = encoded + "\x1f-Dwarnings"
+        environment["CARGO_ENCODED_RUSTFLAGS"] = shipped_rustflags(environment)
     else:
-        environment["RUSTFLAGS"] = environment.get("RUSTFLAGS", "") + " -Dwarnings"
+        environment["RUSTFLAGS"] = shipped_rustflags(environment)
     environment["RUSTDOCFLAGS"] = environment.get("RUSTDOCFLAGS", "") + " -Dwarnings"
     subprocess.run(cargo + ["build", "--release"] + args, check=True, env=environment)
     subprocess.run(cargo + ["test", "--release"] + args, check=True, env=environment)

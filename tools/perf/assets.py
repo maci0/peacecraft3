@@ -215,7 +215,38 @@ def resolve_install(args: argparse.Namespace) -> Path:
     return Path(value)
 
 
-def toolchain() -> dict[str, str]:
+def host_target_level() -> dict[str, Any] | None:
+    """The host target's generic instruction-set level, or None off-time.
+
+    Mirrors run.py: builds in this tool set no -C target-cpu, so the level
+    is rustc's host default for the host target — named here so a result
+    file never reads as shipped-level evidence when it is not.
+    """
+    machine = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-unknown-linux-gnu"}.get(
+        subprocess.run(["uname", "-m"], capture_output=True, text=True, check=False).stdout.strip()
+    )
+    if machine is None or sys.platform != "linux":
+        return None
+    try:
+        cfg = subprocess.run(
+            ["rustc", "--print", "cfg", "--target", machine],
+            capture_output=True, text=True, check=False,
+        ).stdout
+    except OSError:
+        return None
+    features = sorted(
+        line.split("=", 1)[1].strip('"')
+        for line in cfg.splitlines()
+        if line.startswith("target_feature=")
+    )
+    return {
+        "target": machine,
+        "target_cpu": "(rustc host default; no -C target-cpu set by this runner)",
+        "features": features,
+    }
+
+
+def toolchain() -> dict[str, Any]:
     version = subprocess.run(
         ["rustc", "--version"], check=True, capture_output=True, text=True
     )
@@ -230,6 +261,10 @@ def toolchain() -> dict[str, str]:
         # to a profile change; record it so counts from different builds are
         # never compared as one.
         "rustflags": os.environ.get("RUSTFLAGS", ""),
+        # The instruction-set level the binary was built for. A native or
+        # host-default build counts instructions this machine's wider
+        # lanes, not the shipped level's; compare() refuses a mismatch.
+        "host_target_level": host_target_level(),
     }
 
 
@@ -424,6 +459,12 @@ def command_compare(args: argparse.Namespace) -> int:
             env_failures.append(
                 f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
             )
+    for field in ("host_target_level",):
+        if field in before_env or field in after_env:
+            if before_env.get(field) != after_env.get(field):
+                env_failures.append(
+                    f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
+                )
     for field in ("threads",):
         if field not in before_doc or field not in after_doc:
             env_failures.append(f"environment {field} missing; not a comparison")
@@ -447,7 +488,7 @@ def command_compare(args: argparse.Namespace) -> int:
     before = {r["workload"]: r for r in before_doc["results"]}
     after = {r["workload"]: r for r in after_doc["results"]}
     failures: list[str] = []
-    for field in ("rustc", "perf", "profile"):
+    for field in ("rustc", "perf", "profile", "host_target_level"):
         old_env = before_document.get("environment", {}).get(field)
         new_env = after_document.get("environment", {}).get(field)
         if old_env != new_env:

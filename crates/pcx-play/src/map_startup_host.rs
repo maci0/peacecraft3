@@ -761,6 +761,17 @@ pub fn assemble(
     assemble_inner(context, inputs)
 }
 
+/// Test-fixture inline entry: runs admission on the calling thread, the
+/// path `assemble` takes on wasm32. Lets tests compare threaded and
+/// inline results without changing shipped dispatch.
+#[cfg(feature = "test-fixtures")]
+pub fn assemble_inline(
+    context: Arc<ParsedMapContext>,
+    inputs: MapStartupInputs,
+) -> Result<MapStartupHost, MapStartupError> {
+    assemble_inner(context, inputs)
+}
+
 fn assemble_inner(
     context: Arc<ParsedMapContext>,
     inputs: MapStartupInputs,
