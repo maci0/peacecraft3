@@ -1,9 +1,9 @@
 //! Blizzard MPQ archive reader for the Warcraft III Complete Edition.
 //!
 //! Everything here is verified against the four shipped archives. The reader
-//! gets as far as a decoded, decrypted, self-consistent hash and block table and
-//! a working name lookup; file *payload* decryption and decompression are still
-//! open (see [`Error::Unsupported`]).
+//! decodes and decrypts the hash and block tables, resolves names, and
+//! decrypts and decompresses member payloads; only unsupported compression
+//! masks and malformed extents are refused (see [`Error::Unsupported`]).
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};

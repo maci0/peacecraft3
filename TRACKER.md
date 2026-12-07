@@ -1,6 +1,6 @@
 # PeaceCraft III tracker
 
-[Release 0.19.0](docs/releases/0.19.0.md) records the latest published scope,
+[Release 0.21.0](docs/releases/0.21.0.md) records the latest published scope,
 validation and known limits. The [desktop build guide](docs/build-desktop.md)
 tracks Windows and macOS release results.
 

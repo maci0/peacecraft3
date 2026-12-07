@@ -1,7 +1,7 @@
-//! W3M/W3N map container and the `war3map.w3e` terrain file.
-//!
-//! Scope is deliberately one chunk: the map header and the terrain file. No
-//! other map sub-file is touched.
+//! W3M/W3N map container, the `war3map.w3e` terrain file, and the map
+//! sub-file parsers in this crate (`info`, `units`, `regions`, `pathing`,
+//! `minimap`, `cameras`, `doodads`, `shadows`, `ai_data`, `campaign_info`,
+//! `wpmp`, `ini`).
 //!
 //! # The map header is not a chunk table
 //!

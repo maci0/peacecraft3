@@ -1,10 +1,12 @@
 # PeaceCraft3 — Faithful Warcraft III Reimplementation
 
-[Release 0.19.0](docs/releases/0.19.0.md) integrates map observer delivery,
-native music playback and bounded timed-turn diagnostics. Normal GUI Counter
-startup, full Save/Load, complete automatic casting and native tick parity
-remain open. See [TRACKER.md](TRACKER.md) for the current status and the
-[0.18.0 notes](docs/releases/0.18.0.md) for the previous checkpoint.
+[Release 0.21.0](docs/releases/0.21.0.md) improves trigger lifecycle, live
+condition traversal, rectangle geometry, region notifications and initial
+shared vision. Physical movement notifications now respect simulation
+boundaries while timer callbacks retain live position queries. Normal GUI
+Counter startup, full Save/Load, complete automatic casting and native tick
+parity remain open. See [TRACKER.md](TRACKER.md) for the current status and the
+[0.20.0 notes](docs/releases/0.20.0.md) for the previous checkpoint.
 
 The PeaceCraft configuration panel also offers gameplay-only 1×–4× internal
 resolution. Original menu/HUD targets stay at display resolution; this setting

@@ -271,9 +271,6 @@ impl<'a> WtgV7<'a> {
                 initial_value,
             });
         }
-        // Oops above added extra; revert: classic v7 variable has NO id/parent in this format.
-        // We'll fix by not calling extra; but code already calls? Let's keep clean (placeholder undone).
-
         let trig_count = ru32(data, &mut p, "trigger count")? as usize;
         let mut triggers = Vec::with_capacity(trig_count.min(1 << 16));
         for _ in 0..trig_count {
