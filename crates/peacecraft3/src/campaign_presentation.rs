@@ -50,6 +50,8 @@ pub struct FilterMaterial {
     #[uniform(3)]
     color: Vec4,
 }
+// WGSL uniform blocks: each Vec4 is 16 bytes, 16-byte aligned (campaign_filter.wgsl).
+const _: () = assert!(std::mem::size_of::<Vec4>() == 16 && std::mem::align_of::<Vec4>() == 16);
 impl UiMaterial for FilterMaterial {
     fn fragment_shader() -> ShaderRef {
         "embedded://peacecraft3/campaign_filter.wgsl".into()

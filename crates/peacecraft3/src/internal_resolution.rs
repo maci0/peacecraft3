@@ -255,6 +255,17 @@ fn sync(
     } else {
         None
     };
+    // Zero-size drawable (minimized): keep the old pass/targets untouched.
+    // Recreating here would create a zero-extent image and retire a valid pass.
+    if state.pass.is_some()
+        && targets
+            .windows
+            .iter()
+            .filter(|(entity, _)| targets.primary.single().ok() == Some(*entity))
+            .all(|(_, window)| window.physical_size() == UVec2::ZERO)
+    {
+        return;
+    }
     // Numeric world channels need their own target even at 1×; HUD cameras use linear inputs.
     if let Some(entity) = scene {
         let (_, camera, target) = scenes.get(entity).expect("live scene");

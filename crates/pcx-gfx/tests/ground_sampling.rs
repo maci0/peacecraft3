@@ -408,7 +408,10 @@ fn admitted_sheet_is_a_clamped_linear_mip_array() {
     }
     let material = materials.get(draw.material.as_ref().unwrap()).unwrap();
     let image = images.get(&material.texture).unwrap();
-    assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+    assert_eq!(
+        image.texture_descriptor.format,
+        TextureFormat::Rgba8UnormSrgb
+    );
     assert_eq!(image.texture_descriptor.dimension, TextureDimension::D2);
     assert_eq!(image.texture_descriptor.mip_level_count, 4);
     assert_eq!(image.texture_descriptor.size.width, 8);

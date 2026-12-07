@@ -677,7 +677,9 @@ fn decode_image(
                 .map_err(|_| GroundError::Allocation)?,
         },
         TextureDimension::D2,
-        TextureFormat::Rgba8Unorm,
+        // Terrain BLP texels are stored sRGB bytes and the shader lights/blends
+        // them as linear; the Srgb view decodes on sample.
+        TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
     image.data = Some(data);

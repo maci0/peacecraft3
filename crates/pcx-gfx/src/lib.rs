@@ -637,6 +637,18 @@ pub fn load_model(bytes: &[u8], source: &str) -> Result<LoadedModel, crate::Erro
         let mesh = m
             .mesh(bytes, g)
             .map_err(|e| crate::Error::Decode(format!("{source} geoset {i}: {e}")))?;
+        if mesh.vertices.iter().flatten().any(|v| !v.is_finite())
+            || mesh.normals.iter().flatten().any(|v| !v.is_finite())
+            || (0..mesh.tex_coords.count as usize).any(|k| {
+                mesh.tex_coords
+                    .get(k)
+                    .is_some_and(|uv| uv.iter().any(|v| !v.is_finite()))
+            })
+        {
+            return Err(crate::Error::Decode(format!(
+                "{source} geoset {i}: nonfinite vertex, normal or UV"
+            )));
+        }
         meshes.push(LoadedMesh {
             positions: mesh.vertices.iter().collect(),
             normals: mesh.normals.iter().collect(),
