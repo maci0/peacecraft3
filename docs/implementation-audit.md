@@ -56,7 +56,7 @@ ignored by default. These counts identify a baseline, not a fidelity result.
 | M10: multiplayer | UDP/LAN, authority/rollback, local WebSocket movement | Actual game/lobby integration, rooms/admission/TLS/identity, original LAN/Battle.net compatibility and completed matches; transport success is insufficient | Queued networking |
 | M11: browser | WASM/WebGL renderer, memory assets and movie | Local ISO discovery/import, archive-to-asset routing, async loading, actual WebGPU validation, full game runtime and exact resolution/menu fidelity | Queued browser integration |
 | Desktop | Four OS/CPU build and packaging jobs | Latest-source artifacts and native GPU/audio/input/cinematic verification; signing/installers and older OS support remain separate | Integration |
-| Performance | F8 frame diagnostics, strict profiling feature checks and a deterministic movement workload | F8 overlay, CPU/render traces, fixed-work allocation/instruction budgets as each subsystem lands; timing/FPS are report-only under contention | Integration/performance |
+| Performance | F6 frame diagnostics, strict profiling feature checks and a deterministic movement workload | F6 overlay, CPU/render traces, fixed-work allocation/instruction budgets as each subsystem lands; timing/FPS are report-only under contention | Integration/performance |
 | Menu fidelity | Original font/art/scene/logo, relative layout | Parse FDFs instead of copied values; blue fill/state edges, hanging panel/entrance, live camera/tints, scene framing, options and original input/sound | Menu integration, then renderer |
 
 ## Implementation order proposed in October

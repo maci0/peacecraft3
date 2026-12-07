@@ -85,7 +85,7 @@ pub struct PurgeTargets {
     pub structure: bool,
 }
 
-/// The movement slow of the buff: it removes [`FULL_SLOW`] and gives back `step` every
+/// The movement slow of the buff: it removes `FULL_SLOW` and gives back `step` every
 /// `interval` seconds (`hero_interval` on a hero), `DataA` times in all.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlowDecay {

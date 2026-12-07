@@ -567,7 +567,7 @@ pub struct Placement {
 
 /// Source reader for lazily decoded footprints. Paths are canonical
 /// [`AssetPath`] identities. Script loads stay staged until
-/// [`Placement::prepare_script_destructable`] accepts the layer; refusing the
+/// `Placement::prepare_script_destructable` accepts the layer; refusing the
 /// layer calls [`FootprintLoader::rollback`] for every successful load.
 /// Ordinary unit footprints commit as soon as their source load succeeds.
 pub trait FootprintLoader: Send + Sync {

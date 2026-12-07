@@ -192,7 +192,7 @@ pub fn secondary_die(
 }
 
 /// One real in `[0, 1)` from a retained secondary stream (the reviewed gameplay draw at
-/// `0x69a030`). It scales the stream's next word like [`real`] does for the primary stream, with
+/// `0x69a030`). It scales the stream's next word like [`real()`] does for the primary stream, with
 /// the bounds fixed at zero and one and no near-equal early return.
 pub fn secondary_real(
     policy: &Policy,

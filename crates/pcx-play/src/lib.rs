@@ -8,9 +8,9 @@
 //! and a trace records every observable per tick. Two runs of the same scenario
 //! must be byte-identical; two traces compare with `pcx-diff`.
 //!
-//! M1b runs synthetic in-memory scenarios only. A scenario declares its starting
-//! state directly; no map container is read. Map decoding wires in at M3
-//! (`pcx-map`) and script execution at M7 (`pcx-trig`).
+//! The trace harness runs synthetic in-memory scenarios: a scenario declares
+//! its starting state directly. The same crate also carries the campaign and
+//! map-script runtime built on `pcx-map` and `pcx-trig` (see [`campaign`]).
 //!
 //! # The trace format
 //!

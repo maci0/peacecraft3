@@ -15,7 +15,7 @@ Cargo.lock.orig
 
 # The user's own game install and extracted assets.
 # Nothing Blizzard ships belongs in this repository; we read the install at
-# runtime from the path given by PCX_WC3_INSTALL.
+# runtime from the path given by PEACECRAFT3_INSTALL.
 /wc3
 /wc3_extracted
 /wc3/game

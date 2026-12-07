@@ -13,7 +13,7 @@
 //! | syntax | [`lexer`], [`parser`], [`ast`], [`mod@print`], [`canon`] | an exact tree, every node spanned |
 //! | resolution | [`mod@resolve`] | one flat environment, declaration and arity checks |
 //! | values | [`value`] | `null`, boolean, integer, real, string, `code` |
-//! | execution | [`eval`] | statements and expressions, no natives but two |
+//! | execution | [`eval`] | statements and expressions, plus the implemented natives in [`natives`] |
 //! | text seams | [`text`], [`eval::Host`] | the caller supplies `war3map.wts` |
 //!
 //! A layer that guessed at what the map meant would be worse than one that
@@ -76,11 +76,14 @@
 //!
 //! # Deliberate refusals
 //!
-//! - **Natives.** Two are implemented, `I2R` and `R2I`, both proved from
-//!   `Blizzard.j`'s `ModuloReal` rather than from their names. Everything else
-//!   errors with the native's name, its declaration and the span of the call,
-//!   which is what `PLAN.md` requires of a missing native. The formatting
-//!   natives are refused because their exact output is not derivable here.
+//! - **Natives.** Nine are implemented in [`natives`]: `I2R` and `R2I`
+//!   (proved from `Blizzard.j`'s `ModuloReal`), `I2S`, `R2S` and `R2SW`
+//!   (through the selected runtime's qualified formatter; host float
+//!   formatting is never used), `StringLength`, `StringHash`, `StringCase`
+//!   and `SubString` (through the selected runtime policies). Every other
+//!   native is refused by the host seam, with the native's name, its
+//!   declaration and the span of the call, which is what `PLAN.md` requires
+//!   of a missing native.
 //! - **Suspension.** [`Host::suspend`] parks one unimplemented native instead
 //!   of calling [`Host::native`]. [`Vm::invoke`] and [`Vm::resume`] keep that
 //!   thread. [`Vm::call`] still returns a value only when the call finishes.

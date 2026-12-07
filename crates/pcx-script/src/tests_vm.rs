@@ -962,7 +962,7 @@ fn the_shipped_blizzard_j_functions_run() {
         int(&mut vm, "ModuloInteger", &[Value::Int(7), Value::Int(-2)]),
         1
     );
-    // The same arithmetic on reals goes through I2R and R2I, the only two
+    // The same arithmetic on reals goes through I2R and R2I, two of the
     // natives this table can run.
     assert_eq!(
         real(

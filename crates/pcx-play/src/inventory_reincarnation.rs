@@ -75,7 +75,7 @@ pub struct Reincarnation {
 
 impl Reincarnation {
     /// The life the revive sets (`0x69bf17`..`0x69bf64`): the maximum for a value within
-    /// [`LIFE_UNSET`] of zero, else the value raised to [`MIN_LIFE`], and the unit's stat clamps
+    /// `LIFE_UNSET` of zero, else the value raised to `MIN_LIFE`, and the unit's stat clamps
     /// it to the maximum.
     pub fn restored_life(&self, max_life: f32) -> f32 {
         if self.life.abs() < LIFE_UNSET {

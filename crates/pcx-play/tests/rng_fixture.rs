@@ -19,7 +19,8 @@ impl Host for Capture {
 
     fn native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
-            // Fixture output encoding only; this does not admit production I2S.
+            // Fixture output encoding intercepts I2S before the crate's own
+            // implemented conversion.
             ("I2S", [Value::Int(value)]) => Ok(Value::Str(value.to_string().into())),
             ("Preload", [Value::Str(line)]) => {
                 self.lines.push(

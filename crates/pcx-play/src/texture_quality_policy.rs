@@ -1,6 +1,6 @@
 //! Narrow reviewed-image policy for Texture Quality branch windows.
 //!
-//! Validates the selected client image against [`menu_lighting::REVIEWED_IMAGE`],
+//! Validates the selected client image against `menu_lighting::REVIEWED_IMAGE`,
 //! extracts the two branch windows (miplevel at `0x53865c`, texcolordepth at
 //! `0x538681`) through the private PE helpers, and returns borrowed windows
 //! with source context. The whole PE parser is not exported; callers receive

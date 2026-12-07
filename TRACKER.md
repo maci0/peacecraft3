@@ -2165,7 +2165,7 @@ closed by the work above:
        silently return zero
 - [ ] **Gate:** **DotA** joins, creates units, runs its timers and completes a match with
        no script error; observable behaviour matches the original under
-       `compare-process_captures`
+       `pcx-diff` against the original-game reference
 - [ ] **Gate:** **Athena** runs — proves the `WTG` path, not just the script path
 - [ ] **Gate:** **Footman Frenzy** runs — proves pre-1.20 API tolerance
 - [ ] **Gate:** all stock maps load; Human campaign completes

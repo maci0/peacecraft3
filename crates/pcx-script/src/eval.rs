@@ -1,8 +1,9 @@
 //! Statement execution and expression evaluation.
 //!
 //! This is the half of the VM that needs no game state: a function body runs,
-//! `+`, `if` and `loop` behave, and every native the map asks for goes to the
-//! [`Host`]. Timers, unit handles, groups and triggers are host concerns and
+//! `+`, `if` and `loop` behave, the implemented natives in [`crate::natives`]
+//! run here, and every other native the map asks for goes to the [`Host`].
+//! Timers, unit handles, groups and triggers are host concerns and
 //! are deliberately absent.
 //!
 //! # The host seams

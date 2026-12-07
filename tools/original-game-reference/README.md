@@ -334,8 +334,9 @@ cargo test -p pcx-play --test rng_fixture --locked --offline --jobs 1 \
 The output directory must exist and contain neither `run-0.txt` nor `run-1.txt`.
 Two fresh owned VMs must emit byte-identical observations. Only fixture export
 and integer-to-decimal reporting are adapted; RNG calls and numeric operations
-use the production VM/host and selected image policies. This does not admit a
-production `I2S` implementation. The same gate also runs on actual WASI with
+use the production VM/host and selected image policies. The fixture host
+intercepts `I2S` for its own output encoding; `pcx-script` separately
+implements `I2S` as signed decimal. The same gate also runs on actual WASI with
 explicit preopened local input/output directories.
 
 Retain a version-1 JSON receipt for each independent run with `target` (`original`

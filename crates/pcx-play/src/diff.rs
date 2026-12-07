@@ -1,7 +1,7 @@
 //! Trace comparison: the first divergence, with its tick and field.
 //!
-//! `compare-process-captures` drives this later; for now the CLI is what CI
-//! runs. The comparison order is: header identity (version, scenario, map,
+//! The `pcx-diff` CLI drives this comparison. The comparison order is:
+//! header identity (version, scenario, map,
 //! asset mode, seed, fix rows), then tick records in order, then the record
 //! tail when one trace simply ran longer. Header identity first because two
 //! traces that name different scenarios or asset modes are not comparable
