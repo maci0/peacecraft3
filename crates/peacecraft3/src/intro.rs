@@ -272,8 +272,15 @@ mod native {
                         Ok(stdout)
                     };
                     let reap = || -> Result<(), String> {
-                        let mut slot = shared_child.lock().unwrap();
-                        if let Some(mut process) = slot.take() {
+                        // Take the child out and release the lock before
+                        // waiting: stop() needs the same lock to kill, and
+                        // a child blocked on a full stdout pipe would
+                        // otherwise deadlock both threads.
+                        let process = { shared_child.lock().unwrap().take() };
+                        if let Some(mut process) = process {
+                            if stop.load(Ordering::Acquire) {
+                                let _ = process.kill();
+                            }
                             let status = process.wait().map_err(|e| e.to_string())?;
                             if !status.success() && !stop.load(Ordering::Acquire) {
                                 return Err(format!("FFmpeg exited {status}"));
@@ -282,10 +289,16 @@ mod native {
                         Ok(())
                     };
                     let mut audio = vec![];
-                    spawn(&["-v", "error", "-i"])?
-                        .take(MAX_AUDIO_BYTES + 1)
-                        .read_to_end(&mut audio)
-                        .map_err(|e| e.to_string())?;
+                    // Scope the pipe so it drops (closing the read end)
+                    // before reap() waits: a child writing to a closed
+                    // pipe errors out instead of blocking forever.
+                    {
+                        let stdout = spawn(&["-v", "error", "-i"])?;
+                        stdout
+                            .take(MAX_AUDIO_BYTES + 1)
+                            .read_to_end(&mut audio)
+                            .map_err(|e| e.to_string())?;
+                    }
                     if audio.len() as u64 > MAX_AUDIO_BYTES {
                         return Err("Movie audio exceeds 32 MiB".into());
                     }
@@ -294,20 +307,34 @@ mod native {
                         return Ok(());
                     }
                     let _ = sender.try_send(Message::Audio(audio));
+                    // stop() may race here: it stores the flag, then locks
+                    // `child` to kill. `spawn` checks the flag under that
+                    // lock before inserting, so a spawn that wins the lock
+                    // first has its child taken/killed by stop(), and a
+                    // spawn that loses sees `stopped` and errs. Either way
+                    // no ffmpeg outlives the join in stop().
                     let mut video = spawn(&["-v", "error", "-re", "-i"])?;
-                    loop {
-                        let mut frame = vec![0; FRAME_BYTES];
-                        match video.read_exact(&mut frame) {
-                            Ok(()) => {
-                                let _ = sender.try_send(Message::Frame(frame));
+                    let mut read_loop = || -> Result<(), String> {
+                        loop {
+                            let mut frame = vec![0; FRAME_BYTES];
+                            match video.read_exact(&mut frame) {
+                                Ok(()) => {
+                                    let _ = sender.try_send(Message::Frame(frame));
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                                Err(e) => return Err(e.to_string()),
                             }
-                            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                            Err(e) => return Err(e.to_string()),
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
                         }
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                    }
+                        Ok(())
+                    };
+                    let result = read_loop();
+                    // Close the read end before waiting so a child blocked
+                    // writing to a full pipe (e.g. after skip) unblocks.
+                    drop(video);
+                    result?;
                     reap()
                 };
                 *completion.lock().unwrap() = Some(run());

@@ -1578,8 +1578,11 @@ pub(crate) fn stored_bytes_checked(
     path: &str,
     max_bytes: usize,
 ) -> Result<Option<crate::browser_read::AssetRead>, crate::browser_read::ReadError> {
-    let revision = *revision();
-    crate::browser_read::read_checked(&store(), &archives(), revision, path, max_bytes)
+    // Hold the revision guard across the archives lock: capturing the
+    // value first would tag bytes from a later commit with a stale
+    // revision (commit bumps revision only after swapping archives).
+    let revision = revision();
+    crate::browser_read::read_checked(&store(), &archives(), *revision, path, max_bytes)
 }
 
 /// Bounded internal screen-definition read; no implicit codec discovery or cache write.
@@ -1594,11 +1597,11 @@ pub(crate) fn panel_bytes(
     path: &str,
     max_bytes: usize,
 ) -> Result<Option<crate::browser_read::AssetRead>, crate::browser_read::ReadError> {
-    let revision = *revision();
+    let revision = revision();
     crate::browser_read::read_bounded(
         &store(),
         &mut archives(),
-        revision,
+        *revision,
         path,
         crate::browser_read::BoundedReadPolicy {
             max_copy_bytes: max_bytes,
@@ -1652,9 +1655,9 @@ pub fn stored_asset_bounded(
         },
         huffman: None,
     };
-    let revision = *revision();
+    let revision = revision();
     let result =
-        crate::browser_read::read_bounded(&store(), &mut archives(), revision, &path, policy)
+        crate::browser_read::read_bounded(&store(), &mut archives(), *revision, &path, policy)
             .map_err(|error| {
                 let mut message = format!("request {path:?}: {error}");
                 let origins = match &error {
@@ -1680,15 +1683,15 @@ pub fn stored_asset_bounded(
 pub(crate) fn stored_bytes_fallible(
     path: &str,
 ) -> Result<Option<crate::browser_read::AssetRead>, crate::browser_read::ReadError> {
-    let revision = *revision();
+    let revision = revision();
     if let Some(asset) =
-        crate::browser_read::read_checked(&store(), &[], revision, path, usize::MAX)?
+        crate::browser_read::read_checked(&store(), &[], *revision, path, usize::MAX)?
     {
         return Ok(Some(asset));
     }
     let asset = crate::browser_read::extract_fallible(
         &mut archives(),
-        revision,
+        *revision,
         path,
         MEMBER_LIMIT as usize,
     )?;
@@ -1712,10 +1715,13 @@ pub(crate) fn stored_bytes(path: &str) -> Option<Vec<u8>> {
 /// Drops everything in memory and reports how many entries went.
 #[wasm_bindgen]
 pub fn drop_assets() -> usize {
+    // Take revision first (same order as reads/commit) so a concurrent
+    // reader either sees the old revision with the old archives held
+    // blocked, or the new revision after the clear.
+    let mut rev = revision();
     archives().clear();
     *pending() = None;
     let count = clear_store();
-    let mut rev = revision();
     {
         let mut images = client_images();
         images.ticket = images
@@ -1724,7 +1730,7 @@ pub fn drop_assets() -> usize {
             .expect("import ticket exhausted");
         images.clear_all();
     }
-    *rev = rev.checked_add(1).expect("asset revision exhausted");
+    *rev = (*rev).checked_add(1).expect("asset revision exhausted");
     let mut control = demo_control();
     control.editions = crate::local_demo::MenuEditions::default();
     control.requested = None;
