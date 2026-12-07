@@ -156,30 +156,33 @@ pub const ARCHIVE_NAMES: [&str; 6] = [
     "deprecated.mpq",
 ];
 
-/// Finds `name` in `dir` ignoring case, preferring an exact match.
-///
-/// Needed because the legacy Battle.net build capitalises differently from the
-/// retail disc, and Linux compares case-sensitively where Windows does not.
-fn find_archive_ci(dir: &Path, name: &str) -> Option<PathBuf> {
-    let want = name.to_ascii_lowercase();
+/// Finds `name` among a directory listing taken once, ignoring case and
+/// preferring an exact match. Needed because the legacy Battle.net build
+/// capitalises differently from the retail disc, and Linux compares
+/// case-sensitively where Windows does not. Opening an install resolves
+/// every wanted archive; listing per name re-read the directory and
+/// lowercased every entry per name. The first case-insensitive member of
+/// `set` is remembered as the fallback, as before.
+fn find_archive_ci_listing(
+    listing: &[PathBuf],
+    name: &str,
+    set: &[&str],
+) -> Option<PathBuf> {
     let mut found = None;
-    let entries = std::fs::read_dir(dir).ok()?;
-    for e in entries.flatten() {
-        let p = e.path();
+    for p in listing {
         if !p.is_file() {
             continue;
         }
         let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let have = fname.to_ascii_lowercase();
-        if have == want {
-            return Some(p);
+        if fname.eq_ignore_ascii_case(name) {
+            return Some(p.clone());
         }
         // Remember any other member of the same archive set so a build that
         // omits a patch archive still resolves the rest.
-        if ARCHIVE_NAMES.contains(&have.as_str()) && found.is_none() {
-            found = Some(p);
+        if set.iter().any(|member| fname.eq_ignore_ascii_case(member)) && found.is_none() {
+            found = Some(p.clone());
         }
     }
     found
@@ -887,10 +890,15 @@ impl MpqSet {
     /// Absent names are skipped; matching is case-insensitive.
     pub fn open_named(install_dir: impl AsRef<Path>, names: &[&str]) -> Result<Self, Error> {
         let dir = install_dir.as_ref();
+        // One directory listing for every wanted archive, not one per name.
+        let listing: Vec<PathBuf> = match std::fs::read_dir(dir) {
+            Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+            Err(_) => Vec::new(),
+        };
         let mut members = Vec::new();
         let mut opened = std::collections::HashSet::new();
         for &name in names {
-            let Some(p) = find_archive_ci(dir, name) else {
+            let Some(p) = find_archive_ci_listing(&listing, name, &ARCHIVE_NAMES) else {
                 continue;
             };
             // A build may expose the same file under two spellings; opening it

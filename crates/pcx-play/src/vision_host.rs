@@ -82,7 +82,7 @@ pub struct VisionSource {
 #[path = "vision_field.rs"]
 mod field;
 pub(crate) use field::VisionSlot;
-pub use field::{VisionCapability, VisionCell, VisionSampleStats, present_vision};
+pub use field::{VisionCapability, VisionCell, VisionSampleStats, VisionSampler, present_vision};
 
 impl ObjectHost {
     pub(super) fn unit_vision_declaration(&self, source: &str) -> Result<(), Error> {

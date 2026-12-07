@@ -1010,8 +1010,8 @@ pub use objects::{
     DialogState, EventSubject, FiredEvent, FogModifier, GameExitRequest, GatheringObservation,
     HeroEvent, Indicator, MinimapPing, MissileSpeed, PlacedDestructable, PlacedSource,
     PurchaseOutcome, PurchaseRefusal, Relation, ScriptDialog, SummonContext, VisionCapability,
-    VisionCell, VisionOrigin, VisionSampleStats, VisionShape, VisionSource, VisionState, Vitals,
-    Weapon, present_vision,
+    VisionCell, VisionOrigin, VisionSampleStats, VisionSampler, VisionShape, VisionSource,
+    VisionState, Vitals, Weapon, present_vision,
 };
 pub use objects::{
     BuildMenuCommand, BuildOption, BuildUnavailable, ConstructionContext, ConstructionOrder,

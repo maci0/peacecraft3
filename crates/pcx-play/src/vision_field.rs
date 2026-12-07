@@ -1540,29 +1540,7 @@ impl ObjectHost {
         viewer: HandleId,
         point: [f32; 2],
     ) -> Result<Option<VisionCell>, Error> {
-        let fail = |detail: &str| {
-            self.inner
-                .error("vision", Failure::UnitActivity(detail.into()))
-        };
-        self.vision_readiness().map_err(fail)?;
-        let VisionSlot::Live(vision) = self.shared_vision.as_ref().expect("ready") else {
-            return Err(fail("shared vision is not admitted"));
-        };
-        let Some(x) = vision.shape.index_x(f64::from(point[0])) else {
-            return Ok(None);
-        };
-        let Some(y) = vision.shape.index_y(f64::from(point[1])) else {
-            return Ok(None);
-        };
-        let grid = vision
-            .viewers
-            .get(&viewer)
-            .ok_or_else(|| fail("viewer has no shared vision sample"))?;
-        let at = y * vision.shape.width + x;
-        Ok(Some(VisionCell {
-            raw: grid.current[at],
-            explored: grid.explored[at],
-        }))
+        Ok(self.vision_sampler(viewer)?.cell(point))
     }
 
     pub fn vision_presented(
@@ -1572,9 +1550,61 @@ impl ObjectHost {
         fog: bool,
         mask: bool,
     ) -> Result<Option<VisionState>, Error> {
-        Ok(self
-            .vision_cell(viewer, point)?
-            .map(|cell| present_vision(cell, fog, mask)))
+        Ok(self.vision_sampler(viewer)?.presented(point, fog, mask))
+    }
+
+    /// Viewer sampler resolving readiness and the viewer grid once, instead of
+    /// per point. Obtain it before a loop over many points (the minimap fog
+    /// projection samples every source cell): [`VisionSampler::presented`] then
+    /// only does the index arithmetic and the slice reads. Points outside the
+    /// admitted extent yield `None`, exactly as [`Self::vision_cell`].
+    pub fn vision_sampler(&self, viewer: HandleId) -> Result<VisionSampler<'_>, Error> {
+        let fail = |detail: &str| {
+            self.inner
+                .error("vision", Failure::UnitActivity(detail.into()))
+        };
+        self.vision_readiness().map_err(fail)?;
+        let VisionSlot::Live(vision) = self.shared_vision.as_ref().expect("ready") else {
+            return Err(fail("shared vision is not admitted"));
+        };
+        let grid = vision
+            .viewers
+            .get(&viewer)
+            .ok_or_else(|| fail("viewer has no shared vision sample"))?;
+        Ok(VisionSampler {
+            shape: vision.shape,
+            current: &grid.current,
+            explored: &grid.explored,
+        })
+    }
+}
+
+/// One viewer's resolved vision grid; see [`ObjectHost::vision_sampler`].
+#[derive(Clone, Copy)]
+pub struct VisionSampler<'a> {
+    shape: GridShape,
+    current: &'a [VisionState],
+    explored: &'a [bool],
+}
+
+impl VisionSampler<'_> {
+    pub fn cell(&self, point: [f32; 2]) -> Option<VisionCell> {
+        let x = self.shape.index_x(f64::from(point[0]))?;
+        let y = self.shape.index_y(f64::from(point[1]))?;
+        let at = y * self.shape.width + x;
+        Some(VisionCell {
+            raw: self.current[at],
+            explored: self.explored[at],
+        })
+    }
+
+    pub fn presented(
+        &self,
+        point: [f32; 2],
+        fog: bool,
+        mask: bool,
+    ) -> Option<VisionState> {
+        self.cell(point).map(|cell| present_vision(cell, fog, mask))
     }
 }
 
@@ -2476,6 +2506,38 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("budget"));
         assert!(!fresh.occlusion_applied);
+    }
+
+    #[test]
+    fn sampler_matches_the_direct_cell_reads() {
+        let mut vision = grid([[0., 0.], [4., 4.]], 1.);
+        let viewer = id(11);
+        vision
+            .apply(
+                vec![(viewer, vec![circle([0.5, 3.5], 0.6, VisionState::Visible)])],
+                64,
+                0,
+                None,
+            )
+            .unwrap();
+        let grid_viewers = vision.viewers.get(&viewer).unwrap();
+        let sampler = VisionSampler {
+            shape: vision.shape,
+            current: &grid_viewers.current,
+            explored: &grid_viewers.explored,
+        };
+        for point in [[0.5, 3.5], [2.5, 2.5], [4., 4.], [-1., 2.], [5., 2.]] {
+            let inside = vision.shape.index_x(f64::from(point[0])).is_some()
+                && vision.shape.index_y(f64::from(point[1])).is_some();
+            assert_eq!(
+                sampler.cell(point),
+                inside.then(|| cell(&vision, viewer, point))
+            );
+            assert_eq!(
+                sampler.presented(point, true, true),
+                sampler.cell(point).map(|c| present_vision(c, true, true))
+            );
+        }
     }
 
     fn cell(vision: &SharedVision, viewer: HandleId, point: [f32; 2]) -> VisionCell {

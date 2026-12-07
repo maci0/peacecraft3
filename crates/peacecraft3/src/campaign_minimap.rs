@@ -571,6 +571,9 @@ fn update_fog(
                 .terrain_encoding()[0],
             fraction_bits: fog.fog_fraction_bits,
         };
+        // Resolve the viewer once: the projection classifies every source
+        // cell, and per-point lookups re-ran readiness and the viewer map.
+        let sampler = host.vision_sampler(viewer).map_err(|e| e.to_string())?;
         let alpha = raster.project(
             bounds,
             grid,
@@ -578,14 +581,12 @@ fn update_fog(
             fog.alpha,
             VISION_WORK,
             |point| {
-                Ok(host
-                    .vision_presented(
-                        viewer,
+                Ok(sampler
+                    .presented(
                         [point[0] as f32, point[1] as f32],
                         fog_enabled,
                         mask_enabled,
                     )
-                    .map_err(|error| error.to_string())?
                     .unwrap_or(pcx_play::playercolor_host::VisionState::Masked))
             },
         )?;

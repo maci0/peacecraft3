@@ -1024,16 +1024,25 @@ fn profile_name(
     mut localized: impl FnMut(u32) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
     use pcx_objects::editor::{FieldKind, FieldSource, SlkId};
-    let matches = definition
-        .fields
-        .iter()
-        .filter(|(id, f)| {
-            f.metadata.as_ref().is_some_and(|m|
-        m.fourcc == **id && m.from == SlkId::UnitMetaData && m.kind == FieldKind::Token
-        && matches!(&m.source,FieldSource::Profile{key:k,..} if k.eq_ignore_ascii_case(key)))
-        })
-        .collect::<Vec<_>>();
-    let [(_, field)] = matches.as_slice() else {
+    // Called every frame for the selected unit: scan for the one match
+    // without collecting, and refuse as soon as a second appears.
+    let mut field = None;
+    for (id, f) in &definition.fields {
+        let m = f.metadata.as_ref();
+        let is_match = m.is_some_and(|m| {
+            m.fourcc == *id
+                && m.from == SlkId::UnitMetaData
+                && m.kind == FieldKind::Token
+                && matches!(&m.source, FieldSource::Profile { key: k, .. } if k.eq_ignore_ascii_case(key))
+        });
+        if is_match {
+            if field.is_some() {
+                return Err(format!("unit panel: missing/ambiguous profile {key}"));
+            }
+            field = Some(f);
+        }
+    }
+    let Some(field) = field else {
         return Err(format!("unit panel: missing/ambiguous profile {key}"));
     };
     let value = match field

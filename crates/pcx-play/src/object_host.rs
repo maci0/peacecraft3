@@ -1764,8 +1764,8 @@ pub use fog_modifiers::FogModifier;
 #[path = "vision_host.rs"]
 mod vision;
 pub use vision::{
-    VisionCapability, VisionCell, VisionOrigin, VisionSampleStats, VisionShape, VisionSource,
-    VisionState, present_vision,
+    VisionCapability, VisionCell, VisionOrigin, VisionSampleStats, VisionSampler, VisionShape,
+    VisionSource, VisionState, present_vision,
 };
 
 #[path = "selection_host.rs"]
