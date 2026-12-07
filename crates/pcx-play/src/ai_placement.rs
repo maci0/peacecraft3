@@ -1376,8 +1376,8 @@ mod tests {
         assert_eq!(grid.diagnostic_cell([35., 14.]), None);
         assert_eq!(grid.diagnostic_indices([7., 14.]), [1, 2]);
         // Left of the raster floors to a negative cell, never cell 0.
-        assert_eq!(grid.diagnostic_cell([2.9, 14.]), None);
-        assert_eq!(grid.diagnostic_indices([2.9, 14.])[0], -1);
+        assert_eq!(grid.diagnostic_cell([-2.9, 14.]), None);
+        assert_eq!(grid.diagnostic_indices([-2.9, 14.])[0], -1);
         assert_eq!(grid.diagnostic_object_indices([7., 14.]).unwrap(), [1, 2]);
         assert!(grid.diagnostic_object_indices([f32::NAN, 0.]).is_err());
     }
