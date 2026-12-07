@@ -173,15 +173,21 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
         # against another variant's budget.
         if name == 'sim-human03-v1':
             ticks = mode.split()[1] if len(mode.split()) > 1 else None
-            if ticks is not None and report.get('ticks') is not None and report.get('ticks') != int(ticks):
+            if ticks is not None and 'ticks' not in report:
+                return [f'mode {mode!r} paired with a human03 report naming no ticks: refusing a mispaired run']
+            if ticks is not None and report.get('ticks') != int(ticks):
                 return [f'mode {mode!r} paired with human03 report for ticks {report.get("ticks")!r}: refusing a mispaired run']
         elif name == 'sim-script-vm-v1':
             expected = mode.split()[1] if len(mode.split()) > 1 else None
-            if expected is not None and report.get('executed') is not None and report.get('executed') != ('run' == expected):
+            if expected is not None and 'executed' not in report:
+                return [f'mode {mode!r} paired with a script-vm report naming no executed flag: refusing a mispaired run']
+            if expected is not None and report.get('executed') != ('run' == expected):
                 return [f'mode {mode!r} paired with script-vm report executed={report.get("executed")!r}: refusing a mispaired run']
         elif name == 'sim-script-front-end-v1':
             expected = mode.split()[1] if len(mode.split()) > 1 else None
-            if expected is not None and report.get('stage') is not None and report.get('stage') != expected:
+            if expected is not None and 'stage' not in report:
+                return [f'mode {mode!r} paired with a script-front-end report naming no stage: refusing a mispaired run']
+            if expected is not None and report.get('stage') != expected:
                 return [f'mode {mode!r} paired with script-front-end report stage={report.get("stage")!r}: refusing a mispaired run']
         paired.append((mode, report))
     failures: list[str] = []

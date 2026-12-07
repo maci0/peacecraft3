@@ -350,6 +350,18 @@ def is_count(value: Any) -> bool:
     return isinstance(value, float) and math.isfinite(value) and value >= 0
 
 
+def is_work_count(work: Any) -> bool:
+    """Fixed-work value is a count or a non-empty table of counts.
+
+    `work` gates by equality, and Python reads True == 1 and NaN != NaN,
+    so a bool/NaN work value can pass as the budgeted count. Treat any
+    non-count (including a nested one) as deciding nothing.
+    """
+    if isinstance(work, dict):
+        return bool(work) and all(is_count(value) for value in work.values())
+    return is_count(work)
+
+
 def violations(name: str, budget: Report, report: Report) -> list[str]:
     """What a measured workload breaks in its budget; empty when it passes."""
     found = []
@@ -364,6 +376,10 @@ def violations(name: str, budget: Report, report: Report) -> list[str]:
             found.append(f"{name}: {field} {report[field]} != budget {budget[field]}")
         elif field in budget and field not in report:
             found.append(f"{name}: {field} not reported; refusing")
+    if "work" in report and not is_work_count(report["work"]):
+        found.append(f"{name}: work {report['work']!r} is not a count; refusing")
+    if "work" in budget and not is_work_count(budget["work"]):
+        found.append(f"{name}: budget work {budget['work']!r} is not a count; refusing")
     for field in ("allocations", "reallocations", "allocated_bytes"):
         if field not in report:
             found.append(f"{name}: {field} not reported; refusing")
@@ -560,6 +576,8 @@ def command_compare(args: argparse.Namespace) -> int:
             for field in ("input_digest", "output_digest", "work", "allocations", "reallocations", "allocated_bytes", "instructions_user"):
                 if field not in r:
                     env_failures.append(f"{name}: {field} missing in {side}; not a comparison")
+                elif field == "work" and not is_work_count(r[field]):
+                    env_failures.append(f"{name}: work {r[field]!r} is not a count in {side}; not a comparison")
                 elif field in ("allocations", "reallocations", "allocated_bytes", "instructions_user") and not is_count(r[field]):
                     env_failures.append(f"{name}: {field} {r[field]!r} is not a count in {side}; not a comparison")
     if env_failures:

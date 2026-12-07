@@ -27,6 +27,7 @@ def report(**overrides):
     base = {
         'workload': 'sim-script-vm-v1',
         'digest': 'cbf29ce484225242',
+        'executed': False,
         'allocations': 1,
         'reallocations': 0,
         'allocated_bytes': 42,
@@ -117,7 +118,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_a_budgeted_counter_missing_from_a_report_is_refused(self):
         budget = self.committed()['workloads']['human03 4096']
-        failures = self.check([report(workload='sim-human03-v1', digest=budget['digest'])], ['human03 4096'])
+        failures = self.check([report(workload='sim-human03-v1', ticks=4096, digest=budget['digest'])], ['human03 4096'])
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('vision_cell_visits not reported', failures[0])
 
@@ -144,7 +145,7 @@ class BudgetTests(unittest.TestCase):
         # A report without a budgeted counter cannot clear it: the work that
         # would charge it may not have run.
         budget = self.committed()['workloads']['human03 4096']
-        failures = self.check([report(workload='sim-human03-v1', digest=budget['digest'])], ['human03 4096'])
+        failures = self.check([report(workload='sim-human03-v1', ticks=4096, digest=budget['digest'])], ['human03 4096'])
         self.assertTrue(any('vision_cell_visits' in f and 'not reported' in f for f in failures), failures)
 
     def test_fewer_results_than_modes_is_refused_whole(self):
@@ -169,7 +170,7 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(any('allocations' in f and 'no budget' in f for f in failures), failures)
 
     def test_a_report_without_a_digest_is_refused_not_a_crash(self):
-        failures = self.check([{'workload': 'sim-script-vm-v1', 'allocations': 1, 'reallocations': 0, 'allocated_bytes': 42}],
+        failures = self.check([{'workload': 'sim-script-vm-v1', 'executed': False, 'allocations': 1, 'reallocations': 0, 'allocated_bytes': 42}],
                               ['script-vm baseline'])
         self.assertTrue(any('digest' in f and 'refusing' in f for f in failures), failures)
 
@@ -231,6 +232,23 @@ class MispairedVariantTests(unittest.TestCase):
                        allocated_bytes=base['allocated_bytes'])
         failures = self.check([wrong], ['human03 4096'], budgets=budgets, committed=budgets, with_assets=True)
         self.assertTrue(any('mispaired' in f for f in failures), failures)
+
+    def test_a_report_naming_no_variant_is_refused(self):
+        # A load/baseline/0-tick report carries the same bare workload name;
+        # without its stage/executed/ticks discriminator it must not be
+        # judged against a parse/run/4096-tick budget by position alone.
+        for mode, name in (('script-front-end parse', 'sim-script-front-end-v1'),
+                           ('script-vm run', 'sim-script-vm-v1'),
+                           ('human03 4096', 'sim-human03-v1')):
+            with self.subTest(mode=mode):
+                budget = self.committed()['workloads'][mode]
+                bare = report(workload=name, digest=budget['digest'],
+                              allocations=budget['allocations'],
+                              reallocations=budget['reallocations'],
+                              allocated_bytes=budget['allocated_bytes'])
+                bare.pop('executed', None)
+                failures = self.check([bare], [mode])
+                self.assertTrue(any('mispaired' in f for f in failures), failures)
 
     def test_a_budget_without_input_identities_is_refused(self):
         budgets = self.committed()

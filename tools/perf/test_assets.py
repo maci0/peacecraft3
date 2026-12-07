@@ -372,6 +372,14 @@ class RefusalCompletenessTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('without a workload name', err)
 
+    def test_a_bool_or_nan_work_count_decides_nothing(self):
+        # True == 1 in Python: a bool work counter must not read as the
+        # budgeted fixed-work count of 1 in either gate or comparison.
+        for bad in (True, float('nan'), {'items': True}, {'items': float('nan')}):
+            good = 1 if not isinstance(bad, dict) else {'items': 1}
+            found = assets.violations('demo', budget(work=good), report(work=bad))
+            self.assertTrue(any('work' in f and 'is not a count' in f for f in found), (bad, found))
+
     def test_lower_refuses_a_zero_new_workload_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             budgets_path = Path(tmp) / 'assets.json'
