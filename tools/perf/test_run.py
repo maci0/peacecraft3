@@ -57,5 +57,29 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn('usage:', result.stderr)
 
 
+class HostTargetLevelTests(unittest.TestCase):
+    def test_the_host_level_names_the_default_target(self):
+        level = runner.host_target_level()
+        self.assertIsNotNone(level)
+        self.assertTrue(level['target'])
+        self.assertIn('target_features', level)
+        self.assertIn('target-cpu', level['target_cpu'])
+
+    def test_a_failed_rustc_query_reports_no_level_not_a_guess(self):
+        import unittest.mock as mock
+
+        with mock.patch.object(runner.subprocess, 'run', side_effect=OSError('no rustc')):
+            self.assertIsNone(runner.host_target_level())
+
+    def test_the_level_parses_features_from_a_cfg_listing(self):
+        import unittest.mock as mock
+
+        listing = mock.Mock(stdout='target_arch="x86_64"\ntarget_os="linux"\ntarget_feature="sse2"\ntarget_feature="sse"\n')
+        with mock.patch.object(runner.subprocess, 'run', return_value=listing):
+            level = runner.host_target_level()
+        self.assertEqual(level['target'], 'x86_64-linux')
+        self.assertEqual(level['target_features'], ['sse', 'sse2'])
+
+
 if __name__ == '__main__':
     unittest.main()

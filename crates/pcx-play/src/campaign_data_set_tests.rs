@@ -1437,3 +1437,72 @@ fn concurrent_snapshot_copies_return_results_in_input_order() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn concurrent_snapshot_copies_match_single_copy_bytes_for_every_job() {
+    use std::io::{Read, Seek};
+
+    let dir = table_temp_dir("snapshot-jobs");
+    // Odd batch sizes: empty, one empty job, missing then present,
+    // a duplicate source path, and a batch larger than any pool.
+    let cases: Vec<Vec<(usize, Option<usize>)>> = vec![
+        vec![],
+        vec![(0, Some(0))],
+        vec![(1, Some(1)), (2, Some(0))],
+        vec![(3, None), (4, Some(3))],
+        vec![(5, Some(5)), (5, Some(5)), (6, Some(1))],
+        (7..24).map(|n| (n, Some(n))).collect(),
+    ];
+    for (case, batch) in cases.iter().enumerate() {
+        let mut sources = Vec::new();
+        let mut expected: Vec<Option<Vec<u8>>> = Vec::new();
+        for (index, (slot, len)) in batch.iter().enumerate() {
+            let path = dir.join(format!("case{case}-{index}-{slot}.mpq"));
+            match len {
+                Some(len) => {
+                    let content = pattern(*len + *slot);
+                    std::fs::write(&path, &content).unwrap();
+                    sources.push((path, content.len() as u64));
+                    expected.push(Some(content));
+                }
+                None => {
+                    sources.push((path, 5));
+                    expected.push(None);
+                }
+            }
+        }
+        let results = copy_snapshots(&sources, &dir);
+        assert_eq!(results.len(), expected.len(), "case {case}");
+        for (index, (result, want)) in results.iter().zip(&expected).enumerate() {
+            match want {
+                None => {
+                    assert!(result.is_err(), "case {case} job {index}");
+                }
+                Some(want) => {
+                    let snapshot = result
+                        .as_ref()
+                        .unwrap_or_else(|e| panic!("case {case} job {index}: {e}"));
+                    let mut file = snapshot.file.try_clone().unwrap();
+                    file.rewind().unwrap();
+                    let mut copied = Vec::new();
+                    file.read_to_end(&mut copied).unwrap();
+                    assert_eq!(&copied, want, "case {case} job {index}");
+                    assert_eq!(
+                        snapshot.sha256,
+                        <[u8; 32]>::from(Sha256::digest(want)),
+                        "case {case} job {index}"
+                    );
+                    let single = copy_snapshot(&sources[index].0, sources[index].1, &dir)
+                        .unwrap_or_else(|e| panic!("case {case} job {index} single: {e}"));
+                    assert_eq!(single.sha256, snapshot.sha256, "case {case} job {index}");
+                    let mut single_bytes = Vec::new();
+                    let mut single_file = single.file;
+                    single_file.rewind().unwrap();
+                    single_file.read_to_end(&mut single_bytes).unwrap();
+                    assert_eq!(&single_bytes, want, "case {case} job {index} single");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

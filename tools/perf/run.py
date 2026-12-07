@@ -38,6 +38,41 @@ def instruction_count(path):
     return count
 
 
+def host_target_level():
+    """Instruction-set level of this host's default rustc target.
+
+    A perf binary built without an explicit `--target`/`target-cpu` inherits
+    the host default above, so its counts describe that level, not a shipped
+    desktop level. Naming it keeps a native gain from being read as a
+    shipped-level gain. Returns None where rustc cannot be queried, and the
+    sorted `target_feature` set for the host target where it can.
+    """
+    try:
+        cfg = subprocess.run(
+            ['rustc', '--print', 'cfg'],
+            check=True, capture_output=True, text=True, timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    target_arch = None
+    target_os = None
+    features = []
+    for line in cfg.splitlines():
+        if line.startswith('target_arch='):
+            target_arch = line.split('=', 1)[1].strip('"')
+        elif line.startswith('target_os='):
+            target_os = line.split('=', 1)[1].strip('"')
+        elif line.startswith('target_feature='):
+            features.append(line.split('=', 1)[1].strip('"'))
+    if target_arch is None:
+        return None
+    return {
+        'target': f'{target_arch}-{target_os}' if target_os else target_arch,
+        'target_features': sorted(features),
+        'target_cpu': '(rustc host default; no -C target-cpu set by this runner)',
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -57,7 +92,7 @@ def main():
         profile = RESULTS / 'simulation.callgrind'
         invocation = [valgrind, '--tool=callgrind', '--collect-atstart=no', '--toggle-collect=*pcx_perf_measure*', f'--callgrind-out-file={profile}', *invocation]
     report = json.loads(command(invocation, profiling=args.instructions))
-    report.update({'target_arch': platform.machine(), 'os': platform.system(), 'compiler': command(['rustc', '--version']), 'profile': 'release-opt3-cgu1-lto-off', 'rustflags': os.environ.get('RUSTFLAGS', ''), 'valgrind': valgrind_version})
+    report.update({'target_arch': platform.machine(), 'os': platform.system(), 'compiler': command(['rustc', '--version']), 'profile': 'release-opt3-cgu1-lto-off', 'rustflags': os.environ.get('RUSTFLAGS', ''), 'host_target_level': host_target_level(), 'valgrind': valgrind_version})
     if args.instructions:
         report['instructions_report_only'] = instruction_count(profile)
     path = RESULTS / ('instructions.json' if args.instructions else 'timing.json' if args.timing else 'gate.json')
