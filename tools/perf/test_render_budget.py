@@ -139,6 +139,19 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(out, '')
             self.assertIn('workload', err)
 
+    def test_dropping_a_budgeted_counter_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, {'version': budgets.VERSION, 'workload': 'mounted-campaign',
+                                    'limits': {'scene.allocation_calls': 1000, 'menu.frames': 10}})
+            before = path.read_bytes()
+            observed_path = Path(tmp) / 'observed.json'
+            observed_path.write_text(json.dumps(observed({'scene.allocation_calls': 100})))
+            code, out, err = self.invoke(str(observed_path), '--budget', str(path), '--write')
+            self.assertEqual(code, 1)
+            self.assertEqual(out, '')
+            self.assertIn('refusing to drop', err)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_an_unknown_budget_version_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = self.write(tmp, {'version': budgets.VERSION + 1, 'workload': 'mounted-campaign',

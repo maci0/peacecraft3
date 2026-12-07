@@ -172,6 +172,8 @@ STABLE_FIELDS = (
 def run_workload(
     binary: Path, name: str, install: Path, repeat: int, threads: int
 ) -> Report:
+    if repeat < 1:
+        raise RuntimeError(f"{name}: repeat must be at least 1, got {repeat}")
     runs = [run_once(binary, name, install, threads) for _ in range(repeat)]
     for field in STABLE_FIELDS:
         if any(run[field] != runs[0][field] for run in runs):
@@ -179,15 +181,14 @@ def run_workload(
                 f"{name}: {field} differs between identical runs: {[r[field] for r in runs]}"
             )
     counts = [run["instructions_user"] for run in runs]
+    elapsed = [run["elapsed_ns_report_only"] for run in runs if run["elapsed_ns_report_only"] is not None]
     report = {field: runs[0][field] for field in STABLE_FIELDS}
     report.update(
         workload=name,
         instructions_user=int(statistics.median(counts)),
         instructions_user_min=min(counts),
         instructions_user_max=max(counts),
-        elapsed_ns_report_only=int(
-            statistics.median(run["elapsed_ns_report_only"] for run in runs)
-        ),
+        elapsed_ns_report_only=int(statistics.median(elapsed)) if elapsed else None,
     )
     return report
 
@@ -326,6 +327,9 @@ def command_check(args: argparse.Namespace) -> int:
 def command_lower(args: argparse.Namespace) -> int:
     """Lowers budgets to a result file; refuses to raise a counter or change work."""
     document = json.loads(Path(args.result).read_text())
+    if not document.get("results"):
+        print("FAIL no results to lower from", file=sys.stderr)
+        return 1
     budgets: Report = (
         load_budgets()
         if BUDGETS.exists()
@@ -363,7 +367,7 @@ def command_lower(args: argparse.Namespace) -> int:
 
 
 def percent(before: int, after: int) -> float:
-    return 0.0 if before == 0 else (after - before) * 100.0 / before
+    return float("inf") if before == 0 and after else 0.0 if before == 0 else (after - before) * 100.0 / before
 
 
 def command_compare(args: argparse.Namespace) -> int:
@@ -391,9 +395,20 @@ def command_compare(args: argparse.Namespace) -> int:
         for failure in env_failures:
             print(f"FAIL {failure}", file=sys.stderr)
         return 1
+    before_document = before_doc
+    after_document = after_doc
     before = {r["workload"]: r for r in before_doc["results"]}
     after = {r["workload"]: r for r in after_doc["results"]}
     failures: list[str] = []
+    for field in ("rustc", "perf", "profile"):
+        old_env = before_document.get("environment", {}).get(field)
+        new_env = after_document.get("environment", {}).get(field)
+        if old_env != new_env:
+            failures.append(f"environment {field} differs ({old_env!r} != {new_env!r}), not a comparison")
+    if before_document.get("threads") != after_document.get("threads"):
+        failures.append("threads differ, not a comparison")
+    if len(before_document["results"]) != len(before) or len(after_document["results"]) != len(after):
+        failures.append("duplicate workload in a result file, not a comparison")
     print(
         f"{'workload':28} {'instr before':>15} {'instr after':>15} {'delta':>8} {'allocs before':>14} {'after':>10}"
     )
@@ -415,6 +430,8 @@ def command_compare(args: argparse.Namespace) -> int:
             > old["allocations"] + old["reallocations"]
         ):
             failures.append(f"{name}: allocation calls increased")
+        if old["instructions_user"] == 0 or new["instructions_user"] == 0:
+            failures.append(f"{name}: zero instruction count decides nothing")
         if delta > args.tolerance:
             failures.append(
                 f"{name}: instructions grew {delta:.1f}% (tolerance {args.tolerance}%)"

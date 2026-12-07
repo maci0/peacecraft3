@@ -86,6 +86,17 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('no budget', failures[0])
 
+    def test_fewer_reports_than_modes_is_refused(self):
+        failures = self.check([], ['script-vm baseline', 'script-vm run'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('refusing the run', failures[0])
+
+    def test_a_budgeted_counter_missing_from_a_report_is_refused(self):
+        budget = self.committed()['workloads']['human03 4096']
+        failures = self.check([report(digest=budget['digest'])], ['human03 4096'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('vision_cell_visits not reported', failures[0])
+
     def test_a_budget_above_the_committed_one_is_a_failure(self):
         # The committed budgets only go down; a file that raised one is refused
         # even when the measurement is inside it.

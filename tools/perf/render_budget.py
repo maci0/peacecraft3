@@ -69,6 +69,11 @@ def main():
         current = load(path)
         if current['workload'] != workload:
             raise SystemExit(f'budget workload {current["workload"]} is not {workload}')
+        dropped = sorted(set(current['limits']) - set(limits))
+        if dropped:
+            for name in dropped:
+                print(f'{name}: budgeted but not observed; refusing to drop it', file=sys.stderr)
+            return 1
         raised = {n: (current['limits'][n], v) for n, v in limits.items()
                   if n in current['limits'] and v > current['limits'][n]}
         for name, (old, new) in raised.items():

@@ -168,6 +168,20 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('instructions grew', err)
 
+    def test_zero_instruction_counts_decide_nothing(self):
+        code, _, err = self.compare(document(report(instructions_user=0)),
+                                    document(report(instructions_user=99999)))
+        self.assertEqual(code, 1)
+        self.assertIn('zero instruction count', err)
+
+    def test_a_different_environment_is_not_a_comparison(self):
+        before = document(report())
+        after = document(report())
+        after['environment']['rustc'] = 'rustc other'
+        code, _, err = self.compare(before, after)
+        self.assertEqual(code, 1)
+        self.assertIn('not a comparison', err)
+
 
 class CommandLineTests(unittest.TestCase):
     def invoke(self, *args):

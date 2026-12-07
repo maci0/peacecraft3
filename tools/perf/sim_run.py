@@ -98,7 +98,7 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
     # report naming a different workload than its mode, decides nothing.
     # Pairing by position alone would let a missing mode pass silently.
     if len(reports) != len(modes):
-        return [f'results {len(reports)} != modes {len(modes)}: refusing a short run']
+        return [f'results {len(reports)} != modes {len(modes)}: refusing a short run; refusing the run']
     paired = []
     for mode, report in zip(modes, reports):
         name = report.get('workload')
@@ -107,6 +107,9 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
             return [f'mode {mode!r} paired with report for workload {name!r}: refusing a mispaired run']
         paired.append((mode, report))
     failures: list[str] = []
+    if len(reports) != len(modes):
+        failures.append(f'{len(reports)} reports for {len(modes)} modes; refusing the run')
+        return failures
     if with_assets:
         measured = input_identities()
         for name, value in measured.items():
@@ -124,7 +127,7 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
             # that counter: the work may not have run. Refuse, never skip.
             if counter not in report:
                 if counter in budget:
-                    failures.append(f'{mode}: {counter} budgeted but not reported (work may not have run)')
+                    failures.append(f'{mode}: {counter} not reported; budgeted but not reported (work may not have run); refusing the run')
                 continue
             if counter not in budget:
                 failures.append(f'{mode}: {counter} has no budget')
