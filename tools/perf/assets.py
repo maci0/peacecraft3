@@ -99,7 +99,15 @@ def instructions_from(stat_csv: str) -> int:
                     raise RuntimeError(
                         f"perf percent-running is unparsable, count decides nothing: {line!r}"
                     ) from None
-                if running < 100.0:
+                # float('nan') < 100 is False, so a nan/inf column would
+                # pass as if it read 100% running. Only a finite value decides.
+                if not math.isfinite(running):
+                    raise RuntimeError(
+                        f"perf percent-running is not finite, count decides nothing: {line!r}"
+                    )
+                # Percent-running cannot exceed 100, so >100 is as malformed
+                # as <100 (multiplexed or scaled): neither decides anything.
+                if running != 100.0:
                     raise RuntimeError(
                         f"perf instruction counter was multiplexed ({fields[4].strip()}% running), "
                         f"count {count} decides nothing: {line!r}"
@@ -501,7 +509,7 @@ def command_compare(args: argparse.Namespace) -> int:
     for side, doc in (("before", before_doc), ("after", after_doc)):
         for r in doc.get("results") or []:
             name = r.get("workload", "<unknown>")
-            for field in ("input_digest", "output_digest", "work", "allocations", "reallocations", "instructions_user"):
+            for field in ("input_digest", "output_digest", "work", "allocations", "reallocations", "allocated_bytes", "instructions_user"):
                 if field not in r:
                     env_failures.append(f"{name}: {field} missing in {side}; not a comparison")
     if env_failures:
@@ -549,6 +557,11 @@ def command_compare(args: argparse.Namespace) -> int:
             > old["allocations"] + old["reallocations"]
         ):
             failures.append(f"{name}: allocation calls increased")
+        # Fewer, larger allocations must not pass as no regression while
+        # requested bytes grow without bound; the budget `check` gates this
+        # counter, so `compare` must too.
+        if new["allocated_bytes"] > old["allocated_bytes"]:
+            failures.append(f"{name}: allocated bytes increased")
         if old["instructions_user"] == 0 or new["instructions_user"] == 0:
             failures.append(f"{name}: zero instruction count decides nothing")
         if delta > args.tolerance:

@@ -203,8 +203,14 @@ fn independent_bone_composition_has_bounded_scratch_allocations() {
         .collect();
     let poses = vec![Pose::default(); bones.len()];
     ALLOCATIONS.set(Some(0));
-    let matrices =
-        pcx_mdl::bone_matrices_from_poses(&bones, &|_| None, &pcx_mdl::Pivots(Vec::new()), &poses);
+    // Sink: without it the compiler may delete the unobserved composition
+    // and the allocation count below would read 0 for work never done.
+    let matrices = black_box(pcx_mdl::bone_matrices_from_poses(
+        black_box(&bones),
+        &|_| None,
+        &pcx_mdl::Pivots(Vec::new()),
+        black_box(&poses),
+    ));
     let allocations = ALLOCATIONS.replace(None).unwrap();
     eprintln!("independent-bones allocations={allocations}");
     assert!(

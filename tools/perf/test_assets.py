@@ -158,6 +158,12 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('allocation calls increased', err)
 
+    def test_more_allocated_bytes_are_a_regression(self):
+        code, _, err = self.compare(document(report()),
+                                    document(report(allocated_bytes=1001)))
+        self.assertEqual(code, 1)
+        self.assertIn('allocated bytes increased', err)
+
     def test_different_inputs_are_not_a_comparison(self):
         code, _, err = self.compare(document(report()),
                                     document(report(input_digest='other')))
@@ -208,6 +214,8 @@ class InstructionCountTests(unittest.TestCase):
                      '<not counted>,,instructions:u,0,0.00,,\n',
                      '<not supported>,,instructions:u,0,100.00,,\n',
                      '289643,,instructions:u,410560,62.50,,\n',
+                     '289643,,instructions:u,410560,nan,,\n',
+                     '289643,,instructions:u,410560,inf,,\n',
                      '289643,,instructions:u,410560,??,,\n',
                      '289643,,instructions:u,410560,  ,\n',
                      '289643,,instructions:u,410560\n'):

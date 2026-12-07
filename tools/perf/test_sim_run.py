@@ -25,6 +25,7 @@ SPEC.loader.exec_module(sim_run)
 def report(**overrides):
     """One measured workload, as the bench binary reports it."""
     base = {
+        'workload': 'sim-script-vm-v1',
         'digest': 'cbf29ce484225242',
         'allocations': 1,
         'reallocations': 0,
@@ -82,7 +83,7 @@ class BudgetTests(unittest.TestCase):
         self.assertIn('exceeds the budget', failures[0])
 
     def test_a_workload_without_a_budget_is_a_failure(self):
-        failures = self.check([report()], ['not-a-workload'])
+        failures = self.check([report(workload='not-a-workload')], ['not-a-workload'])
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('no budget', failures[0])
 
@@ -93,7 +94,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_a_budgeted_counter_missing_from_a_report_is_refused(self):
         budget = self.committed()['workloads']['human03 4096']
-        failures = self.check([report(digest=budget['digest'])], ['human03 4096'])
+        failures = self.check([report(workload='sim-human03-v1', digest=budget['digest'])], ['human03 4096'])
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('vision_cell_visits not reported', failures[0])
 
@@ -120,7 +121,7 @@ class BudgetTests(unittest.TestCase):
         # A report without a budgeted counter cannot clear it: the work that
         # would charge it may not have run.
         budget = self.committed()['workloads']['human03 4096']
-        failures = self.check([report(digest=budget['digest'])], ['human03 4096'])
+        failures = self.check([report(workload='sim-human03-v1', digest=budget['digest'])], ['human03 4096'])
         self.assertTrue(any('vision_cell_visits' in f and 'not reported' in f for f in failures), failures)
 
     def test_fewer_results_than_modes_is_refused_whole(self):
@@ -145,9 +146,17 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(any('allocations' in f and 'no budget' in f for f in failures), failures)
 
     def test_a_report_without_a_digest_is_refused_not_a_crash(self):
-        failures = self.check([{'allocations': 1, 'reallocations': 0, 'allocated_bytes': 42}],
+        failures = self.check([{'workload': 'sim-script-vm-v1', 'allocations': 1, 'reallocations': 0, 'allocated_bytes': 42}],
                               ['script-vm baseline'])
         self.assertTrue(any('digest' in f and 'refusing' in f for f in failures), failures)
+
+    def test_a_report_naming_no_workload_is_refused_whole(self):
+        budget = self.committed()['workloads']['script-vm baseline']
+        bare = report(digest=budget['digest'])
+        del bare['workload']
+        failures = self.check([bare], ['script-vm baseline'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('naming no workload', failures[0])
 
 
 class InstructionCountTests(unittest.TestCase):
@@ -159,6 +168,8 @@ class InstructionCountTests(unittest.TestCase):
                      '<not counted>,,instructions:u,0,0.00,,\n',
                      '<not supported>,,instructions:u,0,100.00,,\n',
                      '289643,,instructions:u,410560,62.50,,\n',
+                     '289643,,instructions:u,410560,nan,,\n',
+                     '289643,,instructions:u,410560,inf,,\n',
                      '289643,,instructions:u,410560,??,,\n',
                      '289643,,instructions:u,410560,  ,\n',
                      '289643,,instructions:u,410560\n'):

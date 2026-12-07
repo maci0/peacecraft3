@@ -82,6 +82,14 @@ def main():
             for name in dropped:
                 print(f'{name}: budgeted but not observed; refusing to drop it', file=sys.stderr)
             return 1
+        # A counter the budget file does not have yet has no committed bound
+        # to lower: adding one needs a new workload version (see render-cpu.md).
+        # Writing it in silently would mint a passing limit from one run.
+        added = sorted(set(limits) - set(current['limits']))
+        if added:
+            for name in added:
+                print(f'{name}: observed but not budgeted; refusing to add it without a new workload version', file=sys.stderr)
+            return 1
         raised = {n: (current['limits'][n], v) for n, v in limits.items()
                   if n in current['limits'] and v > current['limits'][n]}
         for name, (old, new) in raised.items():

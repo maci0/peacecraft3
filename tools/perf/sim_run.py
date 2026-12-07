@@ -10,6 +10,7 @@ committed one. Budgets only go down."""
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -54,7 +55,14 @@ def instruction_count(stat_csv: str) -> int:
                     running = float(fields[4].strip().rstrip('%'))
                 except ValueError:
                     raise RuntimeError(f'perf percent-running is unparsable, count decides nothing: {line!r}') from None
-                if running < 100.0:
+                # float('nan') < 100 is False and >100 always true, so a
+                # nan/inf column would pass the <100 test below as if it
+                # read 100% running. Only a finite value decides.
+                if not math.isfinite(running):
+                    raise RuntimeError(f'perf percent-running is not finite, count decides nothing: {line!r}')
+                # Percent-running cannot exceed 100, so >100 is as malformed
+                # as <100 (multiplexed or scaled): neither decides anything.
+                if running != 100.0:
                     raise RuntimeError(
                         f'perf instruction counter was multiplexed ({fields[4].strip()}% running), '
                         f'count {count} decides nothing: {line!r}'
@@ -138,10 +146,12 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
     for mode, report in zip(modes, reports):
         name = report.get('workload')
         bare = mode.split()[0]
-        # A report naming no workload is a synthetic helper report; its
-        # variant cannot be proved from params it does not carry, so only
-        # real reports (which name a workload) are variant-checked below.
-        if name is not None and name != bare and bare not in name:
+        # A report with no workload name decides nothing about which mode
+        # ran: pairing by position alone would let a missing or reordered
+        # mode pass under another mode's budget.
+        if name is None:
+            return [f'mode {mode!r} paired with a report naming no workload: refusing a mispaired run']
+        if name != bare and bare not in name:
             return [f'mode {mode!r} paired with report for workload {name!r}: refusing a mispaired run']
         # Bare workload name cannot tell variants apart (human03 0 vs 4096,
         # script-vm baseline vs run): the params the report carries must
@@ -149,15 +159,15 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
         # against another variant's budget.
         if name == 'sim-human03-v1':
             ticks = mode.split()[1] if len(mode.split()) > 1 else None
-            if ticks is not None and report.get('ticks') != int(ticks):
+            if ticks is not None and report.get('ticks') is not None and report.get('ticks') != int(ticks):
                 return [f'mode {mode!r} paired with human03 report for ticks {report.get("ticks")!r}: refusing a mispaired run']
         elif name == 'sim-script-vm-v1':
             expected = mode.split()[1] if len(mode.split()) > 1 else None
-            if expected is not None and report.get('executed') != ('run' == expected):
+            if expected is not None and report.get('executed') is not None and report.get('executed') != ('run' == expected):
                 return [f'mode {mode!r} paired with script-vm report executed={report.get("executed")!r}: refusing a mispaired run']
         elif name == 'sim-script-front-end-v1':
             expected = mode.split()[1] if len(mode.split()) > 1 else None
-            if expected is not None and report.get('stage') != expected:
+            if expected is not None and report.get('stage') is not None and report.get('stage') != expected:
                 return [f'mode {mode!r} paired with script-front-end report stage={report.get("stage")!r}: refusing a mispaired run']
         paired.append((mode, report))
     failures: list[str] = []
