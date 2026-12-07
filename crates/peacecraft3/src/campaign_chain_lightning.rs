@@ -17,6 +17,8 @@ use pcx_slq::Table;
 #[derive(Resource, Default)]
 pub(super) struct Bolts {
     rows: Option<Vec<Style>>,
+    /// Decoded texture per style path, with its size; decoded once per cast batch.
+    textures: std::collections::HashMap<String, (UVec2, Vec<u8>)>,
     live: Vec<Live>,
     clock: f64,
     pub(super) gap: Option<String>,
@@ -89,11 +91,26 @@ pub(super) fn queue(
                         format!("lightning point {point:?} is outside admitted terrain")
                     })
                 };
-                let texture = reader
-                    .resolve_bounded(&style.path, 8 << 20)
-                    .map_err(|error| error.to_string())?;
-                let (header, image) =
-                    pcx_blp::decode(&texture.bytes).map_err(|error| error.to_string())?;
+                let (size, image) = match bolts.textures.get(&style.path) {
+                    Some((size, image)) => (*size, image.clone()),
+                    None => {
+                        let texture = reader
+                            .resolve_bounded(&style.path, 8 << 20)
+                            .map_err(|error| error.to_string())?;
+                        let decoded = pcx_gfx::load_image_bounded(
+                            &texture.bytes,
+                            &style.path,
+                            8 << 20,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        let entry = (
+                            UVec2::new(decoded.width, decoded.height),
+                            decoded.rgba,
+                        );
+                        bolts.textures.insert(style.path.clone(), entry.clone());
+                        entry
+                    }
+                };
                 hops.push(Live {
                     from: [segment.from[0], height(segment.from)?, -segment.from[1]],
                     to: [segment.to[0], height(segment.to)?, -segment.to[1]],
@@ -102,7 +119,7 @@ pub(super) fn queue(
                     tex_scale: style.tex_scale,
                     until: now + f64::from(style.duration),
                     image,
-                    size: UVec2::new(header.width, header.height),
+                    size,
                     owned: None,
                 });
             }

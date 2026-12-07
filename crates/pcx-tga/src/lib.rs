@@ -640,7 +640,13 @@ pub fn decode(d: &[u8]) -> Result<(Header, Vec<u8>), Error> {
 }
 
 pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
-    decode(&std::fs::read(path)?)
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_RGBA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    decode(&bytes)
 }
 
 #[cfg(test)]

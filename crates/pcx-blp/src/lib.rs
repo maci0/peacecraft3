@@ -69,6 +69,13 @@ pub const PALETTE_ENTRIES: usize = 256;
 /// Maximum mip levels the header can address.
 pub const MAX_MIPS: usize = 16;
 
+/// Caller decoded-RGBA ceiling for the unbounded convenience decoders.
+///
+/// Sixteen MiB matches the per-texture budgets callers already pass to the
+/// bounded loaders; [`decode`] and [`decode_jpeg`] check it before allocating
+/// so a header claiming huge dimensions cannot force an unbounded allocation.
+pub const MAX_DECODED_RGBA_BYTES: usize = 16 << 20;
+
 /// Where the palette starts in a BLP1.
 pub const PALETTE_BASE: usize = 0x9C;
 /// Where the palette starts in a BLP2.
@@ -560,7 +567,8 @@ pub fn decode_mip(d: &[u8], h: &Header, index: usize) -> Result<Vec<u8>, Error> 
     let px = raw.len() / bpp as usize;
     let rgba_bytes = px
         .checked_mul(4)
-        .ok_or(Error::Unsupported("direct RGBA size overflow"))?;
+        .filter(|n| *n <= MAX_DECODED_RGBA_BYTES)
+        .ok_or(Error::Unsupported("direct RGBA budget exceeded"))?;
     let pal = palette(d, h)?;
     let mut out = Vec::new();
     out.try_reserve_exact(rgba_bytes)
@@ -601,7 +609,7 @@ pub fn jpeg_header<'a>(d: &'a [u8], h: &Header) -> Result<&'a [u8], Error> {
 /// Read the pixel format from the JPEG decoder. The measured JPEG textures
 /// use four components, while the converter also accepts grayscale and RGB.
 pub fn decode_jpeg(d: &[u8], h: &Header, index: usize) -> Result<Vec<u8>, Error> {
-    decode_jpeg_with_limit(d, h, index, usize::MAX)
+    decode_jpeg_with_limit(d, h, index, MAX_DECODED_RGBA_BYTES)
 }
 
 /// Decode with a caller budget checked against both BLP and JPEG dimensions before pixels.
@@ -748,7 +756,13 @@ pub fn decode(d: &[u8]) -> Result<(Header, Vec<u8>), Error> {
 }
 
 pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
-    decode(&std::fs::read(path)?)
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_DECODED_RGBA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    decode(&bytes)
 }
 
 /// Framing measurements derived from a parsed header and its file bytes.

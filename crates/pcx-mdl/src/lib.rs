@@ -81,6 +81,9 @@ use std::path::Path;
 
 pub const MAGIC: &[u8; 4] = b"MDLX";
 
+/// Whole-file ceiling for [`Mdlx::load`]; shipped models are far smaller.
+pub const MAX_MODEL_BYTES: usize = 64 << 20;
+
 /// Select the shipped binary counterpart of a script/skin `.mdl` reference.
 /// Other extensions and the authored directory/name are preserved.
 /// Original-engine extension lookup order is not established by this mapping.
@@ -2935,7 +2938,13 @@ impl Mdlx {
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
-        Self::parse(&std::fs::read(path)?)
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        file.by_ref()
+            .take(MAX_MODEL_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Self::parse(&bytes)
     }
 
     pub fn chunk(&self, tag: &[u8; 4]) -> Option<&Chunk> {

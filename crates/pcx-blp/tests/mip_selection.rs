@@ -92,6 +92,22 @@ fn jpeg_rejects_absent_or_outside_slots_before_shared_metadata() {
 }
 
 #[test]
+fn oversized_header_refuses_before_jpeg_decode() {
+    let bytes = fixture();
+    let mut header = Header::parse(&bytes).unwrap();
+    header.content = 0;
+    header.width = 4096;
+    header.height = 4096;
+    assert!(
+        matches!(
+            pcx_blp::decode_jpeg(&bytes, &header, 0),
+            Err(Error::Unsupported(msg)) if msg.contains("budget")
+        ),
+        "4096x4096 RGBA must refuse under MAX_DECODED_RGBA_BYTES"
+    );
+}
+
+#[test]
 fn dimension_work_is_bounded_without_changing_halving() {
     let bytes = fixture();
     let mut header = Header::parse(&bytes).unwrap();
