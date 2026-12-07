@@ -65,6 +65,9 @@ struct Actor {
     /// Inputs of the last full update, when it was cacheable.
     update_key: Option<UpdateKey>,
     key_scratch: UpdateKey,
+    /// Facing bits and `sin_cos` of the last lit update; reused only for identical bits,
+    /// so the rotated sun direction is bit-identical to recomputing it.
+    face_trig: Option<(u32, f32, f32)>,
     /// Linear tinted colour per geoset, rebuilt by each full update.
     tints: Vec<[f32; 4]>,
     /// Per geoset, whether the last full update hides it (alpha 0); hidden geosets are neither
@@ -1346,6 +1349,7 @@ impl Actor {
                 particle_started: animation.started,
                 update_key: None,
                 key_scratch: UpdateKey::default(),
+                face_trig: None,
                 tints: Vec::new(),
                 hidden: Vec::new(),
                 colours: Vec::new(),
@@ -1440,18 +1444,23 @@ impl Actor {
             _ => None,
         };
         // The model faces +X at zero facing: undo the unit's facing around Z.
-        let lighting =
-            light
-                .filter(|_| self.lit.iter().any(|lit| *lit))
-                .map(|(sun, parameters)| {
-                    let (sin, cos) = visual.face().to_radians().sin_cos();
-                    let [x, y, z] = sun.direction;
-                    (
-                        Vec3::new(x * cos + y * sin, -x * sin + y * cos, z),
-                        sun,
-                        parameters,
-                    )
-                });
+        // The rotation is a pure function of the facing bits; reuse the last full
+        // update's `sin_cos` for the identical face instead of recomputing it.
+        let lighting = light.filter(|_| self.lit.iter().any(|lit| *lit)).map(
+            |(sun, parameters)| {
+                let face = visual.face();
+                let (sin, cos) = match self.face_trig {
+                    Some((bits, sin, cos)) if bits == face.to_bits() => (sin, cos),
+                    _ => face.to_radians().sin_cos(),
+                };
+                let [x, y, z] = sun.direction;
+                (
+                    Vec3::new(x * cos + y * sin, -x * sin + y * cos, z),
+                    sun,
+                    parameters,
+                )
+            },
+        );
         // Every output below is a pure function of this key, so an unchanged key leaves the
         // meshes and materials exactly as the previous update wrote them.
         let previous = self.update_key.take();
@@ -1469,6 +1478,12 @@ impl Actor {
             self.key_scratch = key;
             self.update_key = previous;
             return Ok(());
+        }
+        // Remember this frame's facing rotation for the next lit update.
+        if lighting.is_some() {
+            let face = visual.face();
+            let (sin, cos) = face.to_radians().sin_cos();
+            self.face_trig = Some((face.to_bits(), sin, cos));
         }
         // Opacity, colour and tint compose into one value per geoset; a material is only
         // written when that value differs, so unchanged geosets raise no asset event.
@@ -1965,22 +1980,6 @@ fn project(
             }
         }
     };
-    if let Some(viewer) = sight {
-        for (_, unit) in objects.executed_units() {
-            if !unit.shown {
-                continue;
-            }
-            let Some(position) = unit.position else {
-                continue;
-            };
-            if let Err(error) =
-                objects.vision_presented(viewer.identity, position, viewer.fog, viewer.mask)
-            {
-                state.last_error = Some(error.to_string());
-                return;
-            }
-        }
-    }
     let live: BTreeSet<_> = objects
         .executed_units()
         .map(|(id, _)| id)

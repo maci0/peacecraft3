@@ -332,6 +332,17 @@ pub(crate) fn gesture_input(
     }
 }
 
+/// Unit-circle offsets at `FOOTPRINT_SAMPLES` steps, computed once. Each pair is the
+/// `sin_cos` of the angle the unhoisted loop formed for that step, so points are unchanged.
+static FOOTPRINT_UNIT: std::sync::LazyLock<[(f32, f32); FOOTPRINT_SAMPLES]> =
+    std::sync::LazyLock::new(|| {
+        std::array::from_fn(|step| {
+            let angle = step as f32 / FOOTPRINT_SAMPLES as f32 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            (cos, sin)
+        })
+    });
+
 /// Projects one unit's selection circle to the screen through `project`.
 fn footprint(
     centre: [f32; 2],
@@ -340,12 +351,8 @@ fn footprint(
     project: impl Fn(Vec3) -> Option<Vec2>,
 ) -> Option<Rect> {
     let mut bounds: Option<Rect> = None;
-    for step in 0..FOOTPRINT_SAMPLES {
-        let angle = step as f32 / FOOTPRINT_SAMPLES as f32 * std::f32::consts::TAU;
-        let point = [
-            centre[0] + radius * angle.cos(),
-            centre[1] + radius * angle.sin(),
-        ];
+    for &(cos, sin) in FOOTPRINT_UNIT.iter() {
+        let point = [centre[0] + radius * cos, centre[1] + radius * sin];
         let Some(z) = height(point) else { continue };
         let Some(screen) = project(Vec3::new(point[0], z, -point[1])) else {
             continue;

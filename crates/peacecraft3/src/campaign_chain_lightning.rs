@@ -229,7 +229,11 @@ fn styles(bytes: &[u8]) -> Result<Vec<Style>, String> {
     Ok(rows)
 }
 
-pub(super) fn ribbon(from: [f32; 3], to: [f32; 3], width: f32) -> Result<[[f32; 3]; 4], String> {
+pub(super) fn ribbon(
+    from: [f32; 3],
+    to: [f32; 3],
+    width: f32,
+) -> Result<([[f32; 3]; 4], f32), String> {
     let delta = [to[0] - from[0], to[2] - from[2]];
     let length = (delta[0] * delta[0] + delta[1] * delta[1]).sqrt();
     if !(length.is_finite() && length > 0. && width.is_finite() && width > 0.) {
@@ -246,7 +250,10 @@ pub(super) fn ribbon(from: [f32; 3], to: [f32; 3], width: f32) -> Result<[[f32; 
             point[2] + side[1] * sign,
         ]
     };
-    Ok([lift(from, -1.), lift(from, 1.), lift(to, 1.), lift(to, -1.)])
+    Ok((
+        [lift(from, -1.), lift(from, 1.), lift(to, 1.), lift(to, -1.)],
+        length,
+    ))
 }
 
 fn ribbon_mesh(corners: [[f32; 3]; 4], repeat: f32) -> Mesh {
@@ -281,14 +288,10 @@ pub(super) fn draw(
         if bolt.owned.is_some() {
             continue;
         }
-        let Ok(corners) = ribbon(bolt.from, bolt.to, bolt.width) else {
+        let Ok((corners, length)) = ribbon(bolt.from, bolt.to, bolt.width) else {
             continue;
         };
-        let repeat = {
-            let dx = bolt.to[0] - bolt.from[0];
-            let dz = bolt.to[2] - bolt.from[2];
-            (dx * dx + dz * dz).sqrt() / bolt.tex_scale
-        };
+        let repeat = length / bolt.tex_scale;
         let mesh = ribbon_mesh(corners, repeat);
         use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
         let mut image = Image::new(
@@ -398,7 +401,8 @@ mod tests {
 
     #[test]
     fn the_ribbon_is_the_segment_widened_by_the_row() {
-        let corners = ribbon([0., 1., 0.], [10., 1., 0.], 12.).unwrap();
+        let (corners, length) = ribbon([0., 1., 0.], [10., 1., 0.], 12.).unwrap();
+        assert_eq!(length, 10.);
         assert_eq!(corners[0][0], 0.);
         assert_eq!(corners[1][0], 0.);
         assert!((corners[0][2] + 6.).abs() < 1e-4, "{corners:?}");
@@ -428,7 +432,7 @@ mod tests {
 
     #[test]
     fn the_row_color_is_not_also_stored_on_the_mesh() {
-        let corners = ribbon([0., 0., 0.], [4., 0., 0.], 2.).unwrap();
+        let (corners, _length) = ribbon([0., 0., 0.], [4., 0., 0.], 2.).unwrap();
         let mesh = super::ribbon_mesh(corners, 1.);
         assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
     }
