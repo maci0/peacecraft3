@@ -73,10 +73,13 @@ fn layer_base_at(slot: u32) -> u32 {
 fn sample_selector(packed: u32, uv: vec2<f32>) -> vec4<f32> {
     let slot = packed & 31u;
     let empty = slot == 17u;
-    let safe = select(slot, 0u, empty);
-    let layer = layer_base_at(safe) + (packed >> 5u);
-    let color = textureSample(ground_texture, ground_sampler, uv, layer);
-    return select(color, vec4<f32>(0.0), empty);
+    // Empty slot: no fetch. Selectors are flat per-primitive, so this branch is
+    // uniform per thread; the fallback layer is only for the discarded result.
+    if empty {
+        return vec4<f32>(0.0);
+    }
+    let layer = layer_base_at(slot) + (packed >> 5u);
+    return textureSample(ground_texture, ground_sampler, uv, layer);
 }
 
 fn over(above: vec4<f32>, below: vec4<f32>) -> vec4<f32> {

@@ -361,8 +361,13 @@ pub fn spawn_backgrounds_on(
         )
         .map_err(|e| format!("{}: {e}", plan.source))?;
         for (_, _, material) in &geosets.bound {
-            if let Some(mut authored) = materials.get_mut(material) {
-                // NOSHADING on the authored frame: the geosets draw without lighting.
+            // NOSHADING on the authored frame: the geosets draw without lighting.
+            // Write only on change: DerefMut queues Modified (GPU re-upload).
+            if materials
+                .get(material)
+                .is_some_and(|authored| authored.base.unlit != plan.unlit)
+                && let Some(mut authored) = materials.get_mut(material)
+            {
                 authored.base.unlit = plan.unlit;
             }
             handles.materials.push(material.clone());

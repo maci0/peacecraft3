@@ -914,15 +914,35 @@ fn advance(
         &mut assets.materials,
     )
     .map_err(|e| e.to_string())?;
-    for (_, _, handle) in &scene.geosets.bound {
-        if let Some(mut material) = assets.materials.get_mut(handle) {
-            let c = material.base.base_color.to_linear();
-            material.base.base_color = Color::linear_rgba(
-                c.red * scene.plan.tint[0],
-                c.green * scene.plan.tint[1],
-                c.blue * scene.plan.tint[2],
-                c.alpha,
-            );
+    // Tint is fixed per plan; derive the wanted colour from the authored
+    // geoset colour (as apply_geoset_colour does) instead of multiplying the
+    // resident colour again each frame, which compounded and re-uploaded.
+    for (geoset, _, handle) in &scene.geosets.bound {
+        let Some(current) = assets.materials.get(handle) else {
+            continue;
+        };
+        let rgb = scene
+            .plan
+            .opacity
+            .sample_material_colour(*geoset, frame, elapsed)
+            .expect("validated colour sample");
+        let authored = model_scene::checked_geoset_colour(
+            *geoset,
+            rgb,
+            current.base.base_color.alpha(),
+        )
+        .expect("validated representable colour");
+        let c = authored.to_linear();
+        let wanted = Color::linear_rgba(
+            c.red * scene.plan.tint[0],
+            c.green * scene.plan.tint[1],
+            c.blue * scene.plan.tint[2],
+            c.alpha,
+        );
+        if current.base.base_color != wanted {
+            if let Some(mut material) = assets.materials.get_mut(handle) {
+                material.base.base_color = wanted;
+            }
         }
     }
     scene.plan.lighting.apply(

@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(decoded.image.texture_descriptor.mip_level_count, 2);
         assert_eq!(
             decoded.image.texture_descriptor.format,
-            TextureFormat::Rgba8Unorm
+            TextureFormat::Rgba8UnormSrgb
         );
         let data = decoded.image.data.unwrap();
         assert_eq!(&data[256..260], &[0, 0, 255, 255]);
