@@ -223,3 +223,20 @@ fn stored_container_rejects_oversized_vers_payload() {
         assert_eq!(Mdlx::parse(&bytes).unwrap().version, 1800);
     }
 }
+#[test]
+fn stored_container_rejects_oversized_model() {
+    let mut d = Vec::new();
+    d.extend_from_slice(b"MDLX");
+    d.extend_from_slice(b"VERS");
+    d.extend_from_slice(&4u32.to_le_bytes());
+    d.extend_from_slice(&1800u32.to_le_bytes());
+    while d.len() <= pcx_mdl::MAX_MODEL_BYTES {
+        d.extend_from_slice(b"PTYP");
+        d.extend_from_slice(&0u32.to_le_bytes());
+    }
+    assert!(pcx_mdl::Mdlx::parse(&d).is_err());
+    assert!(matches!(
+        Mdlx::parse_stored_v1800(&d),
+        Err(Error::ChunkOverruns { .. })
+    ));
+}

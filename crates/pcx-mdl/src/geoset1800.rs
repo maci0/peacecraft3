@@ -1,5 +1,5 @@
 //! Stored HD streams only; the classic/SD mesh reader keeps its typed refusal.
-use super::{Chunk, Error, Geoset, MAGIC, Mdlx, read_u32, tag};
+use super::{Chunk, Error, Geoset, MAGIC, MAX_MODEL_BYTES, Mdlx, read_u32, tag};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredGeosetBlock<'a> {
@@ -97,6 +97,13 @@ impl Mdlx {
     /// Checked import policy requires one VERS payload of exactly four bytes;
     /// this is not a claim about native malformed-envelope rejection.
     pub fn parse_stored_v1800(data: &[u8]) -> Result<Self, Error> {
+        if data.len() > MAX_MODEL_BYTES {
+            return Err(Error::ChunkOverruns {
+                tag: "MDLX".into(),
+                size: data.len(),
+                left: MAX_MODEL_BYTES,
+            });
+        }
         let magic: [u8; 4] = span(data, 0, 4, "magic")?.try_into().unwrap();
         if &magic != MAGIC {
             return Err(Error::BadMagic(magic));
