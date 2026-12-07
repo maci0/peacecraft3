@@ -15,6 +15,8 @@ const ENTANGLE_RANGE: &str = "600";
 const SENTINEL_RANGE: &str = "800";
 const SENTINEL_SIGHT: &str = "900";
 const SENTINEL_OWLS: &str = "2";
+/// One past `i32::MAX` as a float: a saturating cast would grant i32::MAX charges.
+const SENTINEL_OWLS_OVERFLOW: &str = "2147483648";
 
 const MAP: &str = r#"
 globals
@@ -57,7 +59,7 @@ fn sylk(headers: &[&str], rows: &[Vec<String>]) -> Vec<u8> {
     text.into_bytes()
 }
 
-fn tables() -> DefaultTables {
+fn tables_with_owls(owls: &str) -> DefaultTables {
     let headers = [
         "alias",
         "code",
@@ -101,7 +103,7 @@ fn tables() -> DefaultTables {
             &[
                 ("Rng1", SENTINEL_RANGE),
                 ("DataB1", SENTINEL_SIGHT),
-                ("DataD1", SENTINEL_OWLS),
+                ("DataD1", owls),
                 ("targs1", "tree,vuln,invu"),
             ],
         ),
@@ -274,6 +276,11 @@ fn open() -> (Vm, [HandleId; 5]) {
 }
 
 fn open_with_clock(clock: bool) -> (Vm, [HandleId; 5]) {
+    open_with_owls(clock, SENTINEL_OWLS)
+}
+
+fn open_with_owls(clock: bool, owls: &str) -> (Vm, [HandleId; 5]) {
+    let tables = tables_with_owls(owls);
     let (registry, activity) = super::activity::rules_with_load();
     let (hero_rules, combat_rules) = hero_rules();
     let mut fields = hero_fields("STR");
@@ -331,9 +338,9 @@ fn open_with_clock(clock: bool) -> (Vm, [HandleId; 5]) {
         placement_rules,
         |h| h,
     )
-    .with_resource_amounts(Arc::new(tables()))
+    .with_resource_amounts(Arc::new(tables_with_owls(owls)))
     .unwrap()
-    .with_militia_ability(&tables(), &ability_overlay)
+    .with_militia_ability(&tables, &ability_overlay)
     .unwrap()
     .with_player_abilities(16)
     .unwrap()
@@ -353,7 +360,7 @@ fn open_with_clock(clock: bool) -> (Vm, [HandleId; 5]) {
     .unwrap()
     .with_unit_effects()
     .unwrap()
-    .with_hero_skills(tables(), origin, ability_overlay, hero_rules, hero_budget)
+    .with_hero_skills(tables, origin, ability_overlay, hero_rules, hero_budget)
     .unwrap();
     h.admit_unit_activity(activity, 65536).unwrap();
     h.native("SetRandomSeed", &[Value::Int(7)]).unwrap();
@@ -706,6 +713,16 @@ fn a_sentinel_owl_ends_when_its_tree_loses_life() {
         .unwrap();
     assert_eq!(vm.host().inner.sentinel_owls().count(), 1);
     vm.host().inner.damage_destructable(tree, 1.0).unwrap();
+    assert_eq!(vm.host().inner.sentinel_owls().count(), 0);
+}
+
+#[test]
+fn sentinel_charge_count_above_i32_max_is_refused_not_saturated() {
+    let (mut vm, _) = open_with_owls(false, SENTINEL_OWLS_OVERFLOW);
+    let caster = global_unit(&vm, "S");
+    let tree = tree_at(&mut vm, NEAR_TREE);
+    let error = issue_target(&mut vm, caster, "sentinel", tree).unwrap_err();
+    assert!(error.contains("charge count range"), "{error}");
     assert_eq!(vm.host().inner.sentinel_owls().count(), 0);
 }
 

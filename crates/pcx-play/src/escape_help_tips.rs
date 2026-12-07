@@ -542,11 +542,15 @@ pub struct TextAreaView {
 
 impl TextAreaView {
     pub fn new(total_lines: usize, area_height: f32, line_height: f32) -> Self {
-        let visible = if line_height > 0.0 && area_height > 0.0 {
+        // Cap the fit at the line count: every consumer (max_offset,
+        // visible_range, needs_scrollbar) treats a larger fit identically,
+        // and an uncapped ratio saturates float-to-usize casts downstream.
+        let fit = if line_height > 0.0 && area_height > 0.0 {
             ((area_height / line_height).floor() as usize).max(1)
         } else {
             1
         };
+        let visible = fit.min(total_lines.max(1));
         Self {
             total_lines,
             offset_lines: 0,
@@ -559,20 +563,23 @@ impl TextAreaView {
     }
 
     pub fn scroll_by(&mut self, delta: i32) {
-        let max = self.max_offset() as i32;
-        let next = (self.offset_lines as i32 + delta).clamp(0, max);
+        // `as i32` on a huge line count wraps negative and `clamp` would
+        // panic; saturate the working range at i32::MAX instead.
+        let max = self.max_offset().min(i32::MAX as usize) as i32;
+        let current = self.offset_lines.min(i32::MAX as usize) as i32;
+        let next = current.saturating_add(delta).clamp(0, max);
         self.offset_lines = next as usize;
     }
 
     pub fn page_by(&mut self, pages: i32) {
-        let step = (self.visible_lines as i32).saturating_mul(pages);
+        let step = (self.visible_lines.min(i32::MAX as usize) as i32).saturating_mul(pages);
         self.scroll_by(step);
     }
 
     /// The `[start, end)` line range to paint (clipped to the area).
     pub fn visible_range(&self) -> (usize, usize) {
         let start = self.offset_lines.min(self.total_lines);
-        let end = (start + self.visible_lines).min(self.total_lines);
+        let end = start.saturating_add(self.visible_lines).min(self.total_lines);
         (start, end)
     }
 
@@ -968,5 +975,24 @@ mod tests {
         let flat = TextAreaView::new(3, 0.264, 0.015);
         assert!(!flat.needs_scrollbar());
         assert_eq!(flat.visible_range(), (0, 3));
+    }
+
+    #[test]
+    fn scroll_view_never_wraps_on_extreme_line_counts() {
+        // The fit ratio can saturate the float-to-usize cast; the view must
+        // cap to the line count so scroll_by/visible_range cannot wrap or
+        // panic in clamp, whatever the inputs.
+        let huge = TextAreaView::new(usize::MAX, 1e30, 1e-30);
+        assert_eq!(huge.visible_lines, usize::MAX);
+        assert_eq!(huge.max_offset(), 0);
+        assert_eq!(huge.visible_range(), (0, usize::MAX));
+        let mut huge = huge;
+        huge.scroll_by(-1);
+        assert_eq!(huge.offset_lines, 0);
+        huge.page_by(1);
+        assert_eq!(huge.offset_lines, 0);
+        let tiny = TextAreaView::new(10, 1e-30, 1e30);
+        assert_eq!(tiny.visible_lines, 1);
+        assert_eq!(tiny.visible_range(), (0, 1));
     }
 }

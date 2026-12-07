@@ -134,7 +134,15 @@ impl ObjectHost {
             )));
         }
         // The level hook (`0xc4d230`) loads the charge count as DataD truncated toward zero.
-        let charges = number(CHARGES_STEM, FieldKind::Int)?.trunc() as i32;
+        // Saturating `as i32` would turn DataD >= 2^31 into i32::MAX charges;
+        // refuse out-of-range counts instead (finite, nonnegative already checked).
+        let raw = number(CHARGES_STEM, FieldKind::Int)?;
+        if raw >= 2147483648.0 {
+            return Err(self.sentinel_error(format!(
+                "sentinel {CHARGES_STEM}{rank} exceeds the native charge count range"
+            )));
+        }
+        let charges = raw.trunc() as i32;
         let left = *self
             .sentinels
             .charges
