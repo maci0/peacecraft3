@@ -38,8 +38,27 @@ def new_captures(before, now):
 
 
 def snapshot_captures(directory):
-    return {str(path): (path.stat().st_mtime, path.stat().st_size)
-            for path in Path(directory).glob('*.rgp')}
+    captures = {}
+    for path in Path(directory).glob('*.rgp'):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue  # vanished between glob and stat: no capture to report
+        captures[str(path)] = (stat.st_mtime, stat.st_size)
+    return captures
+
+
+def await_captures(before, directory, *, timeout=10.0, interval=0.25,
+                   snapshot=snapshot_captures, monotonic=time.monotonic, sleep=time.sleep):
+    """Poll until a new capture appears; RADV writes asynchronously, so one
+    snapshot at app exit can miss a capture still being written."""
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        found = new_captures(before, snapshot(directory))
+        if found:
+            return found
+        sleep(interval)
+    return new_captures(before, snapshot(directory))
 
 
 def capture_verdict(app_returncode, before, after):
@@ -78,13 +97,10 @@ def main():
         before = snapshot_captures('/tmp')
         (OUTPUT / 'rgp-trigger').touch()
         # RADV writes asynchronously; a missing file means no capture happened.
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            found = new_captures(before, snapshot_captures('/tmp'))
-            if found:
-                print(f"RADV capture written: {', '.join(sorted(found))}")
-                return 0
-            time.sleep(0.25)
+        found = await_captures(before, '/tmp')
+        if found:
+            print(f"RADV capture written: {', '.join(sorted(found))}")
+            return 0
         print('no .rgp capture appeared in /tmp within 10s; '
               'is a RADV Vulkan program running under profile.py gpu?', file=sys.stderr)
         return 1
@@ -115,7 +131,8 @@ def main():
         print('HIP/HSA compute trace, not a wgpu Vulkan graphics trace.', flush=True)
     returncode = subprocess.run(command, env=environment, cwd=ROOT).returncode
     if args.mode == 'gpu':
-        verdict = capture_verdict(returncode, gpu_before, snapshot_captures('/tmp'))
+        after = await_captures(gpu_before, '/tmp') if returncode == 0 else snapshot_captures('/tmp')
+        verdict = capture_verdict(returncode, gpu_before, after)
         if verdict == 1 and returncode == 0:
             print('app exited cleanly but no capture was written in /tmp; '
                   'not a successful capture', file=sys.stderr)

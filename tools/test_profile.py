@@ -33,6 +33,34 @@ class CaptureDetectionTests(unittest.TestCase):
     def test_disappearing_captures_are_not_new(self):
         self.assertEqual(profile.new_captures({'/tmp/old.rgp': (1.0, 10)}, {}), set())
 
+    def test_snapshot_skips_files_that_vanish_before_stat(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'gone.rgp').symlink_to(Path(tmp, 'missing-target'))
+            Path(tmp, 'a.rgp').write_bytes(b'x')
+            snapshot = profile.snapshot_captures(tmp)
+            self.assertEqual(list(snapshot), [str(Path(tmp, 'a.rgp'))])
+
+    def test_await_captures_waits_for_a_late_async_write(self):
+        snapshots = iter([{}, {}, {'/tmp/a.rgp': (1.0, 10)}])
+        now = [0.0]
+        found = profile.await_captures(
+            {}, '/tmp', timeout=10.0, interval=0.25,
+            snapshot=lambda directory: next(snapshots),
+            monotonic=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        self.assertEqual(found, {'/tmp/a.rgp'})
+        self.assertEqual(profile.capture_verdict(0, {}, {'/tmp/a.rgp': (1.0, 10)}), 0)
+
+    def test_await_captures_times_out_without_a_capture(self):
+        now = [0.0]
+        found = profile.await_captures(
+            {}, '/tmp', timeout=1.0, interval=0.25,
+            snapshot=lambda directory: {'/tmp/a.rgp': (1.0, 0)},
+            monotonic=lambda: now[0],
+            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        self.assertEqual(found, set())
+
     def test_snapshot_captures_of_empty_directory_is_empty(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
