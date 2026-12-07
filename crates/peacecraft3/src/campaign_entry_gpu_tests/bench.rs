@@ -17,7 +17,11 @@ use bevy::{
     },
     pbr::{RenderMaterialInstances, RenderMeshInstances, StandardMaterial},
     prelude::*,
-    render::{RenderApp, render_resource::PollType, renderer::RenderDevice},
+    render::{
+        RenderApp,
+        render_resource::PollType,
+        renderer::{RenderAdapterInfo, RenderDevice},
+    },
 };
 mod budget;
 mod spans;
@@ -695,11 +699,24 @@ impl Harness {
                     .clone(),
             ]
         };
+        // Report identity only: no budget compares across adapters, so this
+        // keys the summary without changing any stored counter.
+        let adapter = app.world().get_resource::<RenderAdapterInfo>().map(|info| {
+            serde_json::json!({
+                "name": info.name,
+                "backend": format!("{:?}", info.backend),
+                "device_type": format!("{:?}", info.device_type),
+                "driver": info.driver,
+                "driver_info": info.driver_info,
+                "device_pci_bus_id": info.device_pci_bus_id,
+            })
+        });
         let summary = serde_json::json!({
             "workload": WORKLOAD,
             "step_seconds": STEP_SECONDS,
             "frames_per_phase": FRAMES,
             "campaign_seed": 1,
+            "adapter": adapter,
             "phases": self.phases,
             "subsystem_errors": errors,
             "scope": "Counted work inside App::update with software Vulkan and no window; wall time and rasterizer work are not counted",

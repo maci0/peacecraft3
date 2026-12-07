@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / '.scratch/profiles'
@@ -26,6 +27,15 @@ def probe(command):
                 'output': (result.stdout + result.stderr).strip()[:4000]}
     except (OSError, subprocess.TimeoutExpired) as error:
         return {'available': False, 'error': str(error)}
+
+
+def new_captures(before, now):
+    """RADV captures written since `before`: paths whose mtime changed or that are new."""
+    return {path for path, mtime in now.items() if before.get(path) != mtime}
+
+
+def snapshot_captures(directory):
+    return {str(path): path.stat().st_mtime for path in Path(directory).glob('*.rgp')}
 
 
 def doctor():
@@ -52,9 +62,19 @@ def main():
         return 0
     OUTPUT.mkdir(parents=True, exist_ok=True)
     if args.mode == 'trigger':
+        before = snapshot_captures('/tmp')
         (OUTPUT / 'rgp-trigger').touch()
-        print('Requested RADV capture; the driver writes .rgp files to /tmp.')
-        return 0
+        # RADV writes asynchronously; a missing file means no capture happened.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            found = new_captures(before, snapshot_captures('/tmp'))
+            if found:
+                print(f"RADV capture written: {', '.join(sorted(found))}")
+                return 0
+            time.sleep(0.25)
+        print('no .rgp capture appeared in /tmp within 10s; '
+              'is a RADV Vulkan program running under profile.py gpu?', file=sys.stderr)
+        return 1
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         parser.error('provide an application after --')

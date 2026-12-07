@@ -33,10 +33,15 @@ impl Plugin for PerformanceOverlayPlugin {
             .add_systems(Update, (toggle, refresh, debug::refresh).chain())
             .add_systems(PostUpdate, fit_debug.after(bevy::ui::UiSystems::Layout));
         #[cfg(feature = "profile-gpu")]
-        app.add_plugins((
-            bevy::render::diagnostic::RenderDiagnosticsPlugin,
-            bevy::diagnostic::LogDiagnosticsPlugin::default(),
-        ));
+        {
+            // GPU diagnostics are keyed to the adapter that answered; log it
+            // once so a diagnostic log can be told from another device/driver.
+            app.add_systems(Startup, log_adapter_identity);
+            app.add_plugins((
+                bevy::render::diagnostic::RenderDiagnosticsPlugin,
+                bevy::diagnostic::LogDiagnosticsPlugin::default(),
+            ));
+        }
     }
 }
 
@@ -53,6 +58,28 @@ impl Default for OverlayState {
             visible: false,
             refresh: Timer::from_seconds(0.25, TimerMode::Repeating),
             history: History::default(),
+        }
+    }
+}
+
+#[cfg(feature = "profile-gpu")]
+fn log_adapter_identity(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>) {
+    match adapter {
+        Some(info) => {
+            bevy::log::info!(
+                "gpu-diagnostics adapter: name={} backend={:?} device_type={:?} driver={} driver_info={} pci={}",
+                info.name,
+                info.backend,
+                info.device_type,
+                info.driver,
+                info.driver_info,
+                info.device_pci_bus_id,
+            );
+        }
+        None => {
+            bevy::log::warn!(
+                "gpu-diagnostics enabled but no render adapter reported; timings are unkeyed"
+            );
         }
     }
 }
