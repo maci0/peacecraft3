@@ -670,6 +670,14 @@ isoImport.addEventListener('click', async () => {
   }
 });
 
+// Intro cinematic module registers peacecraft3Intro on first use only.
+// The menu cannot be opened until glue art finishes below, so deferring this
+// 3.3 KB module off the parse path costs nothing; a load failure is logged
+// and the WASM intro guard treats the missing namespace as finished.
+if (!demoOnly) {
+  import('./intro.js').catch(error => fail('intro module', error));
+}
+
 // Expose initialized APIs and attach controls before the larger scene assets
 // arrive. Each renderer waits for its own required bytes in the memory store.
 if (demoOnly) { isoState(false); document.getElementById('self').disabled = false; }
