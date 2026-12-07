@@ -62,6 +62,8 @@ struct Shot {
     requested: bool,
     /// The save attempt and pixel analysis have completed.
     saved: bool,
+    /// Pixel check failed; process must exit nonzero.
+    failed: bool,
 }
 
 fn main() -> ExitCode {
@@ -106,8 +108,8 @@ fn main() -> ExitCode {
         tex_paths
     );
 
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
             // A headless capture must not require a window.
             primary_window: None,
             // `exit_on_all_closed` (WindowPlugin's default) ends the run on
@@ -121,6 +123,7 @@ fn main() -> ExitCode {
             image: Handle::default(),
             requested: false,
             saved: false,
+            failed: false,
         })
         .insert_resource(Scene {
             model,
@@ -130,10 +133,14 @@ fn main() -> ExitCode {
             textures,
         })
         .add_systems(Startup, spawn)
-        .add_systems(Update, save_when_ready)
-        .run();
+        .add_systems(Update, save_when_ready);
+    app.run();
 
-    ExitCode::SUCCESS
+    if app.world().get_resource::<Shot>().is_some_and(|s| s.failed) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 #[derive(Resource)]
@@ -330,6 +337,15 @@ fn save_when_ready(
 fn captured(screenshot: On<ScreenshotCaptured>, mut shot: ResMut<Shot>) {
     let image = &screenshot.image;
     let data = image.data.as_deref().unwrap_or_default();
+    let expected = (image.width() as usize)
+        .checked_mul(image.height() as usize)
+        .and_then(|pixels| pixels.checked_mul(4));
+    if data.len() < expected.unwrap_or(usize::MAX) {
+        eprintln!("capture: readback {} bytes, expected at least {:?}", data.len(), expected);
+        shot.failed = true;
+        shot.saved = true;
+        return;
+    }
     let path = Path::new("/tmp/opencode/capture.png");
     if let Err(e) = image::save_buffer(
         path,
@@ -339,10 +355,14 @@ fn captured(screenshot: On<ScreenshotCaptured>, mut shot: ResMut<Shot>) {
         image::ColorType::Rgba8,
     ) {
         eprintln!("save {path:?}: {e}");
-    } else {
-        println!("wrote {}", path.display());
+        shot.failed = true;
+        shot.saved = true;
+        return;
     }
-    analyze(data);
+    println!("wrote {}", path.display());
+    if !analyze(data) {
+        shot.failed = true;
+    }
     shot.saved = true;
 }
 
@@ -350,7 +370,7 @@ fn captured(screenshot: On<ScreenshotCaptured>, mut shot: ResMut<Shot>) {
 ///
 /// This is the "look at it" step: coverage, colour spread, and a coarse
 /// row-profile so a silhouette can be recognised from numbers alone.
-fn analyze(data: &[u8]) {
+fn analyze(data: &[u8]) -> bool {
     let n = (WIDTH * HEIGHT) as usize;
     let pixels = &data[..n * 4];
     let mut covered = 0usize;
@@ -400,6 +420,13 @@ fn analyze(data: &[u8]) {
         let bar = "#".repeat((v / (step as u32 * 40)).min(60) as usize);
         println!("  y{y:>3} {v:>10} {bar}");
     }
-    assert!(lit > 200, "almost nothing rendered ({lit} lit pixels)");
-    assert_eq!(covered, n, "the buffer is not fully opaque");
+    if lit <= 200 {
+        eprintln!("capture: almost nothing rendered ({lit} lit pixels)");
+        return false;
+    }
+    if covered != n {
+        eprintln!("capture: buffer is not fully opaque ({covered}/{n})");
+        return false;
+    }
+    true
 }

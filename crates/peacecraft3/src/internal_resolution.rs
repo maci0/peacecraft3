@@ -129,7 +129,18 @@ struct Companions<'w, 's> {
     >,
 }
 
-fn world_viewport(frame: [f32; 4], size: UVec2) -> bevy::camera::Viewport {
+fn world_viewport(frame: [f32; 4], size: UVec2) -> Option<bevy::camera::Viewport> {
+    if size.min_element() == 0
+        || !frame.iter().all(|v| v.is_finite())
+        || frame[0] < 0.
+        || frame[1] < 0.
+        || frame[2] <= 0.
+        || frame[3] <= 0.
+        || frame[0] + frame[2] > 1.
+        || frame[1] + frame[3] > 1.
+    {
+        return None;
+    }
     let edge = |fraction: f32, extent: u32| {
         (fraction * extent as f32).round().clamp(0., extent as f32) as u32
     };
@@ -138,11 +149,15 @@ fn world_viewport(frame: [f32; 4], size: UVec2) -> bevy::camera::Viewport {
         edge(frame[0] + frame[2], size.x),
         edge(frame[1] + frame[3], size.y),
     );
-    bevy::camera::Viewport {
-        physical_position: start,
-        physical_size: (end - start).max(UVec2::ONE),
-        ..default()
+    let physical_size = end.checked_sub(start)?;
+    if physical_size.min_element() == 0 {
+        return None;
     }
+    Some(bevy::camera::Viewport {
+        physical_position: start,
+        physical_size,
+        ..default()
+    })
 }
 
 fn sync(
@@ -179,11 +194,22 @@ fn sync(
                 .filter(|p| p.scene == entity)
                 .map_or(target.as_ref(), |p| &p.output)
                 .clone();
+            'viewport: {
             if let Some((size, _)) = targets
                 .size(&output)
                 .filter(|(size, _)| size.min_element() > 0)
             {
-                let viewport = normal.then(|| world_viewport(frame, size));
+                let viewport = if normal {
+                    match world_viewport(frame, size) {
+                        Some(v) => Some(v),
+                        None => {
+                            warn!("Internal resolution: invalid world frame {frame:?}. Keeping prior viewport.");
+                            break 'viewport;
+                        }
+                    }
+                } else {
+                    None
+                };
                 camera.clear_color = bevy::camera::ClearColorConfig::None;
                 if let Some(pass) = state.pass.as_mut().filter(|p| p.scene == entity) {
                     pass.viewport = viewport.clone();
@@ -215,6 +241,7 @@ fn sync(
                     camera.is_active = true;
                     *target = output;
                 }
+            }
             }
         }
     } else if let Some(clear) = state.clear
@@ -405,13 +432,32 @@ mod tests {
     #[test]
     fn source_world_frame_scales_both_edges_without_losing_the_display_origin() {
         for size in [UVec2::new(800, 600), UVec2::new(1600, 1200)] {
-            let v = world_viewport([0.025, 0.05, 0.95, 0.7], size);
+            let v = world_viewport([0.025, 0.05, 0.95, 0.7], size).unwrap();
             assert_eq!(v.physical_position, UVec2::new(size.x / 40, size.y / 20));
             assert_eq!(
                 v.physical_size,
                 UVec2::new(size.x * 19 / 20, size.y * 7 / 10)
             );
         }
+    }
+
+    #[test]
+    fn world_viewport_rejects_degenerate_frames_instead_of_forcing_one_pixel() {
+        for frame in [
+            [f32::NAN, 0., 1., 1.],
+            [0., 0., 0., 1.],
+            [0., 0., 1., 0.],
+            [-0.1, 0., 1.2, 1.],
+            [0., -0.1, 1., 1.2],
+            [0.9, 0.9, 0.2, 0.2],
+            [0., 0., 1., f32::INFINITY],
+        ] {
+            assert!(world_viewport(frame, UVec2::new(800, 600)).is_none(), "{frame:?}");
+        }
+        assert!(world_viewport([0., 0., 1., 1.], UVec2::ZERO).is_none());
+        let v = world_viewport([0., 0., 1., 1.], UVec2::new(800, 600)).unwrap();
+        assert_eq!(v.physical_position, UVec2::ZERO);
+        assert_eq!(v.physical_size, UVec2::new(800, 600));
     }
 
     #[test]
