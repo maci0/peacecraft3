@@ -197,6 +197,9 @@ fn literals_and_equality_use_the_bound_data_and_preserve_distinct_operators() {
         "-1.0",
         ".",
         "1.00000000000000000000000000000000000000000000000000000000000000000",
+        "2147483648.0",
+        "9999999999.0",
+        "0.9999999999",
     ] {
         assert!(p.literal(text).is_err(), "{text}");
     }

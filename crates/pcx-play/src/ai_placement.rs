@@ -661,7 +661,9 @@ impl<'a> Grid<'a> {
     #[cfg(feature = "test-fixtures")]
     pub fn diagnostic_cell(&self, point: [f32; 2]) -> Option<([i32; 2], i8)> {
         let cell = std::array::from_fn(|axis| {
-            ((point[axis] - self.origin[axis]) / self.rules.step) as i32
+            // Floor, not truncation: a point left of the raster must not
+            // alias into cell 0.
+            ((point[axis] - self.origin[axis]) / self.rules.step).floor() as i32
         });
         let width = self.rules.width as i32;
         if point.iter().any(|v| !v.is_finite())
@@ -678,7 +680,9 @@ impl<'a> Grid<'a> {
 
     /// Convert a snapped candidate point without clipping it to the search raster.
     pub fn diagnostic_indices(&self, point: [f32; 2]) -> [i32; 2] {
-        std::array::from_fn(|axis| ((point[axis] - self.origin[axis]) / self.rules.step) as i32)
+        std::array::from_fn(|axis| {
+            ((point[axis] - self.origin[axis]) / self.rules.step).floor() as i32
+        })
     }
 
     /// The object callback scales each coordinate before subtracting the scaled origin.
@@ -1371,6 +1375,9 @@ mod tests {
         assert_eq!(grid.diagnostic_cell([7., 14.]), Some(([1, 2], -50)));
         assert_eq!(grid.diagnostic_cell([35., 14.]), None);
         assert_eq!(grid.diagnostic_indices([7., 14.]), [1, 2]);
+        // Left of the raster floors to a negative cell, never cell 0.
+        assert_eq!(grid.diagnostic_cell([2.9, 14.]), None);
+        assert_eq!(grid.diagnostic_indices([2.9, 14.])[0], -1);
         assert_eq!(grid.diagnostic_object_indices([7., 14.]).unwrap(), [1, 2]);
         assert!(grid.diagnostic_object_indices([f32::NAN, 0.]).is_err());
     }

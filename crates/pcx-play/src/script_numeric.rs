@@ -497,18 +497,29 @@ impl RealOps for NumericPolicy {
         {
             return Err(self.runtime_error("unsupported or over-budget real literal"));
         }
-        let accumulate = |s: &str| {
-            s.bytes().fold(0i32, |n, b| {
-                n.wrapping_mul(10).wrapping_add(i32::from(b - b'0'))
+        // Reject rather than wrap: a long digit run must not silently become
+        // a small (or negative) real through two's-complement overflow.
+        let accumulate = |s: &str| -> Result<i32, String> {
+            s.bytes().try_fold(0i32, |n, b| {
+                n.checked_mul(10)
+                    .and_then(|n| n.checked_add(i32::from(b - b'0')))
+                    .ok_or_else(|| {
+                        self.runtime_error("over-budget real literal integer range")
+                    })
             })
         };
-        let denominator = fractional.bytes().fold(1i32, |n, _| n.wrapping_mul(10));
+        let fractional_value = accumulate(fractional)?;
+        let whole_value = accumulate(whole)?;
+        let denominator = fractional
+            .bytes()
+            .try_fold(1i32, |n, _| n.checked_mul(10))
+            .ok_or_else(|| self.runtime_error("over-budget real literal integer range"))?;
         let result = (|| {
             let fractional = self.division(
-                real::from_i32(accumulate(fractional))?,
+                real::from_i32(fractional_value)?,
                 real::from_i32(denominator)?,
             )?;
-            real::add(real::from_i32(accumulate(whole))?, fractional)
+            real::add(real::from_i32(whole_value)?, fractional)
         })()
         .map_err(|why: real::MathError| self.runtime_error(why))?;
         Ok(f32::from_bits(result))

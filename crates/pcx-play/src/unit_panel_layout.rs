@@ -929,14 +929,22 @@ impl Rules {
         if !value.is_finite() {
             return Err("unit panel: non-finite stat".into());
         }
-        let shifted = if value > 0. {
-            value + self.half
+        // Round in f64: an f32 `value * 10 + 0.5` double-rounds (e.g. -19.25
+        // as a tenth scaled to -192.5 exactly, then `0.5 - value` in f32 can
+        // land above the tie), inflating the magnitude by one unit.
+        let precise = f64::from(value);
+        let half = f64::from(self.half);
+        let shifted = if precise > 0. {
+            precise + half
         } else {
-            self.half - value
+            half - precise
         };
         let truncated = shifted.trunc();
-        let signed = if value > 0. { truncated } else { -truncated };
-        i32::try_from(signed as i64).map_err(|_| "unit panel: stat exceeds integer".into())
+        let signed = if precise > 0. { truncated } else { -truncated };
+        if signed < f64::from(i32::MIN) || signed > f64::from(i32::MAX) {
+            return Err("unit panel: stat exceeds integer".into());
+        }
+        Ok(signed as i32)
     }
     fn integral(&self, value: f32) -> Result<i32, String> {
         if !value.is_finite() || value.trunc() != value {
@@ -1180,6 +1188,17 @@ mod tests {
         bad.remove(&0x621a7c);
         assert!(decode(&bad).is_err());
     }
+    #[test]
+    fn whole_rounds_in_f64_without_double_rounding_ties() {
+        let mut rules = decode(&fixture()).unwrap();
+        rules.half = 0.5;
+        assert_eq!(rules.whole(-192.5).unwrap(), -193);
+        assert_eq!(rules.whole(192.5).unwrap(), 193);
+        assert_eq!(rules.whole(-192.49999).unwrap(), -192);
+        assert!(rules.whole(f32::MAX).is_err());
+        assert!(rules.whole(f32::NAN).is_err());
+    }
+
     fn fixture() -> BTreeMap<u32, u8> {
         let mut map = BTreeMap::new();
 

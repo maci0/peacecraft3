@@ -110,7 +110,9 @@ pub fn corner_at(terrain: &Terrain, world_x: f32, world_y: f32) -> Option<(f32, 
     let (origin_x, origin_y) = terrain.origin();
     let fx = (world_x - origin_x) / TILE_XY;
     let fy = (world_y - origin_y) / TILE_XY;
-    if fx < 0.0 || fy < 0.0 || fx > terrain.width() as f32 || fy > terrain.height() as f32 {
+    // NaN comparisons are all false, so require the in-grid test to hold.
+    if !(fx >= 0.0 && fy >= 0.0 && fx <= terrain.width() as f32 && fy <= terrain.height() as f32)
+    {
         return None;
     }
     Some((fx, fy))

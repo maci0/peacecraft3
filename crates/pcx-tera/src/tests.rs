@@ -553,6 +553,17 @@ fn corner_world_default(t: &Terrain, cx: u32, cy: u32) -> [f32; 3] {
     corner_world_scaled(t, cx, cy, TILE_XY, Z_PER_INDEX, Z_REFERENCE_INDEX).unwrap()
 }
 
+#[test]
+fn world_sampling_rejects_nonfinite_points() {
+    let t = fixture_terrain();
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(crate::world::corner_at(&t, bad, 0.0), None);
+        assert_eq!(crate::world::corner_at(&t, 0.0, bad), None);
+        assert_eq!(crate::world::sample_world_z(&t, bad, 0.0), None);
+    }
+    assert!(crate::world::sample_world_z(&t, 0.0, 0.0).is_some());
+}
+
 // ---- real-map evidence ----------------------------------------------------
 
 /// Bilinear height-index interpolation at fractional grid (gx, gy).
