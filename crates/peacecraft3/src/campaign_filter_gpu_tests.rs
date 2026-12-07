@@ -15,7 +15,10 @@ use bevy::{
 };
 use std::time::Duration;
 #[derive(Resource, Default)]
-struct Capture(Vec<u8>);
+struct Capture {
+    data: Vec<u8>,
+    completed: usize,
+}
 fn render_app() -> App {
     let mut app = App::new();
     app.add_plugins(
@@ -127,13 +130,15 @@ fn synthetic_filter_alpha_reaches_the_gpu_and_scales_with_the_view() {
                 MaterialNode(material.clone()),
             ))
             .id();
-        app.world_mut().resource_mut::<Capture>().0.clear();
+        app.world_mut().resource_mut::<Capture>().data.clear();
+        let before = app.world().resource::<Capture>().completed;
         let readback = app
             .world_mut()
             .spawn(Readback::texture(target))
             .observe(
                 |event: On<ReadbackComplete>, mut capture: ResMut<Capture>| {
-                    capture.0.clone_from(&event.data)
+                    capture.completed += 1;
+                    capture.data.clone_from(&event.data)
                 },
             )
             .id();
@@ -148,7 +153,11 @@ fn synthetic_filter_alpha_reaches_the_gpu_and_scales_with_the_view() {
                 })
                 .unwrap();
         }
-        let data = &app.world().resource::<Capture>().0;
+        assert!(
+            app.world().resource::<Capture>().completed > before,
+            "{width}x{height}: no fresh readback"
+        );
+        let data = &app.world().resource::<Capture>().data;
         assert!(!data.is_empty());
         assert!(data.len().is_multiple_of(height as usize));
         let stride = data.len() / height as usize;
@@ -252,15 +261,17 @@ fn interface_hides_explicitly_visible_children_and_restores_the_source_layout() 
             .spawn(Readback::texture(target.clone()))
             .observe(
                 |event: On<ReadbackComplete>, mut capture: ResMut<Capture>| {
-                    capture.0.clone_from(&event.data);
+                    capture.completed += 1;
+                    capture.data.clone_from(&event.data);
                 },
             )
             .id();
         for hide in [false, true, false] {
+            let before = app.world().resource::<Capture>().completed;
             app.world_mut()
                 .resource_mut::<CampaignPresentation>()
                 .hide_interface = hide;
-            app.world_mut().resource_mut::<Capture>().0.clear();
+            app.world_mut().resource_mut::<Capture>().data.clear();
             for _ in 0..32 {
                 app.update();
                 app.world()
@@ -280,7 +291,11 @@ fn interface_hides_explicitly_visible_children_and_restores_the_source_layout() 
                 app.world().get::<Node>(root).unwrap().display,
                 if hide { Display::None } else { Display::Grid }
             );
-            let data = &app.world().resource::<Capture>().0;
+            assert!(
+                app.world().resource::<Capture>().completed > before,
+                "{width}x{height} hide={hide}: no fresh readback"
+            );
+            let data = &app.world().resource::<Capture>().data;
             assert!(!data.is_empty());
             assert!(data.len().is_multiple_of(height as usize));
             let stride = data.len() / height as usize;

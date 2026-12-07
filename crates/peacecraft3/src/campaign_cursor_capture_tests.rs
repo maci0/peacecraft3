@@ -24,7 +24,10 @@ const FRAMES: usize = 40;
 const READ_AT: usize = 30;
 
 #[derive(Resource, Default)]
-struct Shot(Vec<u8>);
+struct Shot {
+    data: Vec<u8>,
+    completed: usize,
+}
 
 fn hover(relation: Relation) -> Option<Hovered> {
     Some(Hovered {
@@ -188,7 +191,8 @@ fn draw_every_pointer_state_offscreen() {
             app.world_mut()
                 .spawn(Readback::texture(target.clone()))
                 .observe(|event: On<ReadbackComplete>, mut shot: ResMut<Shot>| {
-                    shot.0.clone_from(&event.data);
+                    shot.completed += 1;
+                    shot.data.clone_from(&event.data);
                 });
         }
         app.update();
@@ -201,7 +205,11 @@ fn draw_every_pointer_state_offscreen() {
             })
             .unwrap();
     }
-    let data = &app.world().resource::<Shot>().0;
+    assert!(
+        app.world().resource::<Shot>().completed > 0,
+        "no cursor readback completed"
+    );
+    let data = &app.world().resource::<Shot>().data;
     let (width, height) = (WIDTH as usize, HEIGHT as usize);
     assert!(
         !data.is_empty() && data.len().is_multiple_of(height),
@@ -358,7 +366,8 @@ fn cursor_overlay_preserves_the_hud_and_draws_its_model() {
             app.world_mut()
                 .spawn(Readback::texture(image.clone()))
                 .observe(|event: On<ReadbackComplete>, mut shot: ResMut<Shot>| {
-                    shot.0.clone_from(&event.data);
+                    shot.completed += 1;
+                    shot.data.clone_from(&event.data);
                 });
         }
         app.update();
@@ -371,7 +380,11 @@ fn cursor_overlay_preserves_the_hud_and_draws_its_model() {
             })
             .unwrap();
     }
-    let pixels = &app.world().resource::<Shot>().0;
+    assert!(
+        app.world().resource::<Shot>().completed > 0,
+        "no cursor-overlay readback completed"
+    );
+    let pixels = &app.world().resource::<Shot>().data;
     // Readback rows are padded to the GPU's 256-byte alignment.
     assert_eq!(
         &pixels[..4],

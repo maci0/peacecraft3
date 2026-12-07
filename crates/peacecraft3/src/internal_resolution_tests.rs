@@ -12,7 +12,10 @@ use bevy::{
 };
 use std::time::Duration;
 #[derive(Resource, Default)]
-struct Capture(Vec<u8>);
+struct Capture {
+    data: Vec<u8>,
+    completed: usize,
+}
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins(
@@ -118,7 +121,8 @@ fn world_scales_but_display_ui_coordinates_and_lifecycle_do_not() {
         .spawn(Readback::texture(output.clone()))
         .observe(
             |event: On<ReadbackComplete>, mut capture: ResMut<Capture>| {
-                capture.0.clone_from(&event.data)
+                capture.completed += 1;
+                capture.data.clone_from(&event.data)
             },
         )
         .id();
@@ -139,8 +143,13 @@ fn world_scales_but_display_ui_coordinates_and_lifecycle_do_not() {
         )
         .unwrap();
     for factor in 1..=4 {
+        let before = app.world().resource::<Capture>().completed;
         app.world_mut().resource_mut::<InternalResolution>().factor = factor;
         steps(&mut app);
+        assert!(
+            app.world().resource::<Capture>().completed > before,
+            "factor {factor}: no fresh readback"
+        );
         let world = app.world();
         let camera = world.get::<Camera>(scene).unwrap();
         assert_eq!(camera.logical_viewport_size().unwrap(), before);
@@ -173,7 +182,7 @@ fn world_scales_but_display_ui_coordinates_and_lifecycle_do_not() {
             scene_target
         );
         assert!(world.resource::<InternalResolution>().pass.is_some());
-        let pixels = &world.resource::<Capture>().0;
+        let pixels = &world.resource::<Capture>().data;
         assert!(!pixels.is_empty());
         let at = (pixels.len() / 32) * 16 + 32 * 4;
         for (i, expected) in [64u8, 128, 191].into_iter().enumerate() {
@@ -295,21 +304,27 @@ fn every_subpixel_contributes_to_the_downsample() {
                 MaterialNode(material),
             ))
             .id();
-        app.world_mut().resource_mut::<Capture>().0.clear();
+        app.world_mut().resource_mut::<Capture>().data.clear();
+        let before = app.world().resource::<Capture>().completed;
         let readback = app
             .world_mut()
             .spawn(Readback::texture(output))
             .observe(|e: On<ReadbackComplete>, mut capture: ResMut<Capture>| {
-                capture.0.clone_from(&e.data)
+                capture.completed += 1;
+                capture.data.clone_from(&e.data)
             })
             .id();
         steps(&mut app);
+        assert!(
+            app.world().resource::<Capture>().completed > before,
+            "factor {factor}: no fresh readback"
+        );
         let expected = (Color::linear_rgb(1. / (factor * factor) as f32, 0., 0.)
             .to_srgba()
             .red
             * 255.)
             .round() as u8;
-        let data = &app.world().resource::<Capture>().0;
+        let data = &app.world().resource::<Capture>().data;
         assert!(!data.is_empty());
         let stride = data.len() / 8;
         for y in 0..8 {
@@ -376,10 +391,12 @@ fn launcher_renders_and_activates_the_scale_without_original_menu_controls() {
         .world_mut()
         .spawn(Readback::texture(image.clone()))
         .observe(|e: On<ReadbackComplete>, mut capture: ResMut<Capture>| {
-            capture.0.clone_from(&e.data)
+            capture.completed += 1;
+            capture.data.clone_from(&e.data)
         })
         .id();
     for (width, height) in [(480, 1000), (880, 1000), (1280, 1000)] {
+        let before = app.world().resource::<Capture>().completed;
         app.world_mut()
             .resource_mut::<Assets<Image>>()
             .get_mut(&image)
@@ -415,7 +432,11 @@ fn launcher_renders_and_activates_the_scale_without_original_menu_controls() {
         steps(&mut app);
         assert_eq!(app.world().resource::<InternalResolution>().factor, 2);
         assert!(app.world().resource::<InternalResolution>().pass.is_none());
-        let data = &app.world().resource::<Capture>().0;
+        assert!(
+            app.world().resource::<Capture>().completed > before,
+            "{width}x{height}: no fresh readback"
+        );
+        let data = &app.world().resource::<Capture>().data;
         let stride = data.len() / height as usize;
         assert!(stride >= width as usize * 4);
         if let Ok(directory) = std::env::var("PCX_INTERNAL_RESOLUTION_CAPTURE") {
