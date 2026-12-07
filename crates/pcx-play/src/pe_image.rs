@@ -68,6 +68,20 @@ pub(crate) fn windows_with_byte(
     })
 }
 
+/// Last offset where `needle` occurs in `haystack`, if any: the same offset as
+/// `haystack.windows(needle.len()).rposition(needle)`, found without visiting
+/// the offsets before it. An empty needle has no last occurrence.
+pub(crate) fn last_occurrence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = needle.first().copied()?;
+    let mut last = None;
+    for (at, window) in windows_with_byte(haystack, 0, first, needle.len()) {
+        if window == needle {
+            last = Some(at);
+        }
+    }
+    last
+}
+
 /// Offsets where `needle` occurs in `haystack`, ascending, overlapping occurrences included.
 /// The same offsets as `haystack.windows(needle.len())` filtered by equality, without a
 /// comparison call per offset. An empty needle has no occurrences.

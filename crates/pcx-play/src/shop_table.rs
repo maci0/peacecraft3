@@ -15,6 +15,7 @@
 //! in the component's vtable. The vtable function that stores an immediate into that
 //! `disp32` field is the component's initializer, and the immediate is the default.
 use crate::item_class_table::{Image, ItemClassError};
+use crate::pe_image::{occurrences as find_occurrences, windows_with_byte};
 use crate::scripts::AssetIdentity;
 use std::collections::BTreeSet;
 use thiserror::Error;
@@ -95,12 +96,7 @@ pub struct ShopTable {
 
 /// Offsets of every occurrence of `needle` in `haystack`.
 fn occurrences(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
-    haystack
-        .windows(needle.len())
-        .enumerate()
-        .filter(|(_, w)| *w == needle)
-        .map(|(at, _)| at)
-        .collect()
+    find_occurrences(haystack, needle).collect()
 }
 
 fn only<T>(mut hits: Vec<T>) -> Option<T> {
@@ -141,14 +137,9 @@ fn registered_impl(image: &Image<'_>, name: &'static str) -> Result<usize, ShopT
     // `push name; push impl; call registrar`, with the name pushed first. The name is also
     // registered with `xor eax, eax; ret` stubs. Those return 0 for every call and are not the
     // native, so only the non-stub registration is the implementation.
-    let implementations: Vec<usize> = code
-        .windows(11)
-        .filter(|w| {
-            w[0] == PUSH_IMM32
-                && w[1..5] == name_va.to_le_bytes()
-                && w[5] == PUSH_IMM32
-                && w[10] == CALL
-        })
+    let implementations: Vec<usize> = windows_with_byte(code, 0, PUSH_IMM32, 11)
+        .map(|(_, w)| w)
+        .filter(|w| w[1..5] == name_va.to_le_bytes() && w[5] == PUSH_IMM32 && w[10] == CALL)
         .filter_map(|w| u32::from_le_bytes([w[6], w[7], w[8], w[9]]).checked_sub(text_base))
         .map(|o| o as usize)
         .filter(|&o| code.get(o..o + STUB.len()).is_some_and(|b| b != STUB))
@@ -174,8 +165,7 @@ fn slot_table(
     let clamp = clamp_at(body).ok_or(ShopTableError::Helper(set_name))?;
     let slot_ceiling = le32(body, clamp + 1).ok_or(ShopTableError::Helper(set_name))?;
     let length = only(
-        body.windows(5)
-            .enumerate()
+        windows_with_byte(body, 0, CMP_ECX[0], 5)
             .filter(|(_, w)| w[..2] == CMP_ECX && (w[3] == JAE_SHORT || w[3..5] == JAE_NEAR))
             .map(|(at, w)| (at, w[2]))
             .collect(),
@@ -210,11 +200,16 @@ fn default_slots(image: &Image<'_>, add_name: &'static str) -> Result<u32, ShopT
     let count_fields: Vec<u32> = callees
         .iter()
         .flat_map(|&c| {
-            code[c..image.function_end(c)]
-                .windows(CMP_COUNT.len() + POINTER_LEN)
-                .filter(|w| w[..CMP_COUNT.len()] == CMP_COUNT)
-                .filter_map(|w| le32(w, CMP_COUNT.len()))
-                .collect::<Vec<_>>()
+            windows_with_byte(
+                &code[c..image.function_end(c)],
+                0,
+                CMP_COUNT[0],
+                CMP_COUNT.len() + POINTER_LEN,
+            )
+            .map(|(_, w)| w)
+            .filter(|w| w[..CMP_COUNT.len()] == CMP_COUNT)
+            .filter_map(|w| le32(w, CMP_COUNT.len()))
+            .collect::<Vec<_>>()
         })
         .collect();
     let count_field = only(count_fields).ok_or(ShopTableError::AddHandler(add_name))?;
@@ -232,7 +227,7 @@ fn default_slots(image: &Image<'_>, add_name: &'static str) -> Result<u32, ShopT
             .contains(&va)
             .then(|| (va - text_base) as usize)
     };
-    let stubs: BTreeSet<usize> = (0..code.len())
+    let stubs: BTreeSet<usize> = find_occurrences(code, &MOV_EAX.to_le_bytes())
         .filter(|&at| class_stub(&code[at..]) == Some(class_code))
         .collect();
     let slots: Vec<usize> = (0..rdata.len() / POINTER_LEN)
@@ -246,9 +241,8 @@ fn default_slots(image: &Image<'_>, add_name: &'static str) -> Result<u32, ShopT
     let mut stores = BTreeSet::new();
     while let Some(function) = target(at) {
         let body = &code[function..image.function_end(function)];
-        for (i, w) in body.windows(MOV_MEM_IMM_LEN).enumerate() {
-            if w[0] == MOV_MEM_IMM
-                && (MODRM_MOD10_FIRST..=MODRM_MOD10_LAST).contains(&w[1])
+        for (i, w) in windows_with_byte(body, 0, MOV_MEM_IMM, MOV_MEM_IMM_LEN) {
+            if (MODRM_MOD10_FIRST..=MODRM_MOD10_LAST).contains(&w[1])
                 && w[1] != MODRM_SIB
                 && le32(w, 2) == Some(count_field)
             {
@@ -274,10 +268,8 @@ fn class_stub(code: &[u8]) -> Option<u32> {
 
 /// Offset of the single clamp sequence in `body`, if exactly one exists.
 fn clamp_at(body: &[u8]) -> Option<usize> {
-    let hits: Vec<usize> = body
-        .windows(CLAMP.len())
-        .enumerate()
-        .filter(|(_, w)| w[0] == CLAMP[0] && w[5..] == CLAMP[5..] && w[2..5] == [0, 0, 0])
+    let hits: Vec<usize> = windows_with_byte(body, 0, CLAMP[0], CLAMP.len())
+        .filter(|(_, w)| w[5..] == CLAMP[5..] && w[2..5] == [0, 0, 0])
         .map(|(at, _)| at)
         .collect();
     only(hits)

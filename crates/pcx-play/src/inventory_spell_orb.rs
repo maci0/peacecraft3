@@ -204,9 +204,9 @@ pub(super) fn step_numerators(chance: &[u8]) -> Result<(Vec<u32>, u32), String> 
     }
     let base = le32(chance, lookup_at + 3)?;
     // The clamp of the step index is the table length minus one.
-    let clamp_at = chance
-        .windows(5)
-        .position(|w| w[0] == MOV_EAX_IMM32_OPCODE && le32(w, 1) == Ok((STEPS - 1) as u32))
+    let clamp_at = crate::pe_image::windows_with_byte(chance, 0, MOV_EAX_IMM32_OPCODE, 5)
+        .find(|(_, w)| le32(w, 1) == Ok((STEPS - 1) as u32))
+        .map(|(at, _)| at)
         .ok_or_else(|| fail("step clamp"))?;
     let mut denominator = None;
     let mut from = clamp_at;
@@ -214,9 +214,8 @@ pub(super) fn step_numerators(chance: &[u8]) -> Result<(Vec<u32>, u32), String> 
     for step in 0..STEPS {
         let mut marker = vec![PUSH_IMM32];
         marker.extend((base + 4 * step as u32).to_le_bytes());
-        let at = chance[from..]
-            .windows(marker.len())
-            .position(|w| w == marker.as_slice())
+        let at = crate::pe_image::occurrences(&chance[from..], &marker)
+            .next()
             .map(|p| p + from)
             .ok_or_else(|| fail("table store"))?;
         numerators
@@ -254,9 +253,9 @@ fn numerator_before(
     let numerator = immediate_push(chance, end)?;
     // The denominator conversion: the nearest earlier `push imm32; push eax; call` pair.
     if denominator.is_none() {
-        let first = chance[start..at]
-            .windows(7)
-            .position(|w| w[0] == PUSH_IMM32 && w[5] == PUSH_EAX && w[6] == CALL_REL32)
+        let first = crate::pe_image::windows_with_byte(&chance[start..at], 0, PUSH_IMM32, 7)
+            .find(|(_, w)| w[5] == PUSH_EAX && w[6] == CALL_REL32)
+            .map(|(p, _)| p)
             .ok_or("denominator conversion")?;
         *denominator = Some(le32(chance, start + first + 1)?);
     }

@@ -440,8 +440,8 @@ fn assistant_debit(read: &Reader<'_>, table: u32) -> Result<(i32, u32), String> 
         return Err("construction resource event handlers differ".into());
     }
     let body = read.bytes(handlers[0], 256, true)?;
-    let mut debits = body
-        .windows(15)
+    let mut debits = crate::pe_image::windows_with_byte(body, 0, 0x6a, 15)
+        .map(|(_, w)| w)
         .filter(|w| {
             w.starts_with(&[0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a]) && w[8..11] == [0x8b, 0xce, 0xe8]
         })
@@ -553,8 +553,12 @@ fn one_window<'a>(
     len: usize,
     accept: impl Fn(&[u8]) -> bool,
 ) -> Result<&'a [u8], String> {
-    let mut found = bytes
-        .windows(len)
+    let first_byte = prefix
+        .first()
+        .copied()
+        .ok_or("missing construction relationship")?;
+    let mut found = crate::pe_image::windows_with_byte(bytes, 0, first_byte, len)
+        .map(|(_, w)| w)
         .filter(|w| w.starts_with(prefix) && accept(w));
     let first = found.next().ok_or("missing construction relationship")?;
     if found.next().is_some() {

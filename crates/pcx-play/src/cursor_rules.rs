@@ -329,7 +329,7 @@ fn tag_names(pe: &Pe<'_>) -> Result<Vec<String>, String> {
     )?;
     let mut names: BTreeMap<usize, String> = BTreeMap::new();
     // `push imm8 index; push imm32 name; push dword [abs]; call rel32`.
-    for window in body.windows(14) {
+    for (_, window) in crate::pe_image::windows_with_byte(body, 0, 0x6a, 14) {
         let [0x6a, index, 0x68, a, b, c, d, 0xff, 0x35, _, _, _, _, 0xe8] = window[..] else {
             continue;
         };

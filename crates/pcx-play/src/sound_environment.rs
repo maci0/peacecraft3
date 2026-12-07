@@ -2,7 +2,9 @@
 //! row names `EnvironmentType`. Names, room types, display keys and reverb cells
 //! are the table's own values; column names are the table's headers.
 
-use crate::pe_image::{PeSections, RDATA, TEXT, i32_at, u32_at, windows_with_byte};
+use crate::pe_image::{
+    PeSections, RDATA, TEXT, i32_at, last_occurrence, occurrences, u32_at, windows_with_byte,
+};
 use pcx_slq::Table;
 use std::collections::BTreeSet;
 
@@ -510,7 +512,7 @@ fn read_window(pe: &PeSections<'_>) -> Result<Window, String> {
     };
 
     let mut globals = BTreeSet::new();
-    for (at, window) in code.windows(6).enumerate() {
+    for (at, window) in windows_with_byte(code, 0, ADD_ECX_FROM[0], 6) {
         if window[..2] != ADD_ECX_FROM {
             continue;
         }
@@ -520,28 +522,34 @@ fn read_window(pe: &PeSections<'_>) -> Result<Window, String> {
             globals.insert(u32_at(window, 2).ok_or("truncated operand")?);
         }
     }
+    // Every `mov [abs], ecx` site, collected once: the per-global search below
+    // rescanning all of `.text` for each candidate would repeat the same scan.
+    let mut writes_by_global: std::collections::BTreeMap<u32, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (at, store) in windows_with_byte(code, 0, MOV_TO[0], 6) {
+        if store[..2] == MOV_TO
+            && let Some(global) = u32_at(store, 2)
+        {
+            writes_by_global.entry(global).or_default().push(at);
+        }
+    }
     // The window global is the one whose only store sits in a function that tests its
     // first argument against -1 before storing it: the setter.
     let mut found: Option<(u32, usize, usize)> = None;
     let mut rejected = 0usize;
     for global in globals.iter().copied() {
-        let mut writes = Vec::new();
-        for (at, store) in code.windows(6).enumerate() {
-            if store[..2] == MOV_TO && u32_at(store, 2) == Some(global) {
-                writes.push(at);
-            }
-        }
+        let writes = writes_by_global.get(&global).cloned().unwrap_or_default();
         let [writer] = writes.as_slice() else {
             rejected += 1;
             continue;
         };
-        let Some(setter_at) = code[..*writer].windows(3).rposition(|w| w == PROLOGUE) else {
+        let Some(setter_at) = last_occurrence(&code[..*writer], &PROLOGUE) else {
             rejected += 1;
             continue;
         };
-        if !code[setter_at..*writer]
-            .windows(4)
-            .any(|w| w == FIRST_ARG_KEEP_TEST)
+        if !occurrences(&code[setter_at..*writer], &FIRST_ARG_KEEP_TEST)
+            .next()
+            .is_some()
         {
             rejected += 1;
             continue;

@@ -212,8 +212,8 @@ impl Upkeep {
         let table_va = operand(t, 144)?;
         // LEA eax,[eax+eax*4] followed by scaled x8 gives source bank stride.
         // Check every subsequent authored load against that same contiguous table.
-        let loads: Vec<_> = t
-            .windows(7)
+        let loads: Vec<_> = windows_with_byte(t, 0, 0x8b, 7)
+            .map(|(_, b)| b)
             .filter(|b| b.starts_with(&[0x8b, 4, 0xc5]) || b.starts_with(&[0x8b, 0x0c, 0xcd]))
             .collect();
         if loads.len() != width {

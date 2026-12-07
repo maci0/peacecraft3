@@ -121,6 +121,13 @@ fn occurrences_equal_the_window_scan_at_every_boundary() {
     assert_eq!(occurrences(&[1, 2, 3], &[]).count(), 0);
     assert_eq!(occurrences(&[1, 2], &[1, 2, 3]).count(), 0);
     assert_eq!(occurrences(&[7; 70], &[7, 7]).count(), 69);
+    assert_eq!(last_occurrence(&[1, 2, 3], &[]), None);
+    assert_eq!(last_occurrence(&[1, 2], &[1, 2, 3]), None);
+    assert_eq!(last_occurrence(&[7; 70], &[7, 7]), Some(68));
+    assert_eq!(
+        last_occurrence(&[1, 2, 1, 2, 3], &[1, 2]),
+        [1, 2, 1, 2, 3].windows(2).rposition(|w| w == [1, 2])
+    );
 }
 
 #[test]

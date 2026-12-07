@@ -4,6 +4,7 @@
 //! registration only in `.text` raw data. Every registration names the same signature and
 //! handler shape. A handler is either the fallback shape, whose immediate is the ordinal,
 //! or the known constant-zero stub (`xor eax, eax; ret`). Exactly one fallback is required.
+use crate::pe_image::occurrences;
 use thiserror::Error;
 
 const NAME: &[u8] = b"GetDefaultDifficulty\0";
@@ -206,7 +207,7 @@ pub fn native_default_fallback(image: &[u8]) -> Result<i32, FallbackError> {
     let code = pe.raw(&text);
     let mut fallback = None;
     let mut stubs = 0usize;
-    for at in find_all(code, &name_push) {
+    for at in occurrences(code, &name_push) {
         // A name push that is not a complete registration refuses the whole image.
         if at < 5 || at + 11 > code.len() {
             return Err(FallbackError::Registration);
@@ -252,16 +253,9 @@ fn fallback_immediate(handler: &[u8]) -> Option<i32> {
 }
 
 fn unique_offset(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let mut found = find_all(haystack, needle);
+    let mut found = occurrences(haystack, needle);
     let first = found.next()?;
     found.next().is_none().then_some(first)
-}
-
-fn find_all<'a>(haystack: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
-    haystack
-        .windows(needle.len())
-        .enumerate()
-        .filter_map(move |(at, window)| (window == needle).then_some(at))
 }
 
 fn slice(data: &[u8], at: usize, len: usize) -> Option<&[u8]> {

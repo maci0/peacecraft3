@@ -3,7 +3,10 @@
 //! name, each returning its ordinal. The chain is found by a deterministic call-graph walk
 //! from the `units\ItemData` path. Names and ordinals come from its code, not from a list
 //! in this crate. The table keeps the image identity it was derived from.
-use crate::pe_image::{PeSections, RDATA, Section, TEXT, i32_at, u32_at};
+use crate::pe_image::{
+    PeSections, RDATA, Section, TEXT, i32_at, last_occurrence, occurrences, u32_at,
+    windows_with_byte,
+};
 use crate::scripts::AssetIdentity;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -86,18 +89,14 @@ impl<'a> Image<'a> {
 
     /// Start of the function containing `offset`: the last prologue at or before it.
     pub(crate) fn function_start(&self, offset: usize) -> Option<usize> {
-        self.text
-            .bytes
-            .get(..=offset)?
-            .windows(3)
-            .rposition(|w| w == PROLOGUE)
+        last_occurrence(self.text.bytes.get(..=offset)?, &PROLOGUE)
     }
 
     /// Offset of the next prologue after `start`, or the end of `.text`.
     pub(crate) fn function_end(&self, start: usize) -> usize {
         let code = self.text.bytes;
-        code.get(start + 3..)
-            .and_then(|rest| rest.windows(3).position(|w| w == PROLOGUE))
+        occurrences(code.get(start + 3..).unwrap_or(&[]), &PROLOGUE)
+            .next()
             .map_or(code.len(), |p| start + 3 + p)
     }
 
@@ -185,23 +184,17 @@ fn entry_ordinal(code: &[u8], entry: usize) -> Option<i32> {
 
 /// Null branch of the parser: `test esi, esi; jne skip; lea eax, [esi + n]`.
 fn null_default(code: &[u8], start: usize) -> Option<i32> {
-    code.get(start..start + NULL_WINDOW)?
-        .windows(7)
-        .find(|w| w[..2] == [0x85, 0xf6] && w[2] == 0x75 && w[4..6] == [0x8d, 0x46])
-        .map(|w| i32::from(w[6]))
+    windows_with_byte(code.get(start..start + NULL_WINDOW)?, 0, 0x85, 7)
+        .find(|(_, w)| w[..2] == [0x85, 0xf6] && w[2] == 0x75 && w[4..6] == [0x8d, 0x46])
+        .map(|(_, w)| i32::from(w[6]))
 }
 
 /// Derives the class table from an executable image and the identity of its source.
 pub fn derive(exe: &[u8], origin: AssetIdentity) -> Result<ItemClassTable, ItemClassError> {
     let image = Image::parse(exe)?;
     let needle = [&[0u8][..], ITEM_DATA_PATH, &[0u8][..]].concat();
-    let mut anchors = image
-        .rdata
-        .bytes
-        .windows(needle.len())
-        .enumerate()
-        .filter(|(_, w)| *w == needle.as_slice());
-    let anchor = anchors.next().ok_or(ItemClassError::Anchor)?.0;
+    let mut anchors = occurrences(image.rdata.bytes, &needle);
+    let anchor = anchors.next().ok_or(ItemClassError::Anchor)?;
     if anchors.next().is_some() {
         return Err(ItemClassError::AmbiguousAnchor);
     }
@@ -210,13 +203,10 @@ pub fn derive(exe: &[u8], origin: AssetIdentity) -> Result<ItemClassTable, ItemC
         .checked_add(image.rdata.rva)
         .and_then(|v| v.checked_add(u32::try_from(anchor + 1).ok()?))
         .ok_or(ItemClassError::Image("item data path address overflows"))?;
-    let mut references = image
-        .text
-        .bytes
-        .windows(5)
-        .enumerate()
-        .filter(|(_, w)| w[0] == PUSH_IMM32 && w[1..] == path_va.to_le_bytes());
-    let reference = references.next().ok_or(ItemClassError::Anchor)?.0;
+    let mut push = vec![PUSH_IMM32];
+    push.extend_from_slice(&path_va.to_le_bytes());
+    let mut references = occurrences(image.text.bytes, &push);
+    let reference = references.next().ok_or(ItemClassError::Anchor)?;
     if references.next().is_some() {
         return Err(ItemClassError::AmbiguousAnchor);
     }
