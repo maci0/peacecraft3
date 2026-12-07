@@ -462,8 +462,9 @@ never implies Reforged behaviour, and a test pins that.
 Staging copies the archives, then opens the staged tree and counts what it
 exposes. A successful copy reports the detected build when available; it does
 not establish that the detected build matches the selected mode.
-`1.28c-noaddon` stages three archives and skips `War3xlocal.mpq`, because Reign of
-Chaos does not ship it.
+`1.28c-noaddon` does not want either local archive (`War3xlocal.mpq` /
+`War3local.mpq`), because Reign of Chaos does not ship them; `required_archives`
+wants the other four names and staging copies whichever are present.
 
 Two honest limits, reported rather than papered over:
 
@@ -542,9 +543,10 @@ The game must run in a browser. This is a real target with real consequences for
 the code is written *now*, not a later port:
 
 - **No synchronous file I/O anywhere in a shared path.** Reading an MPQ through
-  `std::fs` works on desktop and cannot work on WASM. Asset loading already goes
-  through the `pcx-gfx` cache. Shared paths need an asynchronous or in-memory
-  extraction path.
+  `std::fs` works on desktop and cannot work on WASM. `pcx-gfx` decoders take
+  byte slices (`load_image`, `load_model`); the desktop viewer opens an install
+  to supply them and the browser hands bytes over in memory. Shared paths need
+  an asynchronous or in-memory extraction path.
 - **No thread-local or OS-dependent state in the simulation.** `pcx-sim` is already
   Bevy-free and deterministic; keeping it that way is what makes it WASM-able.
 - **Browser asset imports stay local.** The public demo reads files selected in
@@ -656,10 +658,11 @@ Reforged presentation assets means a CASC reader, not an extension of `pcx-mpq`.
 *Measured 2026-10-11:* the store opens cleanly — 195 configured archives, 33 data parts, 16
 indices, **74,500 entries, 34.96 GB** — and the build config recovers
 `build-name 3.0.0.24268-retail`, `build-uid w3`, comment `RETAIL - RC 3.5 LAUNCH BUILD`, plus
-the `root`, `encoding` and `vfs-root` EKeys and 110 VFS entries. EKey reads
-returned no payload at that checkpoint. [The CASC reader](crates/pcx-casc/README.md)
-now documents bounded BLTE, encoding and TVFS path reads. Full Reforged
-asset rendering and cross-version qualification remain M1c work.
+the `root`, `encoding` and `vfs-root` EKeys. EKey reads returned no payload at
+that checkpoint; the reader now also decodes bounded BLTE, encoding and TVFS
+path reads (see [the CASC reader](crates/pcx-casc/README.md), which records the
+current TVFS census separately). Full Reforged asset rendering and
+cross-version qualification remain M1c work.
 
 #### Asset-mode policy
 

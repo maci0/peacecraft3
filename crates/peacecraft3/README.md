@@ -108,10 +108,10 @@ The October prototype check used headless Chromium 153 and the local 440,825,847
 | Assets handed over from JS to Bevy's default asset source | works — `add_asset` stores them, `selftest` confirms the reader still serves them |
 | Bytes that are not an MPQ | reported as an error and not kept |
 | A note pushed from JS into the launcher's own log | works — `add_archive` on a non-MPQ writes `✕ not-an-mpq.bin would not open as an MPQ: …` into the GUI's LOG fieldset inside the canvas |
-| Staging (`launch::stage`) | **does not work** — there is no filesystem to copy into. The launcher reports every source as rejected: `✕ source rejected: wc3/game/app does not exist`. The page's own `web/index.html` states this limitation, and the message is `launch_gui::do_stage`'s `✕ source rejected: {e}` over `Error::NotFound`, which is the shape the CLI prints for a path that is not there |
+| Staging (`launch::stage`) | prototype observation: a missing source was reported as `✕ source rejected: wc3/game/app does not exist` (`launch_gui::do_stage` over `Error::NotFound`). The current page instead says desktop staging is available in the native launcher; there is no filesystem to copy into in a browser |
 | Install version detection (`Install::open`) | **does not work** — `Install::open` fingerprints a *set* of archives in a directory, and there is no directory. One archive can be opened and counted, not identified as 1.28c or 1.29b |
 | Asset paths under `assets/` over HTTP | **does not apply** — Bevy's platform default is replaced by the in-memory source, since an HTTP reader rooted at `assets/` cannot see bytes the page fetched |
-| `pcx_gfx`'s viewer and cache | **does not work** — the cache is still synchronous, per PLAN.md §3.8 |
-| Audio | initialises an `AudioContext` and warns that it needs a user gesture; nothing plays |
+| Desktop model viewer (`pcx_gfx::viewer`) | not a browser path — the native `view` subcommand opens a filesystem install; the browser decodes bytes handed over in memory instead |
+| Audio | `web/menu-audio.js` unlocks an `AudioContext` on the first pointer/key gesture and then plays served or user-selected local menu audio |
 
 </details>

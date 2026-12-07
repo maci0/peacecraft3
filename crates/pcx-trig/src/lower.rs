@@ -14,9 +14,11 @@
 //! links only with them. User variables are `udg_` globals.
 //!
 //! Disabled triggers keep their `gg_trg_` declaration but emit no functions.
-//! Refused, failing the whole map with [`LowerError::Unsupported`]: editor-expanded
-//! forms `statement` does not lower, initially-off custom text,
-//! run-on-initialization triggers, and trigger names that collide after sanitizing.
+//! Refused, failing the whole map with [`LowerError::Unsupported`]: names in
+//! [`EDITOR_EXPANDED`] reached as calls (the `*Multiple` forms, plus a
+//! call-shaped `ForLoopVar`), initially-off or run-on-initialization custom-text
+//! triggers, any run-on-initialization trigger, and trigger names that collide
+//! after sanitizing. Other custom-text triggers emit their WCT block verbatim.
 
 use crate::catalog::{Catalog, Definition, Kind};
 use crate::{Eca, EcaKind, Param, ParamKind, Sub, SubKind, Trigger, Wct, Wtg, wct_wtg_violations};

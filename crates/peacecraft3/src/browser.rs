@@ -23,15 +23,19 @@
 //! * **Install-level version detection does not.** `Install::open` fingerprints
 //!   a *set* of archives in a directory. A single archive can be opened and
 //!   counted here, but not identified as 1.28c or 1.29b.
-//! * **No rendering without a canvas.** With no DOM there is nothing for winit
-//!   to attach a window to, so the GUI only starts when `web/index.html`'s
-//!   `#launcher-canvas` is present; the asset API still answers either way.
-//! * **`pcx-gfx`'s asset cache is still synchronous**, per PLAN.md §3.8.
+//! * **No rendering without a DOM.** [`start`] boots the launcher against
+//!   `web/index.html`'s `#launcher-canvas` when a window exists and otherwise
+//!   only notes that there is nothing to render to; the asset API still
+//!   answers either way.
+//! * **The desktop model viewer is not a browser path.** The native `view`
+//!   subcommand (`pcx_gfx::viewer::run_with_terrain`) opens archives from a
+//!   filesystem install path; this page has no viewer entry point and instead
+//!   decodes the bytes JavaScript hands over.
 //!
-//! What works: the whole launcher GUI (it is Bevy nodes, the built-in font and
-//! solid colours, with no external assets), the mode axes, and receiving and
-//! decoding archives from memory. The crate's README is the build and run
-//! recipe.
+//! What works: the launcher GUI (Bevy nodes whose menu art, fonts and audio
+//! `web/loader.js` and `web/menu-audio.js` fetch from `./assets/` or from
+//! user-selected local files), the mode axes, and receiving and decoding
+//! archives from memory. The crate's README is the build and run recipe.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
