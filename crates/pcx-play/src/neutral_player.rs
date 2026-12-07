@@ -31,15 +31,25 @@ pub(crate) fn sha256(bytes: &[u8]) -> Sha256Digest {
         return Sha256::digest(bytes).into();
     }
     // A poisoned lock still holds a complete entry or none: it is replaced whole under the lock.
+    {
+        let memo = LARGE_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = memo.as_ref().filter(|known| known.bytes == bytes) {
+            return known.digest;
+        }
+    }
+    // Hash outside the lock: holding it during the >=8 MiB digest serializes
+    // every concurrent caller. The store re-checks under the lock, so a
+    // caller that queued behind an identical hash reuses its entry.
+    let digest: Sha256Digest = Sha256::digest(bytes).into();
+    let entry = LargeInput {
+        bytes: bytes.to_vec(),
+        digest,
+    };
     let mut memo = LARGE_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(known) = memo.as_ref().filter(|known| known.bytes == bytes) {
         return known.digest;
     }
-    let digest: Sha256Digest = Sha256::digest(bytes).into();
-    *memo = Some(LargeInput {
-        bytes: bytes.to_vec(),
-        digest,
-    });
+    *memo = Some(entry);
     digest
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
