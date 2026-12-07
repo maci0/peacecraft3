@@ -1336,10 +1336,16 @@ pub fn commit_archive_import() -> Result<Vec<String>, JsValue> {
     let next = rev
         .checked_add(1)
         .ok_or_else(|| JsValue::from_str("asset revision exhausted"))?;
-    clear_store();
-    *archives() = guard
+    // Release PENDING before taking REVISION/ARCHIVES: drop_assets takes
+    // REVISION first, so holding PENDING across revision() inverts that
+    // order and can deadlock against a concurrent drop. The staged set was
+    // already hydrated above; take it out now and publish it below.
+    let staged = guard
         .take()
         .ok_or_else(|| JsValue::from_str("import transaction disappeared"))?;
+    drop(guard);
+    clear_store();
+    *archives() = staged;
     for (path, bytes) in assets {
         add_asset(path, bytes);
     }
@@ -1359,7 +1365,6 @@ pub fn commit_archive_import() -> Result<Vec<String>, JsValue> {
     control.active = None;
     drop(control);
     drop(rev);
-    drop(guard);
     stop_menu_events();
     for line in &notes {
         note(line);
@@ -1739,10 +1744,13 @@ pub(crate) fn stored_bytes(path: &str) -> Option<Vec<u8>> {
 pub fn drop_assets() -> usize {
     // Take revision first (same order as reads/commit) so a concurrent
     // reader either sees the old revision with the old archives held
-    // blocked, or the new revision after the clear.
+    // blocked, or the new revision after the clear. PENDING is taken and
+    // released on its own first: commit holds PENDING across hydration,
+    // and nesting PENDING inside REVISION here would invert commit's
+    // PENDING -> REVISION order and deadlock.
+    *pending() = None;
     let mut rev = revision();
     archives().clear();
-    *pending() = None;
     let count = clear_store();
     {
         let mut images = client_images();
