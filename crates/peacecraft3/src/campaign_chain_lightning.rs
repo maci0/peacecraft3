@@ -585,7 +585,6 @@ mod tests {
         assert!(bolts.textures.is_empty());
         assert!(bolts.uploads.is_empty());
         assert_eq!(bolts.gone_uploads.len(), 1);
-        drop(bolts);
         app.update();
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 0);
     }

@@ -3469,7 +3469,7 @@ impl Mdlx {
         let mut at = 0usize;
         while at + 4 <= p.len() {
             let len = read_u32(p, at)? as usize;
-            if len < 4 || at + len > p.len() {
+            if len < 4 || at.checked_add(len).is_none_or(|end| end > p.len()) {
                 return Err(Error::RaggedRecords {
                     chunk: "GEOA",
                     size: p.len(),
@@ -3588,7 +3588,7 @@ impl Mdlx {
         let mut at = 0usize;
         while at + 4 <= p.len() {
             let size = read_u32(p, at)? as usize;
-            if size < NODE_FIXED || at + size > p.len() {
+            if size < NODE_FIXED || at.checked_add(size).is_none_or(|end| end > p.len()) {
                 return Err(Error::RaggedRecords {
                     chunk: "NODE",
                     size: p.len(),
@@ -3634,7 +3634,7 @@ impl Mdlx {
         let mut at = 0usize;
         while at + 4 <= p.len() {
             let header_size = read_u32(p, at)? as usize;
-            if header_size < EVENT_FIXED || at + header_size > p.len() {
+            if header_size < EVENT_FIXED || at.checked_add(header_size).is_none_or(|end| end > p.len()) {
                 return Err(Error::RaggedRecords {
                     chunk: "EVTS",
                     size: p.len(),
@@ -3660,7 +3660,17 @@ impl Mdlx {
             if rest + 12 <= p.len() && &p[rest..rest + 4] == b"KEVT" {
                 node.track = p[rest..rest + 4].try_into().unwrap();
                 let count = read_u32(p, rest + 4)? as usize;
-                let end = rest + 12 + count * 4;
+                let Some(end) = count
+                    .checked_mul(4)
+                    .and_then(|n| rest.checked_add(12).and_then(|s| s.checked_add(n)))
+                else {
+                    return Err(Error::Truncated {
+                        what: "event track",
+                        at,
+                        need: usize::MAX,
+                        have: p.len(),
+                    });
+                };
                 if end > p.len() {
                     return Err(Error::Truncated {
                         what: "event track",
@@ -3741,7 +3751,7 @@ impl Mdlx {
     /// and how wide the shape after it is. The last is what the walk turns on.
     fn collision_shape(p: &[u8], at: usize) -> Result<CollisionShape, Error> {
         let header_size = read_u32(p, at)? as usize;
-        if header_size < EVENT_FIXED || at + header_size > p.len() {
+        if header_size < EVENT_FIXED || at.checked_add(header_size).is_none_or(|end| end > p.len()) {
             return Err(Error::RaggedRecords {
                 chunk: "CLID",
                 size: p.len(),
@@ -3811,7 +3821,7 @@ impl Mdlx {
         let mut at = 0usize;
         while at + 4 <= p.len() {
             let len = read_u32(p, at)? as usize;
-            if len < 4 || at + len > p.len() {
+            if len < 4 || at.checked_add(len).is_none_or(|end| end > p.len()) {
                 return Err(Error::RaggedRecords {
                     chunk: "MTLS",
                     size: p.len(),
@@ -3850,7 +3860,7 @@ impl Mdlx {
         while at + 4 <= p.len() {
             let size = read_u32(p, at)?;
             let size = size as usize;
-            if size < 4 || at + size > p.len() {
+            if size < 4 || at.checked_add(size).is_none_or(|end| end > p.len()) {
                 return Err(Error::RaggedRecords {
                     chunk: "GEOS",
                     size: p.len(),
@@ -3913,7 +3923,7 @@ impl Mdlx {
         let mut at = 0usize;
         while at < p.len() {
             let len = read_u32(p, at)? as usize;
-            if len < 4 || at + len > p.len() {
+            if len < 4 || at.checked_add(len).is_none_or(|end| end > p.len()) {
                 return Err(Error::EffectRecordOverruns {
                     chunk: "TXAN",
                     at,
@@ -4058,7 +4068,7 @@ impl Mdlx {
         let mut at = 0usize;
         while at < p.len() {
             let size = read_u32(p, at)? as usize;
-            if size < 4 + NODE_NAME + CAMERA_FIXED || at + size > p.len() {
+            if size < 4 + NODE_NAME + CAMERA_FIXED || at.checked_add(size).is_none_or(|end| end > p.len()) {
                 return Err(Error::EffectRecordOverruns {
                     chunk: "CAMS",
                     at,
@@ -6783,7 +6793,12 @@ fn read_particle2_tracks(
                 size: usize::MAX,
                 left: to - cur,
             })?;
-        let next = cur + size;
+        let next = cur.checked_add(size).ok_or(Error::TrackOverruns {
+            chunk: "PRE2",
+            at: at(cur),
+            size,
+            left: to - cur,
+        })?;
         if next > to {
             return Err(Error::TrackOverruns {
                 chunk: "PRE2",

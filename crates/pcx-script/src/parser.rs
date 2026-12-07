@@ -201,6 +201,13 @@ impl Parser {
         &self.toks[self.pos.min(self.toks.len() - 1)]
     }
 
+    /// Previous token, clamped to the first token at `pos == 0` and to the
+    /// final (EOF) token past the end. `toks` is never empty: the lexer
+    /// always appends the EOF token.
+    fn prev(&self) -> &Token {
+        &self.toks[self.pos.saturating_sub(1).min(self.toks.len() - 1)]
+    }
+
     fn span(&self) -> Span {
         self.peek().span
     }
@@ -229,7 +236,7 @@ impl Parser {
         if self.pos == 0 {
             return Ok(());
         }
-        let prev_end = self.toks[self.pos - 1].span.end;
+        let prev_end = self.prev().span.end;
         let cur = self.peek().span.start;
         if self.line_of(prev_end) == self.line_of(cur) {
             return Err(self.error_here(format!(
@@ -245,9 +252,7 @@ impl Parser {
         if self.at_eof() {
             return Ok(());
         }
-        let prev_end = self.toks[self.pos.saturating_sub(1).min(self.toks.len() - 1)]
-            .span
-            .end;
+        let prev_end = self.prev().span.end;
         let cur = self.peek().span.start;
         if self.line_of(prev_end) == self.line_of(cur) {
             return Err(self.error_here(format!(
@@ -424,7 +429,7 @@ impl Parser {
     }
 
     fn prev_span(&self) -> Span {
-        self.toks[self.pos.saturating_sub(1).min(self.toks.len() - 1)].span
+        self.prev().span
     }
 
     fn globals_block(&mut self) -> Result<Item, Error> {

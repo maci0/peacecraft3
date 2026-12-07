@@ -774,7 +774,7 @@ fn parse_txt(
         let k = key.to_lowercase();
         keys_seen.insert(k.clone());
         let section = profiles.get_mut(&current).expect("section exists");
-        let before = section.values(&k).first().map(String::clone);
+        let before = section.values(&k).first().cloned();
         section.put(&k, value, file);
         if let Some(b) = before
             && b != value
