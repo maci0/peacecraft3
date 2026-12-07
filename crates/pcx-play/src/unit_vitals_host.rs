@@ -394,7 +394,7 @@ impl ObjectHost {
                     name,
                 )
                 .map_err(fail)?;
-                if value >= i32::MAX as f32 {
+                if f64::from(value) > f64::from(i32::MAX) {
                     return Err(fail(format!("combined cached {name} exceeds integer")));
                 }
             }

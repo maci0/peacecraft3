@@ -5678,6 +5678,21 @@ fn initial_weapon_mask_missing_alternate_and_multiple_sources_are_refused() {
 }
 
 #[test]
+#[should_panic(expected = "whole integer")]
+fn out_of_range_weapon_integers_are_refused_not_saturated() {
+    // `read_weapon` previously cast dmgplus through f32 with a bare `as i32`:
+    // 3e9 saturated to i32::MAX instead of refusing at unit creation.
+    let mut fields = armed("4", "normal");
+    let field = fields
+        .iter_mut()
+        .find(|(id, _)| *id == *b"W008")
+        .expect("synthetic dmgplus1 field");
+    field.1.value = Ok(FieldValue::Cell("3000000000".into()));
+    let _ = open(&fields);
+    unreachable!("creation above must refuse");
+}
+
+#[test]
 fn effect_history_refuses_both_the_source_and_the_victim() {
     let (mut vm, a, b) = flee_fixture(&flee_fields("1", "8"));
     vm.host().inner.test_record_effect_history(a, false, None);

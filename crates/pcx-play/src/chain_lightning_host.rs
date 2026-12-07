@@ -600,7 +600,17 @@ impl ObjectHost {
             }
             Ok(value)
         };
-        let targets = number(&columns.targets, FieldKind::Int)? as i32;
+        // `number` already refuses non-finite/negative, but a bare `as i32`
+        // saturates e.g. `3e9` to i32::MAX targets instead of refusing, and
+        // truncates a fractional count. Require a whole in-range count.
+        let targets_raw = f64::from(number(&columns.targets, FieldKind::Int)?);
+        if targets_raw.fract() != 0.0 || targets_raw > f64::from(i32::MAX) {
+            return Err(self.chain_error(format!(
+                "{}{rank} is not a whole count in range",
+                columns.targets
+            )));
+        }
+        let targets = targets_raw as i32;
         if targets < columns.targets_min {
             return Err(self.chain_error(format!(
                 "{}{rank} is below its metadata minimum",

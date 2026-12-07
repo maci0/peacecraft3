@@ -362,14 +362,39 @@ pub(super) fn read_weapon(d: &Definition, n: u8) -> Result<Option<Weapon>, Strin
         .map(|v| text(v, "targs"))
         .transpose()?
         .map(|tokens| SplashTargets::parse(tokens).air);
+    // `dmgplus`/`dice`/`sides` are integer columns read through the float
+    // path above. A bare `as i32` saturates out-of-range values (and truncates
+    // fractions) silently, so a map override like `3e9` would become a
+    // max-int weapon instead of refusing. Require a whole value in range;
+    // `f64::from(i32::MAX)` is exact, so the upper bound admits i32::MAX.
+    let whole = |value: f32, name: &str| -> Result<i32, String> {
+        let value = f64::from(value);
+        if value.is_finite()
+            && value.fract() == 0.0
+            && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value)
+        {
+            Ok(value as i32)
+        } else {
+            Err(format!("unit field {name} is not a whole integer in range"))
+        }
+    };
     Ok(Some(Weapon {
         range: required(SlkId::UnitWeapons, &format!("rangeN{n}"))?,
         acquire: required(SlkId::UnitWeapons, "acquire")?,
         cooldown: required(SlkId::UnitWeapons, &format!("cool{n}"))?,
         damage_point: num(SlkId::UnitWeapons, &format!("dmgpt{n}"))?,
-        base: required(SlkId::UnitWeapons, &format!("dmgplus{n}"))? as i32,
-        dice: required(SlkId::UnitWeapons, &format!("dice{n}"))? as i32,
-        sides: required(SlkId::UnitWeapons, &format!("sides{n}"))? as i32,
+        base: whole(
+            required(SlkId::UnitWeapons, &format!("dmgplus{n}"))?,
+            &format!("dmgplus{n}"),
+        )?,
+        dice: whole(
+            required(SlkId::UnitWeapons, &format!("dice{n}"))?,
+            &format!("dice{n}"),
+        )?,
+        sides: whole(
+            required(SlkId::UnitWeapons, &format!("sides{n}"))?,
+            &format!("sides{n}"),
+        )?,
         attack,
         missile_speed,
         min_range: optional_number(d, "minRange")?.unwrap_or(0.0),
@@ -456,7 +481,17 @@ fn read_combat(d: &Definition) -> Result<Combat, String> {
         .position(|t| t.eq_ignore_ascii_case(defense_name))
         .ok_or_else(|| format!("unsupported defense type {defense_name}"))?;
     let armor = num(SlkId::UnitBalance, "def")?.unwrap_or(0.0);
-    let enabled = num(SlkId::UnitWeapons, "weapsOn")?.unwrap_or(0.0) as i32;
+    // Same saturating-cast hazard as the weapon integers: `weapsOn=-1` or
+    // `3e9` must refuse, not alias (or saturate) into a populated mask.
+    let enabled_raw = num(SlkId::UnitWeapons, "weapsOn")?.unwrap_or(0.0);
+    let enabled_value = f64::from(enabled_raw);
+    if !enabled_value.is_finite()
+        || enabled_value.fract() != 0.0
+        || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&enabled_value)
+    {
+        return Err("unit field weapsOn is not a whole integer in range".into());
+    }
+    let enabled = enabled_value as i32;
     let weapon = weapon_for_mask(d, enabled)?;
     Ok(Combat {
         weapon,
@@ -2036,7 +2071,17 @@ impl ObjectHost {
             bonuses.damage + bonuses.held_damage + self.aura_damage_bonus(source, &weapon)?;
         let mut roll = weapon.base;
         for _ in 0..weapon.dice.max(0) {
-            roll += self.draw_random_integer(1, weapon.sides.max(1), "combat damage")?;
+            // The display path below already refuses overflowing spans with
+            // checked arithmetic; the live roll must not panic in debug or
+            // wrap in release on the same magnitudes.
+            roll = roll
+                .checked_add(self.draw_random_integer(1, weapon.sides.max(1), "combat damage")?)
+                .ok_or_else(|| {
+                    self.inner.error(
+                        "combat damage",
+                        Failure::UnitActivity("damage roll overflow".into()),
+                    )
+                })?;
         }
         Ok(roll as f32 + primary_damage)
     }

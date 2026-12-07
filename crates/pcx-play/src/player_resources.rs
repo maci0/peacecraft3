@@ -598,7 +598,14 @@ impl Rules {
         )?;
         let food_limit = food_limit
             .map(|value| {
-                if value.fract() != 0.0 || value < i32::MIN as f32 || value >= i32::MAX as f32 {
+                // `i32::MAX as f32` rounds up to 2147483648.0, so an f32 bound
+                // check would admit i32::MAX+1 and saturate on cast. Check in f64.
+                let value = f64::from(value);
+                if !value.is_finite()
+                    || value.fract() != 0.0
+                    || value < f64::from(i32::MIN)
+                    || value > f64::from(i32::MAX)
+                {
                     return Err(fail("nonintegral Misc/FoodCeiling"));
                 }
                 Ok((value as i32).clamp(*minimum, *ceiling_maximum))

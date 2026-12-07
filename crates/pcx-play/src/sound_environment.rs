@@ -444,8 +444,12 @@ fn clamp(
     match property.range {
         PropertyRange::Float { min, max } => Ok(ProviderValue::Float(value.clamp(min, max))),
         PropertyRange::Int { min, max } => {
-            let whole =
-                value.fract() == 0.0 && value >= i32::MIN as f32 && value <= i32::MAX as f32;
+            // Check in f64: `i32::MAX as f32` is 2147483648.0, so the f32
+            // bound would admit one past i32::MAX and saturate on cast.
+            let value64 = f64::from(value);
+            let whole = value64.is_finite()
+                && value64.fract() == 0.0
+                && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value64);
             if !whole {
                 return Err(format!(
                     "{}: {} is not an integer for {:?}",

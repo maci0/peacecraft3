@@ -941,7 +941,9 @@ impl ObjectHost {
             stat,
         )
         .map_err(|e| self.hero_error(name, e))?;
-        if value >= i32::MAX as f32 {
+        // `i32::MAX as f32` rounds up to 2147483648.0, so this admits values
+        // whose `as i32` saturates to i32::MAX rather than refusing them.
+        if f64::from(value) > f64::from(i32::MAX) {
             return Err(self.hero_error(name, format!("hero attribute {stat} exceeds integer")));
         }
         Ok(Value::Int(value as i32))

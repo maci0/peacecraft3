@@ -186,11 +186,21 @@ fn weapon_code(token: &str, name: &str) -> Result<u32, String> {
 
 /// The attack slots the type's `weapsOn` enables, in slot order.
 fn type_attacks(definition: &Definition) -> Result<Vec<TypeAttack>, String> {
-    let enabled = super::combat::column(definition, SlkId::UnitWeapons, "weapsOn")?
+    let enabled_raw = super::combat::column(definition, SlkId::UnitWeapons, "weapsOn")?
         .map(|v| super::combat::number(v, "weapsOn"))
         .transpose()?
         .flatten()
-        .unwrap_or(0.0) as i32;
+        .unwrap_or(0.0);
+    // A bare `as i32` would saturate `3e9` into a full mask and truncate
+    // `1.9` into slot 1; require a whole in-range mask like `read_combat`.
+    let enabled_value = f64::from(enabled_raw);
+    if !enabled_value.is_finite()
+        || enabled_value.fract() != 0.0
+        || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&enabled_value)
+    {
+        return Err("unit field weapsOn is not a whole integer in range".into());
+    }
+    let enabled = enabled_value as i32;
     let mut attacks = Vec::new();
     for (slot, bit) in (1u8..).zip(ATTACK_SLOT_BITS) {
         if enabled & bit == 0 {
