@@ -20,8 +20,7 @@
 //! Every collection is emitted in source order. Nothing iterates a hash map.
 
 use crate::ast::*;
-use crate::lexer::{CommentKind, DirectiveRecord, Esc, Ident, IntBase, RealLit, StrLit, StrPart};
-use crate::span::Span;
+use crate::lexer::{DirectiveRecord, Esc, IntBase, StrLit, StrPart};
 
 /// FNV-1a 64, the offset basis `0xcbf29ce484222325` and prime
 /// `0x100000001b3`, matching `pcx_mpq::fnv1a64`.
@@ -470,16 +469,3 @@ fn binop_code(op: BinOp) -> u8 {
     }
 }
 
-/// `CommentKind` is re-exported through the AST; this keeps the import used
-/// and documents that comments never reach the canonical form.
-#[allow(dead_code)]
-fn comments_are_not_canonical(_: CommentKind) {}
-
-#[allow(dead_code)]
-fn spans_are_not_canonical(_: Span) {}
-
-#[allow(dead_code)]
-fn reals_are_not_canonical(_: &RealLit) {}
-
-#[allow(dead_code)]
-fn idents_are_named_not_folded(_: &Ident) {}

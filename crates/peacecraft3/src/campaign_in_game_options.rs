@@ -90,19 +90,31 @@ pub fn route_open_escape_options(
     true
 }
 
+fn close_to_escape(
+    route: &mut InGameOptionsRoute,
+    nav: &mut Navigation,
+    witness: &Weak<()>,
+    clear_offer: bool,
+) -> bool {
+    if !route.bound(witness) {
+        return false;
+    }
+    if clear_offer {
+        nav.selected_offer = None;
+    }
+    route.state = InGameRoute::Escape;
+    route.session = None;
+    nav.open(Screen::Main);
+    true
+}
+
 #[allow(dead_code)]
 pub fn route_back_to_escape(
     route: &mut InGameOptionsRoute,
     nav: &mut Navigation,
     witness: &Weak<()>,
 ) -> bool {
-    if !route.bound(witness) {
-        return false;
-    }
-    route.state = InGameRoute::Escape;
-    route.session = None;
-    nav.open(Screen::Main);
-    true
+    close_to_escape(route, nav, witness, false)
 }
 
 pub fn route_cancel_options(
@@ -114,11 +126,7 @@ pub fn route_cancel_options(
         return false;
     }
     nav.draft = nav.applied.clone();
-    nav.selected_offer = None;
-    route.state = InGameRoute::Escape;
-    route.session = None;
-    nav.open(Screen::Main);
-    true
+    close_to_escape(route, nav, witness, true)
 }
 
 /// OK transition: call only AFTER the caller's commit returned Ok.
