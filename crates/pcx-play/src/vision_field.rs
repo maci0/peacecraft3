@@ -644,8 +644,10 @@ impl OcclusionInput<'_> {
                 let dy = tree.y - center[1];
                 // Eye and cell both lie within sight radius plus sampling
                 // slop of the source centre; anything farther than that plus
-                // the canopy cannot touch the segment.
-                if dx.hypot(dy) <= radius + tree.radius + pitch {
+                // the canopy cannot touch the segment. Squared form: the
+                // bound is finite and non-negative here, so it is equivalent.
+                let bound = radius + tree.radius + pitch;
+                if bound >= 0.0 && dx * dx + dy * dy <= bound * bound {
                     out.push(index);
                     continue 'trees;
                 }

@@ -2486,8 +2486,10 @@ impl Placement {
         if !reach.is_finite() || reach < 0.0 {
             return Err(fail("invalid route reach"));
         }
+        // Exact form: sqrt(s) <= reach iff s <= reach*reach for finite s, reach.
+        let reach_sq = reach * reach;
         let in_range = |point: [f32; 2]| {
-            ((point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2)).sqrt() <= reach
+            (point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2) <= reach_sq
         };
         let approach = approach_point(start, target, reach);
         if (reach == 0.0 || in_range(approach))
@@ -2514,8 +2516,10 @@ impl Placement {
         if !reach.is_finite() || reach < 0.0 {
             return Err(fail("invalid route reach"));
         }
+        // Exact form: sqrt(s) <= reach iff s <= reach*reach for finite s, reach.
+        let reach_sq = reach * reach;
         let in_range = |point: [f32; 2]| {
-            ((point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2)).sqrt() <= reach
+            (point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2) <= reach_sq
         };
         let approach = approach_point(start, target, reach);
         if (reach == 0.0 || in_range(approach))
@@ -2561,8 +2565,10 @@ impl Placement {
                     .then_with(|| other.travelled.total_cmp(&self.travelled))
             }
         }
+        // Exact form: sqrt(s) <= reach iff s <= reach*reach for finite s, reach.
+        let reach_sq = reach * reach;
         let in_range = |point: [f32; 2]| {
-            ((point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2)).sqrt() <= reach
+            (point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2) <= reach_sq
         };
         // Preserve the best path, but distinguish an unfinished search from blockage.
         let charge = |work: &mut usize| -> bool {

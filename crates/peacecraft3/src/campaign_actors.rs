@@ -1444,15 +1444,19 @@ impl Actor {
             _ => None,
         };
         // The model faces +X at zero facing: undo the unit's facing around Z.
-        // The rotation is a pure function of the facing bits; reuse the last full
-        // update's `sin_cos` for the identical face instead of recomputing it.
+        // The rotation is a pure function of the facing bits; this update's
+        // pair is kept verbatim for the next call, so identical bits reuse it.
+        let face = visual.face();
+        let face_trig = match self.face_trig {
+            Some(cached @ (bits, _, _)) if bits == face.to_bits() => cached,
+            _ => {
+                let (sin, cos) = face.to_radians().sin_cos();
+                (face.to_bits(), sin, cos)
+            }
+        };
         let lighting = light.filter(|_| self.lit.iter().any(|lit| *lit)).map(
             |(sun, parameters)| {
-                let face = visual.face();
-                let (sin, cos) = match self.face_trig {
-                    Some((bits, sin, cos)) if bits == face.to_bits() => (sin, cos),
-                    _ => face.to_radians().sin_cos(),
-                };
+                let (_, sin, cos) = face_trig;
                 let [x, y, z] = sun.direction;
                 (
                     Vec3::new(x * cos + y * sin, -x * sin + y * cos, z),
@@ -1477,13 +1481,14 @@ impl Actor {
         if blend.is_none() && previous.as_ref() == Some(&key) {
             self.key_scratch = key;
             self.update_key = previous;
+            if lighting.is_some() {
+                self.face_trig = Some(face_trig);
+            }
             return Ok(());
         }
-        // Remember this frame's facing rotation for the next lit update.
+        // Remember this frame's facing rotation verbatim for the next lit update.
         if lighting.is_some() {
-            let face = visual.face();
-            let (sin, cos) = face.to_radians().sin_cos();
-            self.face_trig = Some((face.to_bits(), sin, cos));
+            self.face_trig = Some(face_trig);
         }
         // Opacity, colour and tint compose into one value per geoset; a material is only
         // written when that value differs, so unchanged geosets raise no asset event.
