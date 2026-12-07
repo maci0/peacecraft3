@@ -449,10 +449,26 @@ struct PerfWindow {
 
 impl PerfWindow {
     fn start(name: &str) -> Option<Self> {
-        (std::env::var("PCX_PERF_PHASE").ok()? == name).then_some(())?;
-        let ctl = std::env::var_os("PCX_PERF_CTL")?;
-        let ack = std::env::var_os("PCX_PERF_ACK")?;
-        let out = std::env::var_os("PCX_PERF_OUT")?;
+        // A phase the operator named decides nothing when its window wiring
+        // is incomplete (missing FIFO/out env): the phase would run while
+        // its instruction CSV never appears, reading as an unmeasured pass
+        // instead of a refused run. Say so; unnamed phases stay silent.
+        if std::env::var("PCX_PERF_PHASE").ok().as_deref() != Some(name) {
+            return None;
+        }
+        let (ctl, ack, out) = match (
+            std::env::var_os("PCX_PERF_CTL"),
+            std::env::var_os("PCX_PERF_ACK"),
+            std::env::var_os("PCX_PERF_OUT"),
+        ) {
+            (Some(ctl), Some(ack), Some(out)) => (ctl, ack, out),
+            _ => {
+                eprintln!(
+                    "note: PCX_PERF_PHASE={name} names a perf window but PCX_PERF_CTL, PCX_PERF_ACK or PCX_PERF_OUT is unset; instruction counts are not measured on this run and decide nothing"
+                );
+                return None;
+            }
+        };
         let mut control = std::ffi::OsString::from("fifo:");
         control.push(&ctl);
         control.push(",");

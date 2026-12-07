@@ -34,6 +34,12 @@ pub(super) fn check(
             budget.workload
         ));
     }
+    // A run where every counter is zero did no counted work (the workload
+    // never reached App::update): it would pass every bound. A single zero
+    // counter is a legitimately idle counter and still gated above.
+    if !observed.is_empty() && observed.values().all(|value| *value == 0) {
+        failures.push("every counter is zero; the run did no counted work".to_owned());
+    }
     for (name, limit) in &budget.limits {
         match observed.get(name) {
             None => failures.push(format!("{name}: budgeted but not measured")),
@@ -99,6 +105,13 @@ mod tests {
                 "new: measured but has no budget"
             ]
         );
+    }
+
+    #[test]
+    fn an_all_zero_run_did_no_work_and_fails() {
+        let observed = counters(&[("a", 0), ("b", 0)]);
+        let failures = check("w", &observed, &render("w", &observed)).unwrap_err();
+        assert_eq!(failures, ["every counter is zero; the run did no counted work"]);
     }
 
     #[test]

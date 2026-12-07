@@ -133,6 +133,19 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('budgets only go down', failures[0])
 
+    def test_missing_committed_budgets_refuse_instead_of_passing(self):
+        # The budget file is tracked, so no committed copy means git could
+        # not be read: a raise then passes unchecked unless refused. The
+        # check() helper patches committed_budgets to its argument, so pass
+        # the sentinel through a direct patch instead.
+        budget = self.committed()['workloads']['script-vm baseline']
+        good = report(digest=budget['digest'], allocations=budget['allocations'],
+                      reallocations=budget['reallocations'], allocated_bytes=budget['allocated_bytes'])
+        with patch.object(sim_run, 'BUDGETS', self.write(self.committed())), \
+                patch.object(sim_run, 'committed_budgets', lambda: None):
+            failures = sim_run.check([good], ['script-vm baseline'], False)
+        self.assertTrue(any('no committed budgets' in f and 'refusing' in f for f in failures), failures)
+
     def test_budgets_measured_on_other_inputs_are_not_a_comparison(self):
         measured = {'install_exe_sha256': 'a' * 64, 'map_sha256': 'b' * 64}
         with patch.object(sim_run, 'input_identities', lambda: measured):

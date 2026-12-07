@@ -551,11 +551,17 @@ def command_compare(args: argparse.Namespace) -> int:
                 f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
             )
     for field in ("host_target_level",):
-        if field in before_env or field in after_env:
-            if before_env.get(field) != after_env.get(field):
-                env_failures.append(
-                    f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
-                )
+        # An unrecorded level (field absent, or None when rustc/uname gave
+        # no level) cannot prove both sides ran the same instruction set:
+        # two files both omitting it compare equal while builds may differ.
+        if not before_env.get(field) or not after_env.get(field):
+            env_failures.append(
+                f"environment {field} missing ({'before' if not before_env.get(field) else 'after'}); levels unrecorded, not a comparison"
+            )
+        elif before_env.get(field) != after_env.get(field):
+            env_failures.append(
+                f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
+            )
     for field in ("threads",):
         if field not in before_doc or field not in after_doc:
             env_failures.append(f"environment {field} missing; not a comparison")

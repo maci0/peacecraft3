@@ -58,7 +58,9 @@ def budget(**overrides):
 def document(*reports):
     return {'results': list(reports), 'threads': 1,
             'environment': {'rustc': 'rustc 1.99.1', 'perf': 'perf 1',
-                            'profile': 'release-o3-thin-lto', 'rustflags': ''}}
+                            'profile': 'release-o3-thin-lto', 'rustflags': '',
+                            'host_target_level': {'target': 'x86_64-unknown-linux-gnu',
+                                                  'target_cpu': 'host', 'features': ['sse2']}}}
 
 
 def capture(function, *args):
@@ -249,9 +251,23 @@ class CompareEnvironmentTests(unittest.TestCase):
         self.assertIn('threads', err)
 
     def test_matching_environments_compare_normally(self):
-        env = {'environment': {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto', 'rustflags': ''}, 'threads': 1}
+        env = {'environment': {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto', 'rustflags': '',
+                               'host_target_level': {'target': 'x86_64-unknown-linux-gnu'}}, 'threads': 1}
         code, _, err = self.compare_env(env, dict(env))
         self.assertEqual(code, 0, err)
+
+    def test_unrecorded_instruction_set_level_is_not_a_comparison(self):
+        # Both sides omitting host_target_level (or recording None when the
+        # level could not be read) must not compare equal: the lanes the
+        # counts ran on are unproven.
+        bare = {'environment': {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto', 'rustflags': ''}, 'threads': 1}
+        code, _, err = self.compare_env(bare, bare)
+        self.assertEqual(code, 1)
+        self.assertIn('host_target_level', err)
+        nulled = {'environment': {**bare['environment'], 'host_target_level': None}, 'threads': 1}
+        code, _, err = self.compare_env(nulled, nulled)
+        self.assertEqual(code, 1)
+        self.assertIn('host_target_level', err)
 
     def test_missing_environment_fields_are_not_a_comparison(self):
         code, _, err = self.compare_env({'environment': {'rustc': 'r'}}, {'environment': {'rustc': 'r'}})

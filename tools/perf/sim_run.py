@@ -244,9 +244,10 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
                 print(f'{mode}: {counter} {report[counter]} within the budget {budget[counter]}')
     previous = committed_budgets()
     if previous is None:
-        # No committed budget to judge a raise by: say so instead of
-        # passing silently as if budgets-only-go-down had been checked.
-        print(f'note: no committed budgets at HEAD; budgets-only-go-down not checked', file=sys.stderr)
+        # No committed budget to judge a raise by. The budget file is tracked
+        # in this repository, so its absence at HEAD means git could not be
+        # read, not a first run: refuse rather than pass a raise unchecked.
+        failures.append('no committed budgets at HEAD; budgets-only-go-down not checked, refusing the run')
     if previous is not None:
         committed_workloads = previous.get('workloads') if isinstance(previous, dict) else None
         if not isinstance(committed_workloads, dict):
