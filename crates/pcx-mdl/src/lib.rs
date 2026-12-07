@@ -2876,6 +2876,13 @@ impl Mdlx {
         tracing::instrument(skip_all, target = "pcx_cpu", name = "assets.mdx_parse")
     )]
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
+        if data.len() > MAX_MODEL_BYTES {
+            return Err(Error::ChunkOverruns {
+                tag: "MDLX".into(),
+                size: data.len(),
+                left: MAX_MODEL_BYTES,
+            });
+        }
         let magic: [u8; 4] = data
             .get(0..4)
             .ok_or(Error::Truncated {

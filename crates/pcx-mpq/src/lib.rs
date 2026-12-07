@@ -46,6 +46,11 @@ impl HashEntry {
     }
 }
 
+/// Ceiling for the legacy unbounded [`MpqArchive::extract`] decoded size.
+/// Matches the `MAX_ASSET_BYTES` ceiling bounded callers already enforce
+/// (64 MiB); larger members must use [`MpqArchive::extract_bounded`].
+pub const MAX_UNBOUNDED_DECODED_BYTES: u32 = 64 << 20;
+
 /// 16-byte MPQ block-table entry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BlockEntry {
@@ -620,6 +625,11 @@ impl MpqArchive {
         let block = *self
             .find_block(path)
             .ok_or_else(|| Error::NotFound(path.to_string()))?;
+        if block.file_size > MAX_UNBOUNDED_DECODED_BYTES {
+            return Err(Error::Unsupported(
+                "member decoded size exceeds the unbounded extraction ceiling; use extract_bounded",
+            ));
+        }
         // The block's position and packed length come from the archive's own
         // block table, so a malformed archive can place a member anywhere.
         // The extent the member occupies on disk must lie inside the archive,
@@ -689,7 +699,21 @@ pub struct MpqSet {
 /// than searching for a pattern, so a coincidental byte sequence cannot produce
 /// a version.
 pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
-    let d = std::fs::read(path)?;
+    // A PE version resource lives in the headers/sections; bound the read to
+    // the same 32 MiB image budget the options readers enforce, refusing a
+    // larger file instead of loading it whole.
+    const MAX_IMAGE_BYTES: u64 = 32 << 20;
+    if std::fs::metadata(path)?.len() > MAX_IMAGE_BYTES {
+        return Err(Error::Unsupported("PE image exceeds the 32 MiB read budget"));
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut d = Vec::new();
+    std::io::Read::by_ref(&mut file)
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut d)?;
+    if d.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(Error::Unsupported("PE image exceeds the 32 MiB read budget"));
+    }
     if d.len() < 0x40 || &d[0..2] != b"MZ" {
         return Err(Error::BadMagic([0, 0, 0, 0]));
     }
