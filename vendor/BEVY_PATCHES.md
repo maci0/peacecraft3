@@ -1,6 +1,6 @@
 # Bevy 0.20 patches
 
-`bevy_picking`, `bevy_ui` and `bevy_sprite` start from their published 0.20.0
+`bevy_picking`, `bevy_ui` and `bevy_sprite` start from their published 0.20.1
 sources and retain their MIT and Apache notices. The pointer-ordering patch
 resolves each batched input at its event location. A frame-level hover check
 can miss a click after pointer motion or send it to the wrong control.
@@ -32,7 +32,7 @@ application and browser verification boundary.
 
 ## Main texture view formats
 
-`bevy_render` also starts from published 0.20.0 and retains its MIT/Apache notices.
+`bevy_render` also starts from published 0.20.1 and retains its MIT/Apache notices.
 Its main-target texture descriptor declares alternate sRGB views only when the
 adapter reports `DownlevelFlags::VIEW_FORMATS`. WebGL cannot declare these views;
 without the guard numeric menu targets fail texture validation and render blank.
@@ -54,7 +54,7 @@ and buffer writes through `RenderQueue` are not counted.
 
 ## UI text alpha test
 
-`bevy_ui_render` also starts from published 0.20.0, with its MIT/Apache notices
+`bevy_ui_render` also starts from published 0.20.1, with its MIT/Apache notices
 retained. `TextAlphaTest` on a UI text root selects an eight-bit GreaterEqual
 reference for combined atlas/text alpha; surviving alpha is preserved. Text
 and shadow extraction pack the reference into unused high vertex-flag bits,

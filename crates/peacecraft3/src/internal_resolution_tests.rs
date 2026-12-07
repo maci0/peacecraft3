@@ -143,11 +143,11 @@ fn world_scales_but_display_ui_coordinates_and_lifecycle_do_not() {
         )
         .unwrap();
     for factor in 1..=4 {
-        let before = app.world().resource::<Capture>().completed;
+        let completed_before = app.world().resource::<Capture>().completed;
         app.world_mut().resource_mut::<InternalResolution>().factor = factor;
         steps(&mut app);
         assert!(
-            app.world().resource::<Capture>().completed > before,
+            app.world().resource::<Capture>().completed > completed_before,
             "factor {factor}: no fresh readback"
         );
         let world = app.world();

@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "bevy_picking"
-version = "0.20.0"
+version = "0.20.1"
 build = false
 autolib = false
 autobins = false
@@ -41,49 +41,49 @@ name = "bevy_picking"
 path = "src/lib.rs"
 
 [dependencies.bevy_app]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_asset]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_camera]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_derive]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_ecs]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_input]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_math]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_mesh]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 
 [dependencies.bevy_platform]
-version = "0.20.0"
+version = "0.20.1"
 features = ["std"]
 default-features = false
 
 [dependencies.bevy_reflect]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_shape]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_time]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_transform]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.bevy_window]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.crossbeam-channel]
 version = "0.5"

@@ -314,7 +314,12 @@ impl DecodedTextures {
 #[derive(SystemParam)]
 struct ActorQueries<'w, 's> {
     visibility: Query<'w, 's, &'static mut Visibility>,
-    transforms: Query<'w, 's, &'static mut Transform, Without<CampaignSceneCamera>>,
+    transforms: Query<
+        'w,
+        's,
+        &'static mut Transform,
+        (Without<CampaignSceneCamera>, Without<sky::SkyCamera>),
+    >,
     actors: Query<'w, 's, Entity, With<CampaignActor>>,
     cameras: Query<
         'w,
@@ -1447,7 +1452,7 @@ impl Actor {
         assets: &mut DrawAssets,
         (visibility, transforms): (
             &mut Query<&mut Visibility>,
-            &mut Query<&mut Transform, Without<CampaignSceneCamera>>,
+            &mut Query<&mut Transform, (Without<CampaignSceneCamera>, Without<sky::SkyCamera>)>,
         ),
         terrain: &pcx_map::Terrain,
         (light, view): (
