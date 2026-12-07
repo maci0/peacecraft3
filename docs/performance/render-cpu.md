@@ -349,10 +349,13 @@ Use the existing overlay and [profiling guide](../profiling.md):
    F6 open and note the smoothed frame time and the peak buckets.
 4. With `profile-gpu` the log carries per-pass GPU elapsed times (`render/<pass>/elapsed_gpu`
    for the opaque, transparent and UI passes) and one `gpu-diagnostics adapter:` line naming
-   the adapter, backend and driver that answered, with `clocks=unpinned` (this procedure pins
-   nothing). Take the median over at least 100 reports and record that line beside it; an
+   the adapter, backend and driver that answered, with `clocks=not-read` (the line never
+   reads clocks; this procedure pins nothing). Before and after each run, read the clocks
+   (`rocm-smi`/`amd-smi` on AMD) and record them beside the adapter line. Take the median over at least 100 reports and record that line beside it; an
    elapsed_gpu figure without it is unkeyed and compares against nothing, and a figure taken
-   at a different clock level is a different key.
+   at a different clock level is a different key. No A/A spread at that clock level is
+   recorded for this procedure, so a difference smaller than an unmeasured A/A run's
+   spread is not a change; run the same build twice unchanged before judging one.
 5. For per-draw timing, run `python3 tools/profile.py gpu -- target/profiling/peacecraft3`,
    enter the same scene, then run `python3 tools/profile.py trigger` and open the
    `.rgp` capture in RGP.

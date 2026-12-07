@@ -64,10 +64,13 @@ impl Default for OverlayState {
 
 #[cfg(feature = "profile-gpu")]
 fn log_adapter_identity(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>) {
+    // This line keys timings to device and driver only. It does not read
+    // clocks and must not claim a clock level: read one before and after a
+    // GPU comparison and record it beside the figures instead.
     match adapter {
         Some(info) => {
             bevy::log::info!(
-                "gpu-diagnostics adapter: name={} backend={:?} device_type={:?} driver={} driver_info={} pci={} clocks=unpinned",
+                "gpu-diagnostics adapter: name={} backend={:?} device_type={:?} driver={} driver_info={} pci={} clocks=not-read",
                 info.name,
                 info.backend,
                 info.device_type,
@@ -78,7 +81,7 @@ fn log_adapter_identity(adapter: Option<Res<bevy::render::renderer::RenderAdapte
         }
         None => {
             bevy::log::warn!(
-                "gpu-diagnostics enabled but no render adapter reported; timings are unkeyed clocks=unpinned"
+                "gpu-diagnostics enabled but no render adapter reported; timings are unkeyed clocks=not-read"
             );
         }
     }

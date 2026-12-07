@@ -5,9 +5,10 @@ target. Its binary SHA-256 is
 `4b044f14841701d3785afbd1fada9721457b0a130dff9cc5cdc7f71910e4c947`.
 The normal-user application selects the RX 7900 XTX, RADV NAVI31, Mesa
 26.2.4-arch3.1 and Vulkan. Only its own window was captured. No driver settings,
-clock policy, sysctls or other applications were changed, so the GPU clocks were
-unpinned (`clocks=unpinned` in the adapter key line) and the figures below hold
-only for that key.
+clock policy, sysctls or other applications were changed. No clock reading was
+taken, so the clock level is unknown (`clocks=not-read` in the adapter key line;
+the line records only device and driver) and the figures below hold only for
+that key, at an unrecorded clock level.
 
 The visible scene is the native launcher using the selected Legacy install,
 after switching to Reign of Chaos. Attempts to select Human03 did not establish

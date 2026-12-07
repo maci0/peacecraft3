@@ -30,12 +30,16 @@ def probe(command):
 
 
 def new_captures(before, now):
-    """RADV captures written since `before`: paths whose mtime changed or that are new."""
-    return {path for path, mtime in now.items() if before.get(path) != mtime}
+    """RADV captures written since `before`: paths whose mtime changed or that
+    are new, with non-zero size. A zero-byte `.rgp` is a file the driver
+    created but never filled; it is not a capture."""
+    return {path for path, value in now.items()
+            if before.get(path) != value and value[1] > 0}
 
 
 def snapshot_captures(directory):
-    return {str(path): path.stat().st_mtime for path in Path(directory).glob('*.rgp')}
+    return {str(path): (path.stat().st_mtime, path.stat().st_size)
+            for path in Path(directory).glob('*.rgp')}
 
 
 def capture_verdict(app_returncode, before, after):
