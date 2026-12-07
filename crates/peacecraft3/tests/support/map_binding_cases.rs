@@ -856,7 +856,8 @@ pub fn exact_limits_and_deterministic_stop() {
         bind_map(&f.resolver(), f.input(7), limits),
         Err(BindingError::Budget { .. })
     ));
-    assert_eq!(f.map_reads.load(Ordering::SeqCst), 1);
+    // Bounded resolve refuses the oversized map before any payload read.
+    assert_eq!(f.map_reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.common_reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.catalog_reads.load(Ordering::SeqCst), 0);
     let f = Fixture::new(245);
@@ -866,7 +867,7 @@ pub fn exact_limits_and_deterministic_stop() {
         bind_map(&f.resolver(), f.input(7), limits),
         Err(BindingError::Budget { .. })
     ));
-    assert_eq!(f.common_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(f.common_reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.bj_reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.catalog_reads.load(Ordering::SeqCst), 0);
 }

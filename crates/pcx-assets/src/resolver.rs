@@ -12,6 +12,13 @@ use crate::{
     SourceError, SourceInfo,
 };
 
+/// Per-asset decoded ceiling for [`Resolver::index`]/[`Resolver::write_index`].
+///
+/// Matches the MPQ unbounded-extraction ceiling (`pcx_mpq` 64 MiB): an
+/// inventoried override file larger than this is refused before allocation
+/// instead of being read whole to validate provenance that is then dropped.
+pub const MAX_INDEX_ASSET_BYTES: u64 = 64 << 20;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("preload cache: {0}")]
@@ -414,9 +421,15 @@ impl Resolver {
     /// Resolve and validate every inventoried path. Any failed winner aborts;
     /// an error is never hidden by falling back to a lower layer.
     pub fn index(&self) -> Result<AssetIndex, Error> {
+        self.index_bounded(MAX_INDEX_ASSET_BYTES)
+    }
+
+    /// Bounded variant of [`Self::index`]: each inventoried asset is refused
+    /// before allocation when its decoded length exceeds `limit`.
+    pub fn index_bounded(&self, limit: u64) -> Result<AssetIndex, Error> {
         let mut assets = BTreeMap::new();
         for path in &self.paths {
-            let asset = self.resolve(path.as_str())?;
+            let asset = self.resolve_bounded(path.as_str(), limit)?;
             assets.insert(path.clone(), asset.provenance);
         }
         Ok(AssetIndex {
@@ -431,12 +444,17 @@ impl Resolver {
     /// Resolve every path, then write and sync a temporary file before
     /// replacing the previous index.
     pub fn write_index(&self) -> Result<PathBuf, Error> {
+        self.write_index_bounded(MAX_INDEX_ASSET_BYTES)
+    }
+
+    /// Bounded variant of [`Self::write_index`].
+    pub fn write_index_bounded(&self, limit: u64) -> Result<PathBuf, Error> {
         let overrides = self.overrides.as_ref().ok_or_else(|| Error::MissingLayer {
             layer: "override directory".into(),
             location: None,
         })?;
         overrides.check_root()?;
-        let json = self.index()?.to_json()?;
+        let json = self.index_bounded(limit)?.to_json()?;
         let destination = overrides.root.join("index.json");
         match fs::symlink_metadata(&destination) {
             Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {

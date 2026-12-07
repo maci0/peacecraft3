@@ -37,6 +37,20 @@ fn histogram(data: &[u8]) -> Vec<(u8, usize)> {
     v
 }
 
+fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut b = Vec::new();
+    f.by_ref()
+        .take(pcx_tga::MAX_RGBA_BYTES as u64 + 1)
+        .read_to_end(&mut b)
+        .map_err(|e| e.to_string())?;
+    if b.len() > pcx_tga::MAX_RGBA_BYTES {
+        return Err(format!("file exceeds the {} byte limit", pcx_tga::MAX_RGBA_BYTES));
+    }
+    Ok(b)
+}
+
 const USAGE: &str = "usage: tgax info|dump|pixels|hash|export <file.tga> [arg] [arg]";
 
 fn main() -> ExitCode {
@@ -50,7 +64,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let path = &args[1];
-    let data = match std::fs::read(path) {
+    let data = match read_bounded(std::path::Path::new(path)) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{path}: {e}");

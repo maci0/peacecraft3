@@ -25,12 +25,13 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let path = &args[1];
-    let data = match std::fs::read(path) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            return ExitCode::from(1);
-        }
+    let data = {
+        use std::io::Read;
+        let mut f = match std::fs::File::open(path) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return ExitCode::from(1); } };
+        let mut b = Vec::new();
+        if let Err(e) = f.by_ref().take(pcx_slq::MAX_LOAD_BYTES + 1).read_to_end(&mut b) { eprintln!("{path}: {e}"); return ExitCode::from(1); }
+        if b.len() as u64 > pcx_slq::MAX_LOAD_BYTES { eprintln!("{path}: file exceeds the {} byte limit", pcx_slq::MAX_LOAD_BYTES); return ExitCode::from(1); }
+        b
     };
 
     if cmd == "hash" {

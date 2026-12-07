@@ -149,16 +149,24 @@ fn account(
 fn resolve(
     resolver: &Resolver,
     member: &str,
-    limit: Option<usize>,
+    limit: usize,
 ) -> Result<ResolvedAsset, BindingError> {
-    let result = match limit {
-        Some(limit) => resolver.resolve_bounded(member, limit as u64),
-        None => resolver.resolve(member),
-    };
-    result.map_err(|source| BindingError::Resolve {
-        member: member.to_owned(),
-        source,
-    })
+    resolver
+        .resolve_bounded(member, limit as u64)
+        .map_err(|source| match &source {
+            pcx_assets::Error::Source {
+                source: pcx_assets::SourceError::Limit { requested, limit },
+                ..
+            } => BindingError::Budget {
+                member: member.to_owned(),
+                actual: *requested as usize,
+                limit: *limit as usize,
+            },
+            _ => BindingError::Resolve {
+                member: member.to_owned(),
+                source,
+            },
+        })
 }
 /// Record the exact resolved member and source used by a presentation consumer.
 pub fn receipt(asset: &ResolvedAsset) -> AssetReceipt {
@@ -245,7 +253,7 @@ pub fn bind_map(
     input: BindingInputs<'_>,
     limits: BindingLimits,
 ) -> Result<MapBindings, BindingError> {
-    bind_retained(resolver, None, input, limits, false)
+    bind_retained(resolver, None, input, limits)
 }
 /// Require source preallocation budgets as well as existing parser/input ceilings.
 /// Sources without that read contract refuse; no unbounded fallback is performed.
@@ -259,7 +267,6 @@ pub fn bind_map_bounded(
         Some(Arc::clone(&resolver)),
         input,
         limits,
-        true,
     )
 }
 fn bind_retained(
@@ -267,7 +274,6 @@ fn bind_retained(
     retained: Option<Arc<Resolver>>,
     input: BindingInputs<'_>,
     limits: BindingLimits,
-    bounded: bool,
 ) -> Result<MapBindings, BindingError> {
     for (role, member) in [
         ("map", &input.map),
@@ -293,11 +299,9 @@ fn bind_retained(
     let map = resolve(
         resolver,
         input.map.path,
-        bounded.then_some(
-            limits
-                .max_map_file_bytes
-                .min(limits.max_resolver_input_bytes),
-        ),
+        limits
+            .max_map_file_bytes
+            .min(limits.max_resolver_input_bytes),
     )?;
     source(&map, std::slice::from_ref(input.map.source))?;
     if map.bytes.len() > limits.max_map_file_bytes {
@@ -380,10 +384,8 @@ fn bind_retained(
     let common = resolve(
         resolver,
         input.common.path,
-        bounded.then_some(
-            b.max_prelude_bytes
+        b.max_prelude_bytes
                 .min(limits.max_resolver_input_bytes.saturating_sub(total)),
-        ),
     )?;
     source(&common, std::slice::from_ref(input.common.source))?;
     if common.bytes.len() > b.max_prelude_bytes {
@@ -402,11 +404,9 @@ fn bind_retained(
     let blizzard = resolve(
         resolver,
         input.blizzard.path,
-        bounded.then_some(
-            b.max_prelude_bytes
+        b.max_prelude_bytes
                 .saturating_sub(common.bytes.len())
                 .min(limits.max_resolver_input_bytes.saturating_sub(total)),
-        ),
     )?;
     source(&blizzard, std::slice::from_ref(input.blizzard.source))?;
     let prelude_bytes = common
@@ -459,11 +459,7 @@ fn bind_retained(
                         .saturating_sub(catalog_bytes),
                 )
                 .min(limits.max_resolver_input_bytes.saturating_sub(total));
-            let result = if bounded {
-                resolver.resolve_bounded(member, limit as u64)
-            } else {
-                resolver.resolve(member)
-            };
+            let result = resolver.resolve_bounded(member, limit as u64);
             let asset = match result {
                 Ok(asset) => asset,
                 Err(pcx_assets::Error::MissingAsset { .. }) => {
@@ -499,14 +495,12 @@ fn bind_retained(
                 asset.bytes.len(),
                 limits.max_resolver_input_bytes,
             )?;
-            if bounded {
-                account(
-                    &mut catalog_bytes,
-                    member,
-                    asset.bytes.len(),
-                    limits.reader.max_aggregate_input_bytes,
-                )?;
-            }
+            account(
+                &mut catalog_bytes,
+                member,
+                asset.bytes.len(),
+                limits.reader.max_aggregate_input_bytes,
+            )?;
             catalog.push(receipt(&asset));
             Ok(Some(asset.bytes))
         },

@@ -640,6 +640,13 @@ pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
     file.by_ref()
         .take(MAX_RGBA_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_RGBA_BYTES {
+        return Err(Error::RasterTooLarge {
+            pixels: 0,
+            bytes: bytes.len(),
+            budget: MAX_RGBA_BYTES,
+        });
+    }
     decode(&bytes)
 }
 

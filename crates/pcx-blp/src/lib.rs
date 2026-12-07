@@ -762,6 +762,9 @@ pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
     file.by_ref()
         .take(MAX_DECODED_RGBA_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_DECODED_RGBA_BYTES {
+        return Err(Error::Unsupported("file exceeds the load byte limit"));
+    }
     decode(&bytes)
 }
 

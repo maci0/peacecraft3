@@ -282,7 +282,7 @@ pub fn load_image_bounded(
             let h = pcx_tga::Header::parse(bytes).map_err(|e| fail(e.to_string()))?;
             (u32::from(h.width), u32::from(h.height), None)
         }
-        _ => return load_image(bytes, source),
+        _ => return load_image_unbounded(bytes, source),
     };
     let size = usize::try_from(width)
         .ok()
@@ -302,12 +302,24 @@ pub fn load_image_bounded(
             source: source.into(),
         });
     }
-    load_image(bytes, source)
+    load_image_unbounded(bytes, source)
 }
 
 /// Decode supported BLP and TGA images. Use [`dds::decode`] with explicit
 /// limits for DDS, or [`load_model`] for models.
 pub fn load_image(bytes: &[u8], source: &str) -> Result<LoadedTexture, crate::Error> {
+    // Refuse a header claiming a raster past the decoders' own ceilings
+    // before allocating; matches pcx_blp/pcx_tga MAX_DECODED_RGBA_BYTES (16 MiB)
+    // and MAX_RGBA_BYTES (4 MiB) respectively via load_image_bounded semantics.
+    // TGA check is stricter (4 MiB) inside decode; BLP JPEG is limit-checked.
+    load_image_bounded(
+        bytes,
+        source,
+        pcx_blp::MAX_DECODED_RGBA_BYTES.max(pcx_tga::MAX_RGBA_BYTES),
+    )
+}
+
+fn load_image_unbounded(bytes: &[u8], source: &str) -> Result<LoadedTexture, crate::Error> {
     let kind = AssetKind::detect(bytes);
     match kind {
         AssetKind::Dds => Err(dds::Error {

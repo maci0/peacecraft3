@@ -52,7 +52,23 @@ fn is_install(p: &std::path::Path) -> bool {
 /// Reads the named texture, whichever form the caller used.
 fn read_texture(src: &Source<'_>, rel: Option<&str>) -> Result<Vec<u8>, String> {
     match src {
-        Source::File(p) => std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())),
+        Source::File(p) => {
+            use std::io::Read;
+            let mut f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let mut b = Vec::new();
+            f.by_ref()
+                .take(pcx_blp::MAX_DECODED_RGBA_BYTES as u64 + 1)
+                .read_to_end(&mut b)
+                .map_err(|e| format!("{}: {e}", p.display()))?;
+            if b.len() > pcx_blp::MAX_DECODED_RGBA_BYTES {
+                return Err(format!(
+                    "{}: file exceeds the {} byte limit",
+                    p.display(),
+                    pcx_blp::MAX_DECODED_RGBA_BYTES
+                ));
+            }
+            Ok(b)
+        }
         Source::Install(dir) => {
             let Some(rel) = rel else {
                 return Err("an install needs a relative path inside the archives".into());
