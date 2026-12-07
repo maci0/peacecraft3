@@ -325,10 +325,6 @@ fn project(
                             ))
                             .id(),
                     );
-                } else if let Some(overlay) = state.overlay {
-                    commands
-                        .entity(overlay)
-                        .insert(MaterialNode(material.clone()));
                 }
                 visible(&mut commands, state.overlay, true);
             }

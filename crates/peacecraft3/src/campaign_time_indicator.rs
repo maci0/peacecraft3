@@ -81,6 +81,10 @@ struct Scene {
     elapsed: std::time::Duration,
     geosets: model_scene::Geosets,
     plan: Plan,
+    /// Last `(frame, global-sequence phases)` actually skinned. Re-skinning on
+    /// every project call re-uploads identical vertices whenever the day
+    /// fraction stays in the same frame (paused clock, sub-frame fraction).
+    posed: Option<(u32, Vec<u32>)>,
 }
 #[derive(SystemParam)]
 struct Inputs<'w> {
@@ -431,7 +435,35 @@ fn spawn(
         elapsed: std::time::Duration::ZERO,
         geosets,
         plan,
+        posed: None,
     })
+}
+
+/// Every input the pose builders read: the sequence frame plus each global
+/// sequence's phase (tracks on a global clock sample `elapsed % duration`;
+/// a zero duration falls back to the frame in `sample_joint_pose` and to
+/// `frame` in the opacity/selection/uv channels). Same key shape as
+/// `campaign_actors::UpdateKey`.
+fn pose_key(
+    frame: u32,
+    elapsed_ms: u64,
+    global_sequences: &[u32],
+) -> Result<(u32, Vec<u32>), String> {
+    let elapsed = u32::try_from(elapsed_ms)
+        .map_err(|_| "time indicator: global clock overflow")?;
+    Ok((
+        frame,
+        global_sequences
+            .iter()
+            .map(|&duration| {
+                if duration == 0 {
+                    frame
+                } else {
+                    elapsed % duration
+                }
+            })
+            .collect(),
+    ))
 }
 
 fn advance(
@@ -443,6 +475,12 @@ fn advance(
     let elapsed = model_scene::elapsed_millis(&scene.plan.source, scene.elapsed)
         .map_err(|e| e.to_string())?;
     let frame = frame_at(scene.plan.interval, fraction)?;
+    // Unchanged pose inputs leave meshes/materials exactly as the last skin
+    // wrote them; skip the re-skin instead of re-uploading identical samples.
+    let key = pose_key(frame, elapsed, &scene.plan.runtime.global_sequences)?;
+    if scene.posed.as_ref() == Some(&key) {
+        return Ok(());
+    }
     model_scene::skin_geosets(
         model_scene::Rig {
             blend: None,
@@ -492,7 +530,9 @@ fn advance(
         elapsed,
         &mut assets.materials,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    scene.posed = Some(key);
+    Ok(())
 }
 
 fn retire(commands: &mut Commands, scene: Scene, assets: &mut DrawAssets) {
@@ -592,6 +632,35 @@ mod tests {
         assert_eq!(frame_at(interval, 0.75).unwrap(), 45_000);
         assert_eq!(frame_at(interval, 1.).unwrap(), 60_000);
         assert_eq!(frame_at([67_500, 127_500], 0.5).unwrap(), 97_500);
+    }
+
+    #[test]
+    fn pose_key_tracks_frame_and_global_phases_only() {
+        // No global sequences: identical elapsed within a frame poses identically.
+        assert_eq!(
+            pose_key(100, 5_000, &[]).unwrap(),
+            pose_key(100, 9_999, &[]).unwrap()
+        );
+        assert_ne!(
+            pose_key(100, 5_000, &[]).unwrap(),
+            pose_key(101, 5_000, &[]).unwrap()
+        );
+        // A global clock advances the phase even inside one sequence frame...
+        assert_ne!(
+            pose_key(100, 1_000, &[10_000]).unwrap(),
+            pose_key(100, 1_001, &[10_000]).unwrap()
+        );
+        // ...and wraps on its duration.
+        assert_eq!(
+            pose_key(100, 11_000, &[10_000]).unwrap(),
+            pose_key(100, 1_000, &[10_000]).unwrap()
+        );
+        // Zero duration falls back to the sequence frame (sample_joint_pose).
+        assert_eq!(
+            pose_key(100, 1_000, &[0]).unwrap(),
+            pose_key(100, 9_999, &[0]).unwrap()
+        );
+        assert!(pose_key(0, u64::MAX, &[]).is_err());
     }
 
     #[test]
