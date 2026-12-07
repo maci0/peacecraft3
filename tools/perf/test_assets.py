@@ -205,7 +205,10 @@ class InstructionCountTests(unittest.TestCase):
         for text in ('0,,instructions:u,100,100.00,,\n',
                      '<not counted>,,instructions:u,0,0.00,,\n',
                      '<not supported>,,instructions:u,0,100.00,,\n',
-                     '289643,,instructions:u,410560,62.50,,\n'):
+                     '289643,,instructions:u,410560,62.50,,\n',
+                     '289643,,instructions:u,410560,??,,\n',
+                     '289643,,instructions:u,410560,  ,\n',
+                     '289643,,instructions:u,410560\n'):
             with self.subTest(text=text.strip()):
                 with self.assertRaises(RuntimeError):
                     assets.instructions_from(text)

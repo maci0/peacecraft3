@@ -86,12 +86,18 @@ def instructions_from(stat_csv: str) -> int:
                 raise RuntimeError(f"perf did not count instructions: {line!r}")
             count = int(fields[0])
             # Column 4 is percent of time running; below 100 the counter was
-            # multiplexed and its count is scaled, not a measurement.
-            if len(fields) > 4 and fields[4].strip() not in ("100.00", "100.00%", ""):
+            # multiplexed and its count is scaled, not a measurement. A
+            # missing or unparsable column decides nothing either: never
+            # read it as 100% running.
+            if len(fields) <= 4:
+                raise RuntimeError(f"perf output has no percent-running column: {line!r}")
+            if fields[4].strip() not in ("100.00", "100.00%"):
                 try:
                     running = float(fields[4].strip().rstrip("%"))
                 except ValueError:
-                    running = 100.0
+                    raise RuntimeError(
+                        f"perf percent-running is unparsable, count decides nothing: {line!r}"
+                    ) from None
                 if running < 100.0:
                     raise RuntimeError(
                         f"perf instruction counter was multiplexed ({fields[4].strip()}% running), "

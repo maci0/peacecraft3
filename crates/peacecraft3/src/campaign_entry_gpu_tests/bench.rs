@@ -93,17 +93,20 @@ type AssetProbe = Box<dyn FnMut(&World) -> (AssetCounts, Vec<UntypedAssetId>)>;
 fn probe_asset<A: Asset>(
     world: &World,
     payload: impl Fn(&A) -> [u64; 2] + 'static,
-) -> Option<AssetProbe> {
-    let mut cursor: MessageCursor<AssetEvent<A>> = world
-        .get_resource::<Messages<AssetEvent<A>>>()?
-        .get_cursor_current();
-    Some(Box::new(move |world| {
-        let (Some(events), Some(assets)) = (
-            world.get_resource::<Messages<AssetEvent<A>>>(),
-            world.get_resource::<Assets<A>>(),
-        ) else {
-            return (AssetCounts::default(), Vec::new());
-        };
+) -> AssetProbe {
+    // A missing Messages resource means the probe would see nothing and a
+    // budgeted counter would read a passing zero: refuse the run instead.
+    let messages = world
+        .get_resource::<Messages<AssetEvent<A>>>()
+        .expect("asset probe requires its Messages resource");
+    let mut cursor: MessageCursor<AssetEvent<A>> = messages.get_cursor_current();
+    Box::new(move |world| {
+        let events = world
+            .get_resource::<Messages<AssetEvent<A>>>()
+            .expect("asset probe requires its Messages resource");
+        let assets = world
+            .get_resource::<Assets<A>>()
+            .expect("asset probe requires its Assets resource");
         let mut modified = Vec::new();
         let mut counts = AssetCounts {
             live: assets.len() as u64,
@@ -125,7 +128,7 @@ fn probe_asset<A: Asset>(
             }
         }
         (counts, modified)
-    }))
+    })
 }
 
 /// Per-frame counters, plus the running phase totals.
@@ -197,9 +200,7 @@ impl Probe {
         let mut assets = Vec::new();
         macro_rules! track {
             ($name:literal, $ty:ty, $payload:expr) => {
-                if let Some(probe) = probe_asset::<$ty>(world, $payload) {
-                    assets.push(($name, probe));
-                }
+                assets.push(($name, probe_asset::<$ty>(world, $payload)));
             };
         }
         track!("mesh", Mesh, |mesh: &Mesh| [
