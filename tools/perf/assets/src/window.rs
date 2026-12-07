@@ -25,7 +25,14 @@ impl Window {
                 };
                 Some((open(control, true)?, open(ack, false)?))
             }
-            (None, None) => None,
+            (None, None) => {
+                // Silent fallback would read as a measured window: say the
+                // instruction count decides nothing on this run.
+                eprintln!(
+                    "note: no perf control window; instruction counts are not measured on this run"
+                );
+                None
+            }
             _ => return Err("--control and --ack go together".into()),
         };
         Ok(Self { fifos })

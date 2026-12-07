@@ -183,5 +183,49 @@ class CommandLineTests(unittest.TestCase):
                 self.assertIn('usage:', result.stderr)
 
 
+class InstructionCountTests(unittest.TestCase):
+    def test_a_counted_window_is_read(self):
+        self.assertEqual(assets.instructions_from('289643,,instructions:u,410560,100.00,,\n'), 289643)
+
+    def test_zero_refused_and_multiplexed_counts_are_refused(self):
+        for text in ('0,,instructions:u,100,100.00,,\n',
+                     '<not counted>,,instructions:u,0,0.00,,\n',
+                     '<not supported>,,instructions:u,0,100.00,,\n',
+                     '289643,,instructions:u,410560,62.50,,\n'):
+            with self.subTest(text=text.strip()):
+                with self.assertRaises(RuntimeError):
+                    assets.instructions_from(text)
+
+
+class CompareEnvironmentTests(unittest.TestCase):
+    def compare_env(self, before_extra, after_extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / 'before.json'
+            right = Path(tmp) / 'after.json'
+            b = document(report()); b.update(before_extra)
+            a = document(report()); a.update(after_extra)
+            left.write_text(json.dumps(b)); right.write_text(json.dumps(a))
+            args = type('Args', (), {'before': str(left), 'after': str(right), 'tolerance': 2.0})()
+            return capture(assets.command_compare, args)
+
+    def test_different_rustflags_are_not_a_comparison(self):
+        code, _, err = self.compare_env(
+            {'environment': {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto', 'rustflags': '-C opt-level=2'}},
+            {'environment': {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto', 'rustflags': ''}},
+        )
+        self.assertEqual(code, 1)
+        self.assertIn('rustflags', err)
+
+    def test_different_thread_counts_are_not_a_comparison(self):
+        code, _, err = self.compare_env({'threads': 1}, {'threads': 4})
+        self.assertEqual(code, 1)
+        self.assertIn('threads', err)
+
+    def test_matching_environments_compare_normally(self):
+        env = {'environment': {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto', 'rustflags': ''}, 'threads': 1}
+        code, _, err = self.compare_env(env, dict(env))
+        self.assertEqual(code, 0, err)
+
+
 if __name__ == '__main__':
     unittest.main()

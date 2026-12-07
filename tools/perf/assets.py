@@ -78,11 +78,30 @@ def workload_names(binary: Path) -> list[str]:
 
 def instructions_from(stat_csv: str) -> int:
     for line in stat_csv.splitlines():
+        if line.startswith("#"):
+            continue
         fields = line.split(",")
         if len(fields) > 2 and fields[2].startswith(INSTRUCTION_EVENT):
             if not fields[0].isdigit():
                 raise RuntimeError(f"perf did not count instructions: {line!r}")
-            return int(fields[0])
+            count = int(fields[0])
+            # Column 4 is percent of time running; below 100 the counter was
+            # multiplexed and its count is scaled, not a measurement.
+            if len(fields) > 4 and fields[4].strip() not in ("100.00", "100.00%", ""):
+                try:
+                    running = float(fields[4].strip().rstrip("%"))
+                except ValueError:
+                    running = 100.0
+                if running < 100.0:
+                    raise RuntimeError(
+                        f"perf instruction counter was multiplexed ({fields[4].strip()}% running), "
+                        f"count {count} decides nothing: {line!r}"
+                    )
+            if count == 0:
+                raise RuntimeError(
+                    f"perf counted zero instructions (window collected no work): {line!r}"
+                )
+            return count
     raise RuntimeError(f"no {INSTRUCTION_EVENT} line in perf output: {stat_csv!r}")
 
 
@@ -200,6 +219,10 @@ def toolchain() -> dict[str, str]:
         "rustc": version.stdout.strip(),
         "perf": perf.stdout.strip(),
         "profile": "release-o3-thin-lto",
+        # RUSTFLAGS changes codegen (opt-level/target-cpu/linker) identically
+        # to a profile change; record it so counts from different builds are
+        # never compared as one.
+        "rustflags": os.environ.get("RUSTFLAGS", ""),
     }
 
 
@@ -344,12 +367,32 @@ def percent(before: int, after: int) -> float:
 
 
 def command_compare(args: argparse.Namespace) -> int:
-    before = {
-        r["workload"]: r for r in json.loads(Path(args.before).read_text())["results"]
-    }
-    after = {
-        r["workload"]: r for r in json.loads(Path(args.after).read_text())["results"]
-    }
+    before_doc = json.loads(Path(args.before).read_text())
+    after_doc = json.loads(Path(args.after).read_text())
+    # Counts from different toolchains, profiles, flags or thread counts do
+    # not compare: the same change reads as gain or regression by build, not
+    # by work. Refuse whole, as with differing input digests.
+    env_failures = []
+    before_env = before_doc.get("environment") or {}
+    after_env = after_doc.get("environment") or {}
+    for field in ("rustc", "perf", "profile", "rustflags"):
+        if field in before_env or field in after_env:
+            if before_env.get(field) != after_env.get(field):
+                env_failures.append(
+                    f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
+                )
+    for field in ("threads",):
+        if field in before_doc or field in after_doc:
+            if before_doc.get(field) != after_doc.get(field):
+                env_failures.append(
+                    f"environment {field} differs ({before_doc.get(field)!r} != {after_doc.get(field)!r}); not a comparison"
+                )
+    if env_failures:
+        for failure in env_failures:
+            print(f"FAIL {failure}", file=sys.stderr)
+        return 1
+    before = {r["workload"]: r for r in before_doc["results"]}
+    after = {r["workload"]: r for r in after_doc["results"]}
     failures: list[str] = []
     print(
         f"{'workload':28} {'instr before':>15} {'instr after':>15} {'delta':>8} {'allocs before':>14} {'after':>10}"

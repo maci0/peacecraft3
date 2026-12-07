@@ -105,5 +105,39 @@ class BudgetTests(unittest.TestCase):
         self.assertTrue(all('input' in failure for failure in failures), failures)
 
 
+    def test_a_budgeted_counter_missing_from_the_report_is_a_failure(self):
+        # A report without a budgeted counter cannot clear it: the work that
+        # would charge it may not have run.
+        budget = self.committed()['workloads']['human03 4096']
+        failures = self.check([report(digest=budget['digest'])], ['human03 4096'])
+        self.assertTrue(any('vision_cell_visits' in f and 'not reported' in f for f in failures), failures)
+
+    def test_fewer_results_than_modes_is_refused_whole(self):
+        failures = self.check([report()], ['script-vm baseline', 'script-vm run'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('refusing a short run', failures[0])
+
+    def test_a_report_for_another_workload_is_refused_whole(self):
+        budget = self.committed()['workloads']['script-vm baseline']
+        failures = self.check([report(workload='someone-else', digest=budget['digest'])],
+                               ['script-vm baseline'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('mispaired', failures[0])
+
+
+class InstructionCountTests(unittest.TestCase):
+    def test_a_counted_window_is_read(self):
+        self.assertEqual(sim_run.instruction_count('289643,,instructions:u,410560,100.00,,\n'), 289643)
+
+    def test_zero_refused_and_multiplexed_counts_are_refused(self):
+        for text in ('0,,instructions:u,100,100.00,,\n',
+                     '<not counted>,,instructions:u,0,0.00,,\n',
+                     '<not supported>,,instructions:u,0,100.00,,\n',
+                     '289643,,instructions:u,410560,62.50,,\n'):
+            with self.subTest(text=text.strip()):
+                with self.assertRaises(RuntimeError):
+                    sim_run.instruction_count(text)
+
+
 if __name__ == '__main__':
     unittest.main()

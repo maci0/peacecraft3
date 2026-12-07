@@ -27,12 +27,46 @@ COUNTERS = ('allocations', 'reallocations', 'allocated_bytes', 'vision_cell_visi
 INSTALL_EXE = 'Warcraft III.exe'
 
 
+def instruction_count(stat_csv: str) -> int:
+    """Parse the `instructions:u` count from `perf stat -x,` output.
+
+    Refuses a missing, refused (`<not counted>`/`<not supported>`) or zero count
+    and a multiplexed count (running time below enabled time, shown in the
+    percent-running column): each reads like a fast result while deciding
+    nothing. A zero window is an error, never a pass.
+    """
+    for line in stat_csv.splitlines():
+        if line.startswith('#'):
+            continue
+        fields = line.split(',')
+        if len(fields) > 2 and fields[2].startswith('instructions:u'):
+            if not fields[0].isdigit():
+                raise RuntimeError(f'perf did not count instructions: {line!r}')
+            count = int(fields[0])
+            # Column 4 is percent of time running; <100 means the counter was
+            # multiplexed and its count is scaled, not a measurement.
+            if len(fields) > 4 and fields[4].strip() not in ('100.00', '100.00%', ''):
+                try:
+                    running = float(fields[4].strip().rstrip('%'))
+                except ValueError:
+                    running = 100.0
+                if running < 100.0:
+                    raise RuntimeError(
+                        f'perf instruction counter was multiplexed ({fields[4].strip()}% running), '
+                        f'count {count} decides nothing: {line!r}'
+                    )
+            if count == 0:
+                raise RuntimeError(f'perf counted zero instructions (window collected no work): {line!r}')
+            return count
+    raise RuntimeError(f'no instructions:u line in perf output: {stat_csv!r}')
+
+
 def instructions(binary: Path, mode: str) -> dict:
     stat = RESULTS / 'stat.txt'
     run = subprocess.run(['perf', 'stat', '-e', 'instructions:u', '-x,', '-o', str(stat), str(binary), *mode.split()],
                          cwd=ROOT, check=True, text=True, capture_output=True)
     report = json.loads(run.stdout)
-    report['instructions_user'] = int(stat.read_text().split(',')[0].strip().splitlines()[-1])
+    report['instructions_user'] = instruction_count(stat.read_text())
     return report
 
 
@@ -60,13 +94,25 @@ def committed_budgets() -> dict | None:
 def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]:
     """Failures of `reports` (one per mode, in order) against the budget file."""
     budgets = json.loads(BUDGETS.read_text())
+    # Refuse a short or mispaired run whole: fewer results than modes, or a
+    # report naming a different workload than its mode, decides nothing.
+    # Pairing by position alone would let a missing mode pass silently.
+    if len(reports) != len(modes):
+        return [f'results {len(reports)} != modes {len(modes)}: refusing a short run']
+    paired = []
+    for mode, report in zip(modes, reports):
+        name = report.get('workload')
+        bare = mode.split()[0]
+        if name is not None and name != bare and bare not in name:
+            return [f'mode {mode!r} paired with report for workload {name!r}: refusing a mispaired run']
+        paired.append((mode, report))
     failures: list[str] = []
     if with_assets:
         measured = input_identities()
         for name, value in measured.items():
             if budgets['inputs'].get(name) != value:
                 failures.append(f'input {name} is {value}, the budgets were measured on {budgets["inputs"].get(name)}')
-    for mode, report in zip(modes, reports):
+    for mode, report in paired:
         budget = budgets['workloads'].get(mode)
         if budget is None:
             failures.append(f'{mode}: no budget')
@@ -74,7 +120,11 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
         if budget['digest'] != report['digest']:
             failures.append(f'{mode}: digest {report["digest"]} differs from {budget["digest"]} (behaviour changed)')
         for counter in COUNTERS:
+            # A budget covering a counter the report lacks decides nothing for
+            # that counter: the work may not have run. Refuse, never skip.
             if counter not in report:
+                if counter in budget:
+                    failures.append(f'{mode}: {counter} budgeted but not reported (work may not have run)')
                 continue
             if counter not in budget:
                 failures.append(f'{mode}: {counter} has no budget')
