@@ -53,6 +53,10 @@ def merged(runs):
     limits = {}
     for name in sorted(names[0]):
         highest = max(run['limits'][name] for run in runs)
+        # Zero/negative observation means the fix never reached the work;
+        # lowering to it would gate nothing (a 0 limit passes only 0).
+        if not isinstance(highest, (int, float)) or not math.isfinite(highest) or highest <= 0:
+            raise SystemExit(f'counter {name} observed {highest!r}; refusing a run that did no counted work')
         limits[name] = math.ceil(highest * (100 + headroom_percent(name)) / 100)
     return workloads.pop(), limits
 

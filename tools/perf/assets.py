@@ -287,20 +287,36 @@ def load_budgets() -> Report:
     return document
 
 
+BUDGET_FIELDS = ("input_digest", "output_digest", "work", "allocation_calls", "allocated_bytes")
+
+
 def violations(name: str, budget: Report, report: Report) -> list[str]:
     """What a measured workload breaks in its budget; empty when it passes."""
     found = []
+    # Every field the verdict reads must exist on both sides: a budget line
+    # or report field that vanished decides nothing and must refuse, never
+    # crash (KeyError) or pass.
+    for field in BUDGET_FIELDS:
+        if field not in budget:
+            found.append(f"{name}: {field} not in budget; ungated, refusing")
     for field in ("input_digest", "output_digest", "work"):
-        if budget[field] != report[field]:
+        if field in budget and field in report and budget[field] != report[field]:
             found.append(f"{name}: {field} {report[field]} != budget {budget[field]}")
-    calls = report["allocations"] + report["reallocations"]
-    for field, measured in (
-        ("allocation_calls", calls),
-        ("allocated_bytes", report["allocated_bytes"]),
-    ):
-        if measured > budget[field]:
+        elif field in budget and field not in report:
+            found.append(f"{name}: {field} not reported; refusing")
+    for field in ("allocations", "reallocations", "allocated_bytes"):
+        if field not in report:
+            found.append(f"{name}: {field} not reported; refusing")
+    if "allocations" in report and "reallocations" in report:
+        calls = report["allocations"] + report["reallocations"]
+        if "allocation_calls" in budget and calls > budget["allocation_calls"]:
             found.append(
-                f"{name}: {field} {measured:,} exceeds budget {budget[field]:,}"
+                f"{name}: allocation_calls {calls:,} exceeds budget {budget['allocation_calls']:,}"
+            )
+    if "allocated_bytes" in report and "allocated_bytes" in budget:
+        if report["allocated_bytes"] > budget["allocated_bytes"]:
+            found.append(
+                f"{name}: allocated_bytes {report['allocated_bytes']:,} exceeds budget {budget['allocated_bytes']:,}"
             )
     return found
 
@@ -343,11 +359,22 @@ def command_lower(args: argparse.Namespace) -> int:
     )
     refused: list[str] = []
     for report in document["results"]:
-        name = report["workload"]
+        name = report.get("workload", "<unknown>")
+        # A report missing a field the budget stores decides nothing:
+        # refuse it whole here instead of crashing before writing, or
+        # lowering to a partial budget that later gates nothing.
+        missing = [f for f in ("input_digest", "output_digest", "work", "allocations", "reallocations", "allocated_bytes") if f not in report]
+        if missing:
+            refused.append(f"{name}: report missing {', '.join(missing)}; refusing to lower")
+            continue
         entry = budget_entry(report)
         old = budgets["workloads"].get(name)
         if old is None:
             budgets["workloads"][name] = entry
+            continue
+        ungated = [f for f in BUDGET_FIELDS if f not in old]
+        if ungated:
+            refused.append(f"{name}: budget missing {', '.join(ungated)}; refusing to lower")
             continue
         for field in ("input_digest", "output_digest", "work"):
             if old[field] != entry[field]:
@@ -385,18 +412,32 @@ def command_compare(args: argparse.Namespace) -> int:
     env_failures = []
     before_env = before_doc.get("environment") or {}
     after_env = after_doc.get("environment") or {}
+    # Absent environment fields decide nothing: two files that both omit
+    # rustc/profile/rustflags/threads compare equal while builds may
+    # differ. Refuse any missing field, not only a differing one.
     for field in ("rustc", "perf", "profile", "rustflags"):
-        if field in before_env or field in after_env:
-            if before_env.get(field) != after_env.get(field):
-                env_failures.append(
-                    f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
-                )
+        if field not in before_env or field not in after_env:
+            env_failures.append(
+                f"environment {field} missing ({'before' if field not in before_env else 'after'}); not a comparison"
+            )
+        elif before_env[field] != after_env[field]:
+            env_failures.append(
+                f"environment {field} differs ({before_env.get(field)!r} != {after_env.get(field)!r}); not a comparison"
+            )
     for field in ("threads",):
-        if field in before_doc or field in after_doc:
-            if before_doc.get(field) != after_doc.get(field):
-                env_failures.append(
-                    f"environment {field} differs ({before_doc.get(field)!r} != {after_doc.get(field)!r}); not a comparison"
-                )
+        if field not in before_doc or field not in after_doc:
+            env_failures.append(f"environment {field} missing; not a comparison")
+        elif before_doc[field] != after_doc[field]:
+            env_failures.append(
+                f"environment {field} differs ({before_doc.get(field)!r} != {after_doc.get(field)!r}); not a comparison"
+            )
+    # A workload record missing a field the verdict reads decides nothing.
+    for side, doc in (("before", before_doc), ("after", after_doc)):
+        for r in doc.get("results") or []:
+            name = r.get("workload", "<unknown>")
+            for field in ("input_digest", "output_digest", "work", "allocations", "reallocations", "instructions_user"):
+                if field not in r:
+                    env_failures.append(f"{name}: {field} missing in {side}; not a comparison")
     if env_failures:
         for failure in env_failures:
             print(f"FAIL {failure}", file=sys.stderr)

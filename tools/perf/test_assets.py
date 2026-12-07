@@ -56,7 +56,9 @@ def budget(**overrides):
 
 
 def document(*reports):
-    return {'results': list(reports), 'environment': {'rustc': 'rustc 1.99.1'}}
+    return {'results': list(reports), 'threads': 1,
+            'environment': {'rustc': 'rustc 1.99.1', 'perf': 'perf 1',
+                            'profile': 'release-o3-thin-lto', 'rustflags': ''}}
 
 
 def capture(function, *args):
@@ -242,6 +244,43 @@ class CompareEnvironmentTests(unittest.TestCase):
         env = {'environment': {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto', 'rustflags': ''}, 'threads': 1}
         code, _, err = self.compare_env(env, dict(env))
         self.assertEqual(code, 0, err)
+
+    def test_missing_environment_fields_are_not_a_comparison(self):
+        code, _, err = self.compare_env({'environment': {'rustc': 'r'}}, {'environment': {'rustc': 'r'}})
+        self.assertEqual(code, 1)
+        self.assertIn('missing', err)
+        self.assertIn('not a comparison', err)
+
+    def test_a_workload_missing_a_verdict_field_is_not_a_comparison(self):
+        bare = report()
+        del bare['instructions_user']
+        code, _, err = self.compare_env({'results': [bare]}, {})
+        self.assertEqual(code, 1)
+        self.assertIn('instructions_user', err)
+        self.assertIn('not a comparison', err)
+
+
+class MissingFieldTests(unittest.TestCase):
+    def test_a_budget_without_a_counter_line_is_ungated(self):
+        thin = budget()
+        del thin['allocated_bytes']
+        found = assets.violations('demo', thin, report(allocated_bytes=10**9))
+        self.assertTrue(any('allocated_bytes' in f and 'not in budget' in f for f in found), found)
+
+    def test_lower_refuses_a_report_missing_a_budget_field(self):
+        bare = report()
+        del bare['allocated_bytes']
+        with tempfile.TemporaryDirectory() as tmp:
+            budgets_path = Path(tmp) / 'assets.json'
+            budgets_path.write_text(json.dumps({'version': assets.BUDGET_VERSION, 'workloads': {'demo': budget()}}))
+            result = Path(tmp) / 'result.json'
+            result.write_text(json.dumps(document(bare)))
+            with patch.object(assets, 'BUDGETS', budgets_path):
+                code, _, err = capture(assets.command_lower,
+                                       type('Args', (), {'result': str(result)})())
+        self.assertEqual(code, 1)
+        self.assertIn('allocated_bytes', err)
+        self.assertIn('refusing to lower', err)
 
 
 if __name__ == '__main__':

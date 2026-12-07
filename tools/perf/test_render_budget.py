@@ -66,6 +66,11 @@ class MergeTests(unittest.TestCase):
             budgets.merged([observed({'a': 1}), observed({'b': 1})])
         self.assertIn('counter set', str(refusal.exception))
 
+    def test_a_run_that_did_no_counted_work_is_refused(self):
+        with self.assertRaises(SystemExit) as refusal:
+            budgets.merged([observed({'a': 0})])
+        self.assertIn('did no counted work', str(refusal.exception))
+
 
 class CommandTests(unittest.TestCase):
     def invoke(self, *args):

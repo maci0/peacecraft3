@@ -124,17 +124,24 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
         if budget is None:
             failures.append(f'{mode}: no budget')
             continue
-        if budget['digest'] != report['digest']:
+        # Fields the verdict reads must be present and reported by name:
+        # a missing digest or a counter the budget file stopped governing
+        # decides nothing, and a KeyError crash is not a refusal.
+        if 'digest' not in report or 'digest' not in budget:
+            failures.append(f'{mode}: digest not reported or not budgeted; refusing the run')
+        elif budget['digest'] != report['digest']:
             failures.append(f'{mode}: digest {report["digest"]} differs from {budget["digest"]} (behaviour changed)')
         for counter in COUNTERS:
             # A budget covering a counter the report lacks decides nothing for
             # that counter: the work may not have run. Refuse, never skip.
+            # Symmetrically, a reported counter with no budget is ungated:
+            # deleting its budget line must not pass the regression.
             if counter not in report:
                 if counter in budget:
                     failures.append(f'{mode}: {counter} not reported; budgeted but not reported (work may not have run); refusing the run')
                 continue
             if counter not in budget:
-                failures.append(f'{mode}: {counter} has no budget')
+                failures.append(f'{mode}: {counter} {report[counter]} reported but has no budget; ungated, refusing the run')
             elif report[counter] > budget[counter]:
                 failures.append(f'{mode}: {counter} {report[counter]} exceeds the budget {budget[counter]}')
             else:

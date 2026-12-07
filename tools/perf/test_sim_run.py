@@ -135,6 +135,20 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('mispaired', failures[0])
 
+    def test_a_counter_with_no_budget_is_ungated_not_skipped(self):
+        budget = self.committed()['workloads']['script-vm baseline']
+        stripped = json.loads(json.dumps(self.committed()))
+        del stripped['workloads']['script-vm baseline']['allocations']
+        failures = self.check([report(digest=budget['digest'], allocations=999999)],
+                               ['script-vm baseline'], budgets=stripped,
+                               committed=stripped)
+        self.assertTrue(any('allocations' in f and 'no budget' in f for f in failures), failures)
+
+    def test_a_report_without_a_digest_is_refused_not_a_crash(self):
+        failures = self.check([{'allocations': 1, 'reallocations': 0, 'allocated_bytes': 42}],
+                              ['script-vm baseline'])
+        self.assertTrue(any('digest' in f and 'refusing' in f for f in failures), failures)
+
 
 class InstructionCountTests(unittest.TestCase):
     def test_a_counted_window_is_read(self):
