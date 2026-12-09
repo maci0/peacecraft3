@@ -138,6 +138,15 @@ tools/rea.sh export <name> <op> <path> [args...]  # JSON to rea/<name>.json
 Evidence bundles land in `rea/` (one JSON per observation, digest-addressed). The tracker
 references `ev_…` ids so every implementation decision is traceable to a code address.
 
+`tools/craft.sh <tool> <path> [options]` runs the pinned Craft Anything 0.7.0 CLI
+(downloaded and SHA-256 checked into `.tools/craft-anything/` on first use) in Deep mode
+with its built-in engine, no Ghidra and no snapshot. On `game.dll`, triage takes 0.08 s and
+`native-xrefs-list --address 0x6f875588` takes 0.5 s, returning the one reference at
+`0x6f0029b7` recorded in `docs/re-notes/texture-quality-depth16-evidence.md`. It does not
+name import thunks: `native-address-show --address 0x6f6eb5a0` returns no name for the
+`Storm.dll` ordinal 300 thunk. Use it for fast lookups. Citations stay REA `ev_…` ids;
+Craft Anything's evidence ids (in `.rea/craft.cany`) are a separate scheme.
+
 ### 2.2 Targets, in priority order
 
 | Target | Why |
