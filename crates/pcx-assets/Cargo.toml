@@ -16,6 +16,7 @@ serde_json = "1.0.154"
 thiserror.workspace = true
 pcx-mpq.workspace = true
 pcx-casc.workspace = true
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 flate2.workspace = true

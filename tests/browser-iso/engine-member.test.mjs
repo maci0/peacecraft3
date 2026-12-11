@@ -346,3 +346,14 @@ test('demanded nonstock auxiliary is unique in the selected main parent only', a
   assert.throws(() => demandedModule(files, '/GAME/main.exe', { ...request, module_name: '../OddBackend.bin' }, { iso: true }), /Invalid/);
   for (const path of ['../bad', 'C:/bad', 'a//b', '/absolute', 'bad\u0000']) assert.throws(() => checkedMemberPath(path));
 });
+
+test('member identity is NFC with ASCII-only fold, matching the Rust side', async () => {
+  const { checkedMemberPath, foldMemberPath, memberBaseName } = await import('../../web/iso/engine-member.js');
+  // NFD (macOS) and NFC spellings of the same name are one identity.
+  assert.equal(checkedMemberPath('cafe\u0301\\FOO.BLP'), checkedMemberPath('caf\u00e9\\foo.blp'));
+  assert.equal(checkedMemberPath('cafe\u0301\\FOO.BLP'), 'caf\u00e9/foo.blp');
+  // Non-ASCII case is preserved, as on the Rust AssetPath side: no \u00c4 fold.
+  assert.equal(foldMemberPath('Textures/\u00c4/SOME.BLP'), 'textures/\u00c4/some.blp');
+  assert.notEqual(foldMemberPath('\u0130x'), foldMemberPath('ix'));
+  assert.equal(memberBaseName('dir\\GAME.DLL'), 'game.dll');
+});

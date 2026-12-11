@@ -2,10 +2,19 @@
 // The name selects bytes to decode. It does not identify a release.
 export const CLIENT_IMAGE_BYTES = 32 * 1024 * 1024;
 
+// Identity fold for member names compared across the JS/Rust boundary:
+// NFC so macOS NFD names match NFC descriptors, then ASCII-only case fold so
+// 'Ä'/'ä' and 'İ'/'i̇' stay distinct exactly as the Rust AssetPath/member_path
+// side folds them. Full Unicode toLowerCase() would fold Ä→ä here while Rust
+// keeps Ä, splitting one member into two identities.
+export function foldMemberPath(path) {
+  return String(path).normalize('NFC').replace(/[A-Z]/g, c => c.toLowerCase());
+}
+
 export function memberBaseName(path) {
   const normalized = String(path).replaceAll('\\', '/');
   const cut = normalized.lastIndexOf('/');
-  return (cut < 0 ? normalized : normalized.slice(cut + 1)).toLowerCase();
+  return foldMemberPath(cut < 0 ? normalized : normalized.slice(cut + 1));
 }
 
 function namedFiles(files, baseName) {
@@ -85,7 +94,7 @@ export function checkedMemberPath(value, iso = false) {
   if (!normalized || normalized.includes(':') || /[\x00-\x1f\x7f]/.test(normalized)
       || normalized.split('/').some(p => !p || p === '.' || p === '..'))
     throw new Error('Invalid client source member path');
-  return normalized.toLowerCase();
+  return foldMemberPath(normalized);
 }
 // Only the selected engine's own parent is eligible; no directory/search priority.
 export function demandedModule(files, enginePath, request, { iso = false } = {}) {

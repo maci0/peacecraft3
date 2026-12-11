@@ -108,7 +108,13 @@ fn lex(src: &str) -> ExitCode {
         let (l, c) = map.line_col(t.span.start);
         let text = t.span.text(src);
         let show: String = if text.len() > 48 {
-            format!("{}…", &text[..48.min(text.len())])
+            // 48 is a byte budget: floor to a char boundary so a multi-byte
+            // character straddling byte 48 cannot panic the inspector.
+            let mut end = 48.min(text.len());
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}…", &text[..end])
         } else {
             text.to_string()
         };

@@ -7,6 +7,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use unicode_normalization::UnicodeNormalization;
 
 pub const CLIENT_IMAGE_BYTES: usize = 32 << 20;
 
@@ -225,7 +226,16 @@ pub fn checked_leaf(name: &str) -> Result<(), String> {
 }
 /// Normalize a supplied member path, never an OS search path or resolver key.
 pub fn member_path(path: &str) -> Result<String, String> {
-    let path = path.replace('\\', "/");
+    // NFC first (NFD macOS names must match NFC descriptors), then the same
+    // ASCII-only fold AssetPath and the JS checkedMemberPath apply.
+    let path: String = {
+        let replaced = path.replace('\\', "/");
+        if unicode_normalization::is_nfc(&replaced) {
+            replaced
+        } else {
+            replaced.nfc().collect()
+        }
+    };
     if path.is_empty()
         || path.contains(':')
         || path.chars().any(char::is_control)

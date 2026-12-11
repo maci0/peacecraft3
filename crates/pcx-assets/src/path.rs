@@ -1,9 +1,14 @@
 use std::{fmt, str::FromStr};
 
+use unicode_normalization::UnicodeNormalization;
+
 /// A relative asset path with slash separators and ASCII lowercase.
 ///
 /// Construction and deserialization reject empty or traversal components,
-/// control characters and colons. Non-ASCII characters remain unchanged.
+/// control characters and colons. The path is NFC-normalized first, so an
+/// NFD spelling (as macOS filesystems produce) and its NFC spelling are one
+/// identity; non-ASCII case is otherwise preserved (`Ä` stays `Ä`, matching
+/// the ASCII-only fold — never a full Unicode lowercase).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 #[serde(transparent)]
 pub struct AssetPath(String);
@@ -31,7 +36,15 @@ impl AssetPath {
         if value.is_empty() {
             return Err(PathError::Empty);
         }
-        let mut normalized = value.replace('\\', "/");
+        let replaced = value.replace('\\', "/");
+        // Fast path keeps the one-allocation construction for already-NFC
+        // input (the overwhelmingly common case); only NFD input pays for
+        // the recomposition pass.
+        let mut normalized: String = if unicode_normalization::is_nfc(&replaced) {
+            replaced
+        } else {
+            replaced.nfc().collect()
+        };
         if normalized.starts_with('/')
             || normalized.ends_with('/')
             || normalized.chars().any(|c| c.is_control() || c == ':')

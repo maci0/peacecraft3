@@ -28,6 +28,7 @@ pcx-slq.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
+unicode-normalization = "0.1.26"
 
 [lints]
 workspace = true

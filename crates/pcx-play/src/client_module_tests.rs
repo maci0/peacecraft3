@@ -344,3 +344,16 @@ fn selected_recipe_attaches_auxiliary_only_to_its_pinned_image_generation() {
     );
     assert!(Arc::ptr_eq(&pinned, &available.client_sources().unwrap()));
 }
+
+#[test]
+fn member_path_is_nfc_with_ascii_only_fold() {
+    // NFD (macOS) and NFC spellings are one identity; non-ASCII case kept.
+    assert_eq!(
+        member_path("cafe\u{301}\\FOO.BLP").unwrap(),
+        member_path("caf\u{e9}\\foo.blp").unwrap()
+    );
+    assert_eq!(
+        member_path("Textures\\\u{c4}\\SOME.BLP").unwrap(),
+        "textures/\u{c4}/some.blp"
+    );
+}

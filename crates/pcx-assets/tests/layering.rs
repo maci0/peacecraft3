@@ -216,6 +216,12 @@ fn normalized_paths_reject_traversal_and_preserve_non_ascii() {
         "textures/some.blp"
     );
     assert_eq!(AssetPath::new("Ä/FOO").unwrap().as_str(), "Ä/foo");
+    // NFD and NFC spellings are one identity (macOS filesystems emit NFD).
+    assert_eq!(
+        AssetPath::new("cafe\u{301}/FOO").unwrap(),
+        AssetPath::new("caf\u{e9}/foo").unwrap()
+    );
+    assert_eq!(AssetPath::new("cafe\u{301}/FOO").unwrap().as_str(), "caf\u{e9}/foo");
     for path in [
         "",
         "/root/file",
