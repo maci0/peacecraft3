@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('../../web/loading.js', import.meta.url), 'utf8');
-const { createLoadingProgress, monitorWasmDownload } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { createLoadingProgress, monitorWasmDownload, fetchWasmModule, installDeferredAudio } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 function fixture() {
   const progress = { dataset: {}, hidden: true, max: 1,
@@ -113,4 +113,73 @@ test('encoded or missing content lengths stay indeterminate and download failure
   assert.throws(() => monitorWasmDownload(new Response(null, { status: 404 }), { update() {} }), /HTTP 404/);
   const broken = new Response(new ReadableStream({ pull(controller) { controller.error(new Error('read failed')); } }));
   await assert.rejects(monitorWasmDownload(broken, { update() {} }).arrayBuffer(), /read failed/);
+});
+
+test('deferred audio stub replays queued calls once the real module registers', async () => {
+  const root = {};
+  const calls = [];
+  let gesture, idle;
+  const stub = installDeferredAudio({
+    root,
+    load: async () => {
+      root.peacecraft3Audio = {
+        setLocalAssets: async (...args) => { calls.push(['setLocalAssets', args]); return 'bound'; },
+        setUserGains: (...args) => calls.push(['setUserGains', args]),
+        click: () => calls.push(['click']),
+        status: () => ({ clicks: 99 }),
+      };
+    },
+    onGesture: register => { gesture = register; },
+    onIdle: register => { idle = register; },
+    onError: error => { throw error; },
+  });
+  assert.equal(stub.status().loading, true);
+  assert.equal(typeof gesture, 'function');
+  assert.equal(typeof idle, 'function');
+  stub.setUserGains(1, 0.5, true, false);
+  stub.click();
+  assert.equal(await stub.setLocalAssets({ music: 1 }), 'bound');
+  assert.deepEqual(calls.map(([name]) => name), ['setUserGains', 'click', 'setLocalAssets']);
+  assert.equal(root.peacecraft3Audio.status().clicks, 99);
+  assert.equal(installDeferredAudio({ root, load: async () => {} }), root.peacecraft3Audio);
+});
+
+test('deferred audio load failure reports once and keeps the stub callable', async () => {
+  const root = {};
+  let errors = 0;
+  const stub = installDeferredAudio({
+    root,
+    load: async () => { throw new Error('chunk failed'); },
+    onError: () => { errors += 1; },
+  });
+  await assert.rejects(stub.setLocalAssets({}), /chunk failed/);
+  assert.equal(errors, 1);
+  assert.equal(stub.status().failed, true);
+  stub.click();
+  stub.setUserGains(1, 1, true, true);
+});
+
+test('wasm fetch prefers a valid gzip sidecar and falls back to the raw module', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const raw = Buffer.concat([Buffer.from([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), Buffer.alloc(100, 7)]);
+  const sidecar = gzipSync(raw, { level: 9 });
+  const url = new URL('http://127.0.0.1/pkg/peacecraft3_bg.wasm');
+  const fetchFn = async target => String(target).endsWith('.gz')
+    ? new Response(sidecar, { headers: { 'content-type': 'application/gzip' } })
+    : new Response(raw, { headers: { 'content-type': 'application/wasm' } });
+  const decoded = await fetchWasmModule(url, { fetchFn });
+  assert.deepEqual(new Uint8Array(await decoded.arrayBuffer()), new Uint8Array(raw));
+  assert.equal(decoded.headers.get('content-length'), String(raw.length));
+  assert.equal(decoded.headers.get('content-encoding'), null);
+
+  for (const missing of [
+    async target => String(target).endsWith('.gz') ? new Response('no', { status: 404 }) : new Response(raw),
+    async target => String(target).endsWith('.gz')
+      ? new Response(sidecar, { headers: { 'content-encoding': 'gzip' } }) : new Response(raw),
+    async target => String(target).endsWith('.gz')
+      ? new Response(gzipSync(Buffer.from('not a module........'))) : new Response(raw),
+  ]) {
+    const fallback = await fetchWasmModule(url, { fetchFn: missing });
+    assert.deepEqual(new Uint8Array(await fallback.arrayBuffer()), new Uint8Array(raw));
+  }
 });

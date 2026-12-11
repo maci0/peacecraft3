@@ -159,6 +159,18 @@ def collect(source: Path, codec: Path) -> dict[str, bytes]:
             data.decode("utf-8")
             result[target] = data
             pending.append(target)
+    # Precompressed WASM sidecar: the demo host (GitHub Pages) serves the raw
+    # module uncompressed, and this is the largest single download on the
+    # critical path. `loading.js:fetchWasmModule` prefers `*.wasm.gz` when it
+    # decompresses to a valid module and falls back to the raw fetch; hosts
+    # that do negotiate Content-Encoding are unaffected. Gzip level 9 with a
+    # zeroed header (mtime 0, no filename) keeps rebuilds byte-identical.
+    # The freearc codec module stays raw: it is fetched only on demand.
+    wasm = result["pkg/peacecraft3_bg.wasm"]
+    buffer = io.BytesIO()
+    with gzip.GzipFile(filename="", fileobj=buffer, mode="wb", compresslevel=9, mtime=0) as stream:
+        stream.write(wasm)
+    result["pkg/peacecraft3_bg.wasm.gz"] = buffer.getvalue()
     result[CODEC_OFFER] = codec_source(codec)
     result[".nojekyll"] = b""
     return result
@@ -239,7 +251,8 @@ def self_test() -> None:
         (source / "iso/engine-member.js").write_text("export function planEngineMembers() { return null; }\n")
         (source / "iso/arc-worker.js").write_text("import { planEngineMembers } from './engine-member.js';\n")
         names = package(source, root / "dist", codec)
-        assert names == sorted([target for _, target in FILES] + ["pkg/snippets/fixture/module.js", CODEC_OFFER, ".nojekyll"])
+        assert names == sorted([target for _, target in FILES] + ["pkg/snippets/fixture/module.js", "pkg/peacecraft3_bg.wasm.gz", CODEC_OFFER, ".nojekyll"])
+        assert gzip.decompress((root / "dist/pkg/peacecraft3_bg.wasm.gz").read_bytes()) == (root / "dist/pkg/peacecraft3_bg.wasm").read_bytes()
         assert (root / "dist/iso/engine-member.js").read_text() == "export function planEngineMembers() { return null; }\n"
         assert (root / "dist/iso/arc-worker.js").read_text() == "import { planEngineMembers } from './engine-member.js';\n"
         assert not (root / "dist/assets").exists()

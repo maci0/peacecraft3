@@ -26,7 +26,26 @@ import init, {
   enable_local_demo, local_menu_editions, open_local_menu, active_local_menu_edition,
   menu_state,
 } from './pkg/peacecraft3.js';
-import { createLoadingProgress, monitorWasmDownload } from './loading.js';
+import { createLoadingProgress, monitorWasmDownload, fetchWasmModule, installDeferredAudio } from './loading.js';
+// Menu audio defers off the critical path: it is only audible after a
+// gesture, so neither entry page loads it at parse time. The stub keeps the
+// `peacecraft3Audio` namespace callable for WASM catch-bindings before the
+// real module arrives (first gesture, idle, or first queued audio call);
+// a load failure is logged and the stub remains so controls stay callable.
+let audioLoadPromise = null;
+const loadMenuAudio = () => audioLoadPromise ??= import('./menu-audio.js');
+installDeferredAudio({
+  load: loadMenuAudio,
+  onGesture: register => {
+    document.addEventListener('pointerdown', register, { capture: true, once: true });
+    document.addEventListener('keydown', register, { capture: true, once: true });
+  },
+  onIdle: register => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(register, { timeout: 2000 });
+    else setTimeout(register, 1500);
+  },
+  onError: error => say(`menu audio unavailable: ${error.message}`, true),
+});
 // ISO, loose-archive and map-config modules load on first use: they are only
 // needed after the user picks a file (or opens the advanced panel), so they
 // stay off the critical path to first paint. Failures surface in the log and
@@ -339,7 +358,7 @@ try {
   startStaticPrefetch();
   if (demoOnly) {
     wasmLoading.update({ phase: 'Connecting to demo download' });
-    const response = await fetch(new URL('./pkg/peacecraft3_bg.wasm', import.meta.url));
+    const response = await fetchWasmModule(new URL('./pkg/peacecraft3_bg.wasm', import.meta.url));
     await init({ module_or_path: monitorWasmDownload(response, wasmLoading) });
     wasmLoading.complete('Demo ready. Choose your local files.');
   } else {

@@ -36,6 +36,94 @@ export function monitorWasmDownload(response, ui, now = () => performance.now())
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
+// Menu audio (8.9 KB source, ~3 KB gz) is only audible after a user gesture:
+// browsers block autoplay anyway, and both entry pages fetched it before any
+// gesture existed. Install a forwarding stub synchronously so the WASM
+// namespace `peacecraft3Audio` exists before init (catch-bindings fail
+// otherwise); the real module loads on the first gesture, on idle, or when a
+// queued call actually needs it, then replays queued calls in order. Sync
+// void methods and the sync `status()` contract stay sync while queued:
+// gains are recorded and replayed on load, clicks counted, and
+// `setLocalAssets` (async) awaits the load. A load failure reports through
+// `onError` and leaves the stub installed so later controls stay callable
+// instead of silently vanishing.
+export function installDeferredAudio({ load, onGesture, onIdle, onError, root = globalThis } = {}) {
+  if (root.peacecraft3Audio?.installDeferredAudio) return root.peacecraft3Audio;
+  const queue = [];
+  let clicks = 0, loadPromise = null, failed = false;
+  const stub = {
+    installDeferredAudio: true,
+    status() {
+      return { enabled: !failed, unlocked: false, clicks, introActive: false,
+        localMode: true, localSources: { music: null, click: null }, localUrlCount: 0,
+        eventSoundCount: 0, loading: !failed, failed };
+    },
+    setUserGains(...args) { queue.push(['setUserGains', args]); },
+    click() { clicks += 1; queue.push(['click', []]); ensure().catch(() => {}); },
+    event(...args) { queue.push(['event', args]); ensure().catch(() => {}); },
+    stopEvents() { queue.push(['stopEvents', []]); },
+    pauseForIntro() { queue.push(['pauseForIntro', []]); },
+    resumeAfterIntro() { queue.push(['resumeAfterIntro', []]); },
+    resetLocalAssets() { queue.push(['resetLocalAssets', []]); },
+    async setLocalAssets(...args) { await ensure(); return root.peacecraft3Audio.setLocalAssets(...args); },
+  };
+  function ensure() {
+    if (loadPromise) return loadPromise;
+    loadPromise = (async () => {
+      try {
+        await load();
+        const real = root.peacecraft3Audio;
+        if (!real || real === stub) throw new Error('menu audio module registered no peacecraft3Audio');
+        const replay = queue.splice(0);
+        for (const [name, args] of replay) {
+          if (name === 'setLocalAssets') continue;
+          try { real[name](...args); } catch { /* queued replay is best-effort; live calls use the real module */ }
+        }
+        return real;
+      } catch (error) {
+        failed = true; loadPromise = null;
+        onError?.(error);
+        throw error;
+      }
+    })();
+    loadPromise.catch(() => {});
+    return loadPromise;
+  }
+  root.peacecraft3Audio = stub;
+  const gesture = () => { ensure().catch(() => {}); };
+  onGesture?.(gesture);
+  onIdle?.(gesture);
+  return stub;
+}
+
+// Fetch the WASM module bytes, preferring a precompressed sidecar when it is
+// present. GitHub Pages (the demo host) does not negotiate Content-Encoding
+// for the raw URL, so `tools/package-pages.py` ships
+// `peacecraft3_bg.wasm.gz` (gzip level 9, mtime 0) beside the raw module; a
+// host that does compress answers the raw URL with Content-Encoding and that
+// path is used unchanged. The sidecar is only accepted when it decompresses
+// to a valid module header; any failure falls back to the raw fetch so a
+// stale or truncated sidecar can never break loading. The returned Response
+// carries already-decoded bytes and no Content-Encoding.
+const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
+export async function fetchWasmModule(url, { fetchFn = globalThis.fetch.bind(globalThis) } = {}) {
+  try {
+    const sidecar = new URL(`${url.pathname}.gz`, url);
+    const gz = await fetchFn(sidecar);
+    if (gz.ok && !gz.headers.get('content-encoding')) {
+      const bytes = new Uint8Array(await gz.arrayBuffer());
+      if (bytes.length > 18 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+        const decoded = new Uint8Array(await new Response(
+          new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+        if (decoded.length > 8 && WASM_MAGIC.every((b, i) => decoded[i] === b)) {
+          return new Response(decoded, { headers: { 'content-type': 'application/wasm', 'content-length': String(decoded.length) } });
+        }
+      }
+    }
+  } catch { /* sidecar absent/undecodable: raw module below remains authoritative */ }
+  return fetchFn(url);
+}
+
 export function createLoadingProgress({ progressId, statusId, root = globalThis.document } = {}) {
   const progress = root?.getElementById(progressId);
   const status = root?.getElementById(statusId);

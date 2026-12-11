@@ -97,3 +97,15 @@ test('served menu audio is not fetched until the first playback gesture', async 
   assert.match(audio, /if \(!music\.src && servedMusicSrc\) music\.src = servedMusicSrc;/);
   assert.match(audio, /if \(!clickSound\.src && servedClickSrc\) clickSound\.src = servedClickSrc;/);
 });
+
+test('menu audio module stays off the entry critical path behind the loader stub', async () => {
+  for (const entry of ['index.html', 'demo.html']) {
+    const html = await readFile(new URL(`../../web/${entry}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(html, /<script[^>]+src="\.\/menu-audio\.js"/, `${entry} must not load menu-audio.js at parse`);
+  }
+  const loader = await readFile(new URL('../../web/loader.js', import.meta.url), 'utf8');
+  assert.match(loader, /import\('\.\/menu-audio\.js'\)/); assert.match(loader, /installDeferredAudio\(/);
+  const loading = await readFile(new URL('../../web/loading.js', import.meta.url), 'utf8');
+  assert.match(loading, /export function installDeferredAudio/);
+  assert.match(loading, /export async function fetchWasmModule/);
+});
