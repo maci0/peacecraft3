@@ -60,7 +60,13 @@ test: ## Common loop: test one package, e.g. `make test PKG=pcx-mpq TEST=header`
 test-full: ## Full workspace gate (PLAN.md): features + all tests, local-input gates ignored
 	$(CARGO) test --workspace $(LOCKED) --features $(FULL_FEATURES)
 
-verify: fmt-check clippy test-full ## Everything CI/gates check, in one step (pre-push)
+verify: ## Everything CI/gates check, in one step (pre-push)
+	@start=$$(date +%s); $(MAKE) --no-print-directory fmt-check || exit 1; \
+	end=$$(date +%s); printf 'verify: fmt-check %ss\n' "$$((end - start))"
+	@start=$$(date +%s); $(MAKE) --no-print-directory clippy || exit 1; \
+	end=$$(date +%s); printf 'verify: clippy %ss\n' "$$((end - start))"
+	@start=$$(date +%s); $(MAKE) --no-print-directory test-full || exit 1; \
+	end=$$(date +%s); printf 'verify: test-full %ss\n' "$$((end - start))"
 
 build-desktop-selftest: ## Packaging-helper self-test (the CI desktop job runs this first)
 	python3 tools/build-desktop.py --self-test

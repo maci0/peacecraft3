@@ -16,7 +16,9 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tarfile
+import time
 import zipfile
 
 
@@ -398,8 +400,16 @@ def build(target):
     else:
         environment["RUSTFLAGS"] = shipped_rustflags(environment)
     environment["RUSTDOCFLAGS"] = environment.get("RUSTDOCFLAGS", "") + " -Dwarnings"
-    subprocess.run(cargo + ["build", "--release"] + args, check=True, env=environment)
-    subprocess.run(cargo + ["test", "--release"] + args, check=True, env=environment)
+    # Step timings go to stderr so a reader can tell build from test from
+    # package on the chain that ends last; stdout stays the build's own.
+    def timed(label, fn):
+        started = time.monotonic()
+        result = fn()
+        print(f"build-desktop: {label} {time.monotonic() - started:.1f}s", file=sys.stderr, flush=True)
+        return result
+
+    timed("build --release", lambda: subprocess.run(cargo + ["build", "--release"] + args, check=True, env=environment))
+    timed("test --release", lambda: subprocess.run(cargo + ["test", "--release"] + args, check=True, env=environment))
     binary_name = "peacecraft3.exe" if "windows" in target else "peacecraft3"
     binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / target / "release" / binary_name
     verify_header(binary.read_bytes(), target)

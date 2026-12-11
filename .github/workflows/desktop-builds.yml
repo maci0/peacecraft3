@@ -6,6 +6,8 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'Makefile'
       - '.cargo/**'
       - 'crates/**'
       - 'vendor/**'
@@ -17,6 +19,8 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'Makefile'
       - '.cargo/**'
       - 'crates/**'
       - 'vendor/**'
