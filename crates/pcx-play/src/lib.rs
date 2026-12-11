@@ -166,7 +166,7 @@ pub mod training_rules;
 pub mod unit_placement;
 pub mod upgrade_effects;
 pub mod upgrade_research;
-pub use map_scripts_import::*;
+pub use map_scripts_import::{MapScriptBudget, MapScriptImportError, import_map_scripts};
 
 pub use diff::{Divergence, first_divergence};
 pub use runner::{RunError, run};

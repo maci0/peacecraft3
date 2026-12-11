@@ -18,8 +18,12 @@
 //! - **Input is data, not behaviour.** The server decides; the client sends
 //!   intent.
 
+pub mod import;
 pub mod pathing;
-pub mod world;
+
+/// Authored map/object import. Prefer [`import`]; this alias keeps existing
+/// `pcx_sim::world::…` paths (many callers) working during the rename.
+pub use import as world;
 
 pub use pathing::{
     AdmitError, AdmittedMovement, CellQuery, MovementProfile, StepClamp, admit_aligned_movement,

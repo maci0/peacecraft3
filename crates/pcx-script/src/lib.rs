@@ -125,7 +125,10 @@ mod tests;
 #[cfg(test)]
 mod tests_vm;
 
-pub use ast::*;
+pub use ast::{
+    BinOp, Expr, FunctionDecl, IfBranch, Item, LibRef, Literal, NativeDecl, Param, ScopeDecl,
+    Script, Stmt, StructDecl, TypeDecl, TypeKind, TypeRef, UnOp, VarDecl, Vis,
+};
 pub use canon::fnv1a64;
 pub use eval::{Exec, Host, NullHost, OwnedVm, RealOps, ScriptCall, Vm, run_main};
 pub use lexer::{

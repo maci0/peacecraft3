@@ -4,7 +4,9 @@ use bevy::prelude::Resource;
 use pcx_script::Host;
 use std::ops::{Deref, DerefMut};
 
-pub use pcx_play::map_script_session::*;
+pub use pcx_play::map_script_session::{
+    CallbackTicket, ScriptExecutionFailure, ScriptSessionError, TimerSessionError,
+};
 
 #[derive(Resource)]
 pub struct MapScriptSession<H: Host + Send + Sync + 'static>(
