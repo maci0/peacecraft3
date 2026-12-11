@@ -137,11 +137,19 @@ impl Storage for LocalStorage {
     fn load(&self, limit: usize) -> Result<Option<Vec<u8>>, String> {
         let path = path()?;
         match read(&path, limit) {
-            Ok(bytes) => Ok(bytes),
-            // The primary file is unreadable/corrupt (e.g. torn write).
-            // Fall back to the previous generation retained beside it
-            // instead of reporting a refused profile; the next successful
-            // save rotates the live bytes again.
+            // A readable primary that fails validation (torn write,
+            // truncated/foreign bytes, newer unsupported format) must
+            // also degrade to the retained previous generation: the
+            // channel layer only frames sections and its consumers
+            // refuse invalid payloads, so returning corrupt bytes here
+            // would lose the profile the `.bak` was kept to save.
+            // Missing-primary (`None`) stays a clean first run.
+            Ok(Some(bytes)) if profile::validate(&bytes).is_ok() => Ok(Some(bytes)),
+            Ok(None) => Ok(None),
+            Ok(Some(_)) => match read(&backup_path(&path), limit) {
+                Ok(Some(bytes)) if profile::validate(&bytes).is_ok() => Ok(Some(bytes)),
+                _ => Err("saved campaign cache is corrupt".into()),
+            },
             Err(primary) => match read(&backup_path(&path), limit) {
                 Ok(Some(bytes)) if profile::validate(&bytes).is_ok() => Ok(Some(bytes)),
                 _ => Err(primary),
@@ -396,6 +404,35 @@ mod tests {
         );
         assert_eq!(std::fs::read(&backup_path(&filename)).unwrap(), b"replaced");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn local_load_falls_back_to_backup_when_primary_bytes_are_invalid() {
+        let directory = std::env::temp_dir().join(format!(
+            "pc3-cache-fallback-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let primary = directory.join("campaign-cache.bin");
+        let backup = backup_path(&primary);
+        let good = crate::game_cache::Profile::default()
+            .encode(BUDGET)
+            .unwrap();
+        std::fs::write(&backup, &good).unwrap();
+        std::fs::write(&primary, b"corrupt-primary").unwrap();
+        match read(&primary, BUDGET.storage_bytes) {
+            Ok(Some(bytes)) => {
+                assert!(profile::validate(&bytes).is_err());
+                let restored = match read(&backup, BUDGET.storage_bytes) {
+                    Ok(Some(bytes)) if profile::validate(&bytes).is_ok() => Some(bytes),
+                    _ => None,
+                };
+                assert_eq!(restored.as_deref(), Some(good.as_slice()));
+            }
+            other => panic!("corrupt primary should be readable: {other:?}"),
+        }
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

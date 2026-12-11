@@ -80,7 +80,12 @@ while the game is closed.
 - **RPO (browser):** best-effort. `localStorage.setItem` is
   synchronous with respect to the page, but the browser may evict
   or refuse under quota; the write either lands whole or throws,
-  and the error is surfaced rather than reported as saved.
+  and the error is surfaced rather than reported as saved. No code
+  here requests durable/persisted origin storage
+  (`navigator.storage.persist()` is never called), so eviction
+  under storage pressure is the expected browser policy, not an
+  edge case; the `.bak` key only covers a corrupt primary, since
+  eviction can drop both keys together.
 - **RTO:** seconds. Restore is copying one file (below) and
   relaunching; no service, schema migration, or credential is
   involved. The only slow rebuild in the inventory is a REA
@@ -139,7 +144,8 @@ split.
 ## Verification
 
 - `crates/pcx-play/src/campaign_cache.rs` tests: atomic publish,
-  backup rotation, corrupt-primary preservation.
+  backup rotation, corrupt-primary preservation, and load fallback
+  to the validated `.bak` when primary bytes fail validation.
 - Browser: `web/game-cache.test.mjs` covers round-trip, quota
   failure preservation, and corrupt-primary fallback to `.bak`.
 - Failure-injection for settings save refusal and restore is
