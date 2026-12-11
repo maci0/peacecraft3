@@ -1,7 +1,7 @@
 {
   "clispec": "0.3",
   "name": "campaign-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Choose Warcraft III campaign actions from a vision decision model and apply them to a running original-game reference.",
   "output": {
     "tty": "json",

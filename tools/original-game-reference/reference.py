@@ -364,7 +364,7 @@ def positive(value):
 def parser():
     p = Parser(description=__doc__)
     p.add_argument('--format', choices=['json', 'text'], default='json')
-    p.add_argument('--version', action='version', version='reference 0.2.0')
+    p.add_argument('--version', action='version', version='reference 0.2.1')
     s = p.add_subparsers(dest='command', required=True)
     s.add_parser('schema', help='offline command/effect/output contract')
     a = s.add_parser('prepare'); a.add_argument('--source', required=True); a.add_argument('--run-dir', required=True)

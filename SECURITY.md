@@ -8,7 +8,7 @@ risk-ranked attack surface, trust boundaries, and named gaps — is
 ## Supported versions
 
 Only the current release line is supported for fixes (workspace version in
-`Cargo.toml`, currently `0.24.0`). Older releases in `docs/releases/` are
+`Cargo.toml`, currently `0.25.0`). Older releases in `docs/releases/` are
 historical records, not supported branches.
 
 ## Reporting a vulnerability

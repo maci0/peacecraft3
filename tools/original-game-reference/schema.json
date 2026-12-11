@@ -1,7 +1,7 @@
 {
   "clispec": "0.3",
   "name": "original-game-reference",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Private Wine/Xvfb reference, not native Windows ground truth.",
   "output": {
     "tty": "json",

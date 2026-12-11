@@ -910,7 +910,7 @@ def decide_image(image, *, campaign, provider, model, client):
 def parser():
     cli = Parser(description=__doc__)
     cli.add_argument('--format', choices=['json', 'text'], default='json')
-    cli.add_argument('--version', action='version', version='campaign-agent 0.1.0')
+    cli.add_argument('--version', action='version', version='campaign-agent 0.1.1')
     commands = cli.add_subparsers(dest='command', required=True)
     commands.add_parser('schema', help='offline command contract')
     decide = commands.add_parser('decide')
