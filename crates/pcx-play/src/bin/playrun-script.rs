@@ -1,4 +1,23 @@
 //! Fail-closed execution probe for local extracted common.j/Blizzard.j/war3map.j.
+/// Bound on one script input; shipped scripts are a few megabytes.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_SCRIPT_BYTES: u64 = 64 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_bounded(path: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_SCRIPT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SCRIPT_BYTES {
+        return Err(format!("input exceeds the {MAX_SCRIPT_BYTES} byte limit"));
+    }
+    Ok(bytes)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     use pcx_play::scripts::{AssetIdentity, MapScripts, ScriptAsset};
@@ -18,7 +37,7 @@ fn main() -> std::process::ExitCode {
     let result = (|| -> Result<(), String> {
         let mut bytes = Vec::new();
         for path in &args[3..] {
-            bytes.push(std::fs::read(path).map_err(|e| format!("{path}: {e}"))?);
+            bytes.push(read_bounded(path).map_err(|e| format!("{path}: {e}"))?);
         }
         let asset = |i: usize| ScriptAsset {
             label: args[i + 3].as_str(),

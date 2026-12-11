@@ -13,6 +13,29 @@ fn main() -> std::process::ExitCode {
 fn main() {}
 
 #[cfg(not(target_arch = "wasm32"))]
+const MAX_INPUT_BYTES: u64 = 64 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_bounded(path: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(format!("input exceeds the {MAX_INPUT_BYTES} byte limit"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_bounded_text(path: &str) -> Result<String, String> {
+    String::from_utf8(read_bounded(path)?).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn execute() -> Result<(), (u8, String)> {
     use pcx_play::{Rpl, Trace, first_divergence};
     let usage = "usage: playrun <scenario.rpl> <output.trace> [--runs <count>] [--baseline <baseline.trace>] [--max-work <count>]";
@@ -67,7 +90,8 @@ fn execute() -> Result<(), (u8, String)> {
     {
         return Err((2, "output must differ from scenario and baseline".into()));
     }
-    let source = std::fs::read_to_string(&path).map_err(|e| (2, format!("{path}: {e}")))?;
+    let source =
+        read_bounded_text(&path).map_err(|e| (2, format!("{path}: {e}")))?;
     let rpl = Rpl::parse(&source).map_err(|e| (2, format!("{path}:{e}")))?;
     // A conservative, reproducible harness work estimate; never a timing gate.
     // The model is the generator's, so this gate and the generator's own
@@ -87,7 +111,7 @@ fn execute() -> Result<(), (u8, String)> {
         ));
     }
     let expected = if let Some(path) = &baseline {
-        let bytes = std::fs::read(path).map_err(|e| (2, format!("{path}: {e}")))?;
+        let bytes = read_bounded(path).map_err(|e| (2, format!("{path}: {e}")))?;
         Some(Trace::decode(&bytes).map_err(|e| (2, format!("{path}: {e}")))?)
     } else {
         None

@@ -172,10 +172,29 @@ fn write_path(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Bound on one input file; index and trace artifacts are far below it.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_INPUT_BYTES: u64 = 64 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, std::io::Error> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(std::io::Error::other(format!(
+            "input exceeds the {MAX_INPUT_BYTES} byte limit"
+        )));
+    }
+    Ok(bytes)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_bytes(directory: &std::path::Path, name: &str) -> Result<Vec<u8>, (u8, String)> {
     let path = directory.join(name);
-    std::fs::read(&path).map_err(|e| (2, format!("{}: {e}", path.display())))
+    read_bounded(&path).map_err(|e| (2, format!("{}: {e}", path.display())))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

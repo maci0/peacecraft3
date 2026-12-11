@@ -58,6 +58,25 @@ fn run() {
     }
 }
 
+/// Bound on one input file; traces and scenarios are far below it.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_INPUT_BYTES: u64 = 64 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_bounded(path: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(format!("input exceeds the {MAX_INPUT_BYTES} byte limit"));
+    }
+    Ok(bytes)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 enum Loaded {
     Units(pcx_play::Trace),
@@ -66,7 +85,7 @@ enum Loaded {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn load(path: &str) -> Loaded {
-    let bytes = match std::fs::read(path) {
+    let bytes = match read_bounded(path) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("pcx-diff: cannot read {path}: {error}");
@@ -96,7 +115,8 @@ fn minimize(args: &[String]) -> Result<String, String> {
         return Err("usage: pcx-diff minimize <left.rpl> <right.rpl> <original-seed> <max-oracles> <max-inspections> [candidate-seed ...]".into());
     }
     let read = |path: &str| {
-        let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let source = String::from_utf8(read_bounded(path)?)
+            .map_err(|e| format!("{path}: {e}"))?;
         pcx_play::Rpl::parse(&source).map_err(|e| format!("{path}: {e}"))
     };
     let mut left = read(&args[0])?;

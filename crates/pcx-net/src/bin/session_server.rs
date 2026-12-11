@@ -290,9 +290,31 @@ fn emit_failure(format: Format, failure: &Failure) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Bound on the map file read for assessment. Matches the archive budget
+/// `map_session::assess` applies to extracted members, so a crafted oversized
+/// file is refused before allocation rather than after it.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_MAP_BYTES: u64 = 64 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_bounded_map(path: &std::path::Path) -> Result<Vec<u8>, std::io::Error> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_MAP_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MAP_BYTES {
+        return Err(std::io::Error::other(format!(
+            "input exceeds the {MAX_MAP_BYTES} byte limit"
+        )));
+    }
+    Ok(bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn check_map(path: &std::path::Path) -> Result<(), Failure> {
     let label = path.display().to_string();
-    let bytes = std::fs::read(path).map_err(|e| Failure::Runtime(format!("{label}: {e}")))?;
+    let bytes = read_bounded_map(path).map_err(|e| Failure::Runtime(format!("{label}: {e}")))?;
     let reasons = map_session::assess(&bytes, &label)
         .map_err(|e| Failure::Runtime(format!("{label}: {e}")))?;
     Err(Failure::UnsupportedMap {

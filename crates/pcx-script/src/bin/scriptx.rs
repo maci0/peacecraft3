@@ -63,16 +63,36 @@ fn main() -> ExitCode {
     }
 }
 
+/// Bound on one script input. Shipped `common.j`/`Blizzard.j` are a few
+/// megabytes; 64 MiB leaves headroom while refusing an unbounded allocation
+/// from a crafted file or stdin stream before any validation runs.
+const MAX_SCRIPT_BYTES: u64 = 64 << 20;
+
 fn read_src(path: &str) -> Result<String, String> {
-    if path == "-" {
-        let mut s = String::new();
-        std::io::stdin()
-            .read_to_string(&mut s)
-            .map_err(|e| format!("stdin: {e}"))?;
-        Ok(s)
+    use std::io::Read as _;
+    let label = if path == "-" { "stdin" } else { path };
+    let mut bytes = Vec::new();
+    let mut reader: Box<dyn Read> = if path == "-" {
+        Box::new(std::io::stdin().lock())
     } else {
-        std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+        Box::new(
+            std::fs::File::open(path)
+                .map_err(|e| format!("{label}: {e}"))?
+                .take(MAX_SCRIPT_BYTES + 1),
+        )
+    };
+    if path == "-" {
+        reader = Box::new(reader.take(MAX_SCRIPT_BYTES + 1));
     }
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{label}: {e}"))?;
+    if bytes.len() as u64 > MAX_SCRIPT_BYTES {
+        return Err(format!(
+            "{label}: input exceeds the {MAX_SCRIPT_BYTES} byte limit"
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("{label}: {e}"))
 }
 
 fn lex(src: &str) -> ExitCode {
