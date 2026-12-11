@@ -11,6 +11,7 @@ assets, no `perf` and no measurement are needed.
 
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -254,6 +255,23 @@ class BudgetTests(unittest.TestCase):
         failures = self.check([bare], ['script-vm baseline'])
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('naming no workload', failures[0])
+
+
+class ReportBuildModeTests(unittest.TestCase):
+    def test_instructions_stamps_the_release_profile_beside_the_figures(self):
+        completed = subprocess.CompletedProcess(
+            [], 0, stdout='{"workload":"sim-script-vm-v1","allocations":1}')
+
+        def fake_run(*args, **kwargs):
+            (sim_run.RESULTS / 'stat.txt').write_text('1234,,instructions:u,100,100.00,,\n')
+            return completed
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(sim_run, 'RESULTS', Path(directory)), \
+                patch.object(sim_run.subprocess, 'run', fake_run):
+            report = sim_run.instructions(Path('bench'), 'script-vm baseline')
+        self.assertEqual(report['profile'], 'release-o3-thin-lto')
+        self.assertEqual(report['instructions_user'], 1234)
 
 
 class InstructionCountTests(unittest.TestCase):

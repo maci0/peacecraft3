@@ -130,6 +130,7 @@ def instructions(binary: Path, mode: str) -> dict:
         raise RuntimeError(f'{mode}: perf wrote no stat file; refusing a run that counted nothing')
     report['instructions_user'] = instruction_count(stat.read_text())
     report['host_target_level'] = host_target_level()
+    report['profile'] = 'release-o3-thin-lto'
     return report
 
 
