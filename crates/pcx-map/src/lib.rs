@@ -759,6 +759,9 @@ pub struct Corner {
     ///
     /// The world height this maps to is **not** decoded; see the module docs.
     pub height_index: u16,
+    /// Bits 14-15 of the stored height word, retained so the canonical
+    /// round trip reproduces the file exactly.
+    pub height_word_high_bits: u8,
     /// The opaque second word. Bit 14 is a flag the game folds into its
     /// per-corner flag word; the rest is handed back untouched.
     pub position_word: u16,
@@ -940,6 +943,7 @@ impl TerrainParsed {
             let p = u16::from_le_bytes(rec[2..4].try_into().unwrap());
             corners.push(Corner {
                 height_index: h & 0x3FFF,
+                height_word_high_bits: (h >> 14) as u8,
                 position_word: p,
                 slot_nibble: rec[4] & 0x0F,
                 corner_flags: (rec[4] >> 4) & 0x0F,
@@ -1088,7 +1092,9 @@ impl Terrain {
         out.extend_from_slice(&self.parsed.origin_x.to_le_bytes());
         out.extend_from_slice(&self.parsed.origin_y.to_le_bytes());
         for c in &self.parsed.corners {
-            out.extend_from_slice(&c.height_index.to_le_bytes());
+            out.extend_from_slice(
+                &(c.height_index | ((c.height_word_high_bits as u16) << 14)).to_le_bytes(),
+            );
             out.extend_from_slice(&c.position_word.to_le_bytes());
             out.push((c.corner_flags << 4) | c.slot_nibble);
             out.push(c.byte5);
@@ -1435,6 +1441,28 @@ mod tests {
     fn truncated_terrain_is_refused() {
         let bytes = vec![0u8; 32];
         assert!(parse_terrain(&bytes).is_err());
+    }
+
+    #[test]
+    fn canonical_bytes_preserve_unused_height_word_bits() {
+        // The stored u16 keeps bits 14-15 outside the 14-bit height_index;
+        // the docs promise canonical_bytes is the terrain file exactly as
+        // stored, so those bits must survive a round trip.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&TERRAIN_MAGIC);
+        raw.extend_from_slice(&TERRAIN_VERSION.to_le_bytes());
+        raw.push(0);
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0f32.to_bits().to_le_bytes());
+        raw.extend_from_slice(&0f32.to_bits().to_le_bytes());
+        raw.extend_from_slice(&[0xff, 0xff, 0x34, 0x12, 0x21, 0xab, 0xcd]);
+        let terrain = parse_terrain(&raw).unwrap();
+        assert_eq!(terrain.corners()[0].height_index, 0x3fff);
+        assert_eq!(terrain.canonical_bytes(), raw);
     }
 
     // ---- doodads --------------------------------------------------------
