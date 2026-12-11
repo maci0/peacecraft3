@@ -548,7 +548,7 @@ fn write_param(p: &Param, out: &mut Vec<u8>) {
     if let Some(s) = &p.sub {
         write_sub(s, out);
     }
-    out.extend_from_slice(&p.trailer.to_le_bytes());
+    out.extend_from_slice(&(u32::from(p.array_index.is_some())).to_le_bytes());
     if let Some(idx) = &p.array_index {
         write_param(idx, out);
     }
