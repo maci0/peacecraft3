@@ -85,21 +85,15 @@ source without decoding it. `layer_info` refuses unknown IDs, and `paths` iterat
 the sorted union of all inventories.
 
 `Resolver::resolve_bounded(path, decoded_byte_limit)` uses the same winning
-source and provenance as `resolve`. The override reader revalidates mounted and
-current file sizes and refuses an oversized file before its payload reserve or
-read. It retains the existing one-byte growth probe, so this is a decoded-content
-ceiling, not an exact allocator or process-memory ceiling. Mount inventory,
-metadata checks and error allocations are outside this per-read contract.
-Legacy-constructed MPQ adapters inherit the typed unsupported-budget response;
-their existing `read` methods and mount-time decoder limits remain available.
-There is no fallback to another layer or to unbounded `read`. Existing `resolve`,
-`index` and `write_index` keep their existing behavior.
+source and provenance as `resolve` and never falls back to unbounded `read`.
+The override reader revalidates sizes and refuses before allocating.
+Legacy-constructed MPQ adapters return the typed unsupported-budget error;
+`resolve`, `index` and `write_index` keep prior behavior.
 
-`Resolver::index` resolves every inventoried path and returns `AssetIndex`.
-`AssetIndex::to_json` encodes a deterministic schema-version-one JSON object with
-the complete mode string and a sorted path-to-winning-provenance map.
-`AssetIndex::from_json` reads and validates that schema. The index contains
-no asset payloads. Unknown versions remain null, not guessed build identities.
+`Resolver::index` resolves every inventoried path. `AssetIndex::to_json`
+encodes deterministic schema-version-one JSON (mode string plus sorted
+path-to-provenance map, no payloads); `from_json` validates it. Unknown
+versions stay null.
 
 `Resolver::write_index` generates the override root's `index.json`. It validates
 all winners first, writes a complete temporary file, and renames it into place.
@@ -212,8 +206,9 @@ application-mode wiring, native lookup or rendered fidelity proof.
 ## Build and consumer integration
 
 The crate shares the workspace's Rust 2024, minimum Rust 1.99, lockfile and
-warning-denial policy. Direct dependencies were verified against the primary
-crates.io registry: serde 1.0.229, serde_json 1.0.154 and thiserror 2.0.21.
+warning-denial policy. The lockfile pins serde 1.0.229, serde_json 1.0.157
+and thiserror 2.0.21; `Cargo.toml` requires serde 1.0.229 and serde_json
+1.0.154 as minimums.
 
 ```sh
 CARGO_TARGET_DIR=/tmp/pcx-assets-target cargo test --locked -p pcx-assets

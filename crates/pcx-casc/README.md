@@ -239,11 +239,9 @@ Format references are pinned to CascLib commit
 - [Big-endian TVFS header and byte trie corroboration](https://github.com/overtools/TACTLib/blob/129f977b604b2576bfd048e0f2be8b44ee983f39/TACTLib/Core/VFS/VFSManifestReader.cs)
 - [ENCODING CKey page walk](https://github.com/ladislav-zezula/CascLib/blob/38a34665624b8775bb875274b36191b21c38d97b/src/CascOpenStorage.cpp)
 
-Current stable versions were verified against the crates.io primary registry on
-2026-10-14: [flate2 1.1.10](https://crates.io/api/v1/crates/flate2),
-[md5 0.8.1](https://crates.io/api/v1/crates/md5), and
-[thiserror 2.0.21](https://crates.io/api/v1/crates/thiserror).
-The shared workspace owns dependency resolution; no manifests or lockfiles were changed by this TVFS implementation.
+At measurement time (2026-10-14) the lockfile pinned flate2 1.1.10. The
+committed lockfile now pins flate2 1.1.11, md5 0.8.1 and thiserror 2.0.21.
+The shared workspace owns dependency resolution.
 
 ## Reproduce
 

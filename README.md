@@ -27,7 +27,7 @@ paths. The final fallback is the relative path `wc3/game/app`.
 
 ## Screenshots
 
-Captured from PeaceCraft III 0.19.0's Bevy renderer on 18 November 2026 using
+Captured from PeaceCraft III 0.19.0's Bevy renderer on 2026-11-18 using
 locally supplied Legacy 1.29.2.9231 game assets. These captures were not
 compared with the original client.
 

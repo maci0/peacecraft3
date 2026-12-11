@@ -21,8 +21,8 @@ namespaces, invalid characters, conflicting volume sizes and malformed extents
 fail without falling back to primary. This follows
 [ECMA-119 Annex C](https://www.ecma-international.org/wp-content/uploads/ECMA-119_4th_edition_june_2019.pdf).
 
-The Complete Edition ISO discovery check recorded at `fd4a6e0d` on October 14,
-2026, found ten files with 15 bounded reads (8,855 bytes total, with a 2,048-byte
+The Complete Edition ISO discovery check recorded at `fd4a6e0d` on 2026-10-14
+found ten files with 15 bounded reads (8,855 bytes total, with a 2,048-byte
 largest read). Six files contained FreeArc signatures. The local decoder
 reads the archive and password bindings and validates encrypted control
 directories. A dedicated worker streams the selected REP/4x4/Tornado block.
@@ -99,7 +99,7 @@ example `-C target-feature=+simd128`) silently raises the level and the
 module faults in browsers without that proposal. Refuse any ambient
 `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` naming `target-cpu` or a
 `target-feature` enable (`simd128`/`atomics` here, any feature above
-the generic baseline on native targets, e.g. `+avx2`/`+fma`) before
+the generic baseline on native targets, for example `+avx2`/`+fma`) before
 building; a `generic` pin alone would shadow, not refuse, the wider
 level -- target features compose around the pin instead of being
 shadowed by it.
@@ -107,7 +107,7 @@ shadowed by it.
 ```sh
 # Refuses ambient target-cpu/target-feature raises via shipped_rustflags():
 python3 tools/build-desktop.py --self-test
-cargo build --locked --release -p peacecraft3 --target wasm32-unknown-unknown -C target-cpu=generic
+RUSTFLAGS="-C target-cpu=generic" cargo build --locked --release -p peacecraft3 --target wasm32-unknown-unknown
 wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir web/pkg \
   target/wasm32-unknown-unknown/release/peacecraft3.wasm
 wasm-opt web/pkg/peacecraft3_bg.wasm -Oz -o web/pkg/peacecraft3_bg.optimized.wasm
@@ -178,7 +178,7 @@ local test server. The progress and Joliet captures are recorded in
 
 ## 0.19.0 publication
 
-The 18 November 2026 deployment used default-feature production WASM built
+The 2026-11-18 deployment used default-feature production WASM built
 with Rust 1.100.0, matching wasm-bindgen bindings and size optimization. See
 [release validation](releases/0.19.0.md#release-validation) for the local and
 hosted synthetic browser results and file verification.

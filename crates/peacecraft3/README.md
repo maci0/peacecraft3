@@ -52,7 +52,7 @@ desktop.
 
 ## WASM size measurements
 
-Measured on 12 October 2026 with the earlier development launcher build.
+Measured on 2026-10-12 with the earlier development launcher build.
 The current Pages package uses the separate release recipe.
 
 | Artifact | Size |

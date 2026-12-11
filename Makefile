@@ -30,7 +30,7 @@ doctor: ## Preflight: toolchain channel, components, sysdeps, ffmpeg (names the 
 	@rustup component list --installed 2>/dev/null | grep -qx 'clippy-.*' || echo 'MISSING component clippy: run `rustup component add rustfmt clippy`'
 	@command -v ffmpeg >/dev/null 2>&1 || echo 'MISSING ffmpeg on PATH: the startup cinematic needs it (game menu opens without it); install ffmpeg to enable playback'
 	@command -v wasmtime >/dev/null 2>&1 || echo 'MISSING wasmtime on PATH: needed only for `cargo test --target wasm32-wasip1` (see .cargo/config.toml); native tests do not need it'
-	@for p in alsa wayland-client xkbcommon libudev x11; do pkg-config --exists $$p 2>/dev/null || echo "MISSING pkg-config $$p: see README 'Contributor setup' for the Linux packages (libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)"; done
+	@for p in alsa wayland-client xkbcommon libudev x11; do pkg-config --exists $$p 2>/dev/null || echo "MISSING pkg-config $$p: see README 'Quick start' for the Linux packages (libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)"; done
 	@echo 'doctor: done (lines above name missing pieces; silence means preflight passed)'
 
 fmt: ## Format the workspace (cargo fmt)

@@ -1,12 +1,12 @@
 # PeaceCraft3 — Faithful Warcraft III Reimplementation
 
-[Release 0.21.0](docs/releases/0.21.0.md) improves trigger lifecycle, live
-condition traversal, rectangle geometry, region notifications and initial
-shared vision. Physical movement notifications now respect simulation
-boundaries while timer callbacks retain live position queries. Normal GUI
-Counter startup, full Save/Load, complete automatic casting and native tick
-parity remain open. See [TRACKER.md](TRACKER.md) for the current status and the
-[0.20.0 notes](docs/releases/0.20.0.md) for the previous checkpoint.
+[Release 0.24.0](docs/releases/0.24.0.md) adds the `tools/craft.sh` driver for
+the pinned Craft Anything CLI. The previous checkpoint,
+[0.23.0](docs/releases/0.23.0.md), updates workspace dependencies and Bevy
+patches to 0.20.1 and adds unit-type portrait lookup and transmission portrait
+slot rendering for campaign dialogues. Full Save/Load, complete automatic
+casting and native tick parity remain open. See [TRACKER.md](TRACKER.md) for
+the current status.
 
 The PeaceCraft configuration panel also offers gameplay-only 1×–4× internal
 resolution. Original menu/HUD targets stay at display resolution; this setting
@@ -939,7 +939,7 @@ instead of cycling by geoset index moved it from **49,953 to 45,759 bytes** and 
 **1,588 to 1,353** distinct colours, with **11,704 pixels (11.4%)** changed in the
 lower body only — silhouette and camera identical. The Footman's five geosets
 carry `material_id` `[0, 1, 0, 0, 2]`; index cycling gave `[0, 1, 2, 0, 1]`, which
-held for only 81.9% of the shipped set, i.e. **521 models and 3,121 geosets** drew
+held for only 81.9% of the shipped set: **521 models and 3,121 geosets** drew
 with the wrong texture. The blood geoset now draws `gutz.blp` and the empty-material
 geoset is flat grey.
 
