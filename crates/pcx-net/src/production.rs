@@ -26,7 +26,8 @@ use tracing::warn;
 use crate::{
     Datagram, Peer, encode, encode_world_payload,
     session::{
-        COORDINATE_LIMIT, Packet, SessionAuthority, SessionError, SessionIdentity, parse_packet,
+        COORDINATE_LIMIT, MAX_FUTURE_TICKS, Packet, SessionAuthority, SessionError,
+        SessionIdentity, parse_packet,
     },
 };
 
@@ -612,6 +613,13 @@ impl SessionAuthority for ProductionAuthority {
                 if tick - now > MAX_INPUT_LEAD {
                     return Err(SessionError::Tick(format!(
                         "tick {tick} is more than {MAX_INPUT_LEAD} ticks ahead of {now}"
+                    )));
+                }
+                // Same retention bound as the harness session: lead alone
+                // still lets one peer pin MAX_INPUT_LEAD distinct ticks.
+                if !self.inputs.contains_key(&tick) && self.inputs.len() >= MAX_FUTURE_TICKS {
+                    return Err(SessionError::Tick(format!(
+                        "too many future ticks retained (limit {MAX_FUTURE_TICKS})"
                     )));
                 }
                 if self

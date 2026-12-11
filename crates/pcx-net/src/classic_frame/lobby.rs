@@ -872,9 +872,15 @@ pub fn decode_map_size_report(
             "mapsize is not prefix, size flag and map size",
         ));
     }
+    let size_flag = body[4];
+    if size_flag != MAPSIZE_HAVE_MAP && size_flag != MAPSIZE_CONTINUE_DOWNLOAD {
+        return Err(LobbyError::Malformed(
+            "mapsize size flag is not 1 (have map) or 3 (continue download)",
+        ));
+    }
     Ok(MapSizeReport {
         prefix: body[0..4].try_into().expect("checked length"),
-        size_flag: body[4],
+        size_flag,
         map_size: u32::from_le_bytes(body[5..9].try_into().expect("checked length")),
     })
 }
@@ -1066,6 +1072,11 @@ pub fn encode_refreshgame(
     players: u32,
     player_slots: u32,
 ) -> Result<Vec<u8>, LobbyError> {
+    if players > player_slots {
+        return Err(LobbyError::Fields(
+            "refreshgame players exceeds player slots",
+        ));
+    }
     let mut body = Vec::with_capacity(12);
     body.extend_from_slice(&host_counter.to_le_bytes());
     body.extend_from_slice(&players.to_le_bytes());
@@ -1106,10 +1117,17 @@ pub fn decode_announce(family: u8, id: u8, body: &[u8]) -> Result<Announce, Lobb
                     "refreshgame is not host counter, players and player slots",
                 ));
             }
+            let players = u32::from_le_bytes(body[4..8].try_into().expect("checked length"));
+            let player_slots = u32::from_le_bytes(body[8..12].try_into().expect("checked length"));
+            if players > player_slots {
+                return Err(LobbyError::Malformed(
+                    "refreshgame players exceeds player slots",
+                ));
+            }
             Ok(Announce::Refresh {
                 host_counter: u32::from_le_bytes(body[0..4].try_into().expect("checked length")),
-                players: u32::from_le_bytes(body[4..8].try_into().expect("checked length")),
-                player_slots: u32::from_le_bytes(body[8..12].try_into().expect("checked length")),
+                players,
+                player_slots,
             })
         }
         DECREATEGAME_ID => {
@@ -1288,4 +1306,35 @@ pub fn encode_slotinfojoin(
     body.extend_from_slice(&endpoint.external_ip);
     body.extend_from_slice(&[0; 8]);
     Ok(encode(W3GS_FAMILY, SLOTINFOJOIN_ID, &body)?)
+}
+
+#[cfg(test)]
+mod count_check_tests {
+    use super::*;
+    use crate::classic_frame::map_check::MAPSIZE_ID;
+
+    #[test]
+    fn mapsize_and_refreshgame_counts_are_checked() {
+        for flag in [MAPSIZE_HAVE_MAP, MAPSIZE_CONTINUE_DOWNLOAD] {
+            let mut body = [0u8; 9];
+            body[4] = flag;
+            body[5..9].copy_from_slice(&123u32.to_le_bytes());
+            assert_eq!(
+                decode_map_size_report(W3GS_FAMILY, MAPSIZE_ID, &body)
+                    .unwrap()
+                    .size_flag,
+                flag
+            );
+        }
+        let mut body = [0u8; 9];
+        body[4] = 2;
+        assert!(decode_map_size_report(W3GS_FAMILY, MAPSIZE_ID, &body).is_err());
+        let mut refresh = [0u8; 12];
+        refresh[4..8].copy_from_slice(&5u32.to_le_bytes());
+        refresh[8..12].copy_from_slice(&4u32.to_le_bytes());
+        assert!(decode_announce(W3GS_FAMILY, REFRESHGAME_ID, &refresh).is_err());
+        assert!(encode_refreshgame(7, 5, 4).is_err());
+        refresh[4..8].copy_from_slice(&4u32.to_le_bytes());
+        assert!(decode_announce(W3GS_FAMILY, REFRESHGAME_ID, &refresh).is_ok());
+    }
 }
