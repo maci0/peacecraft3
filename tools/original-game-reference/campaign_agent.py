@@ -537,9 +537,12 @@ def group_ocr_tsv(tsv, limit=MAX_OCR_ELEMENTS):
 
 def read_elements(image_path, limit=MAX_OCR_ELEMENTS):
     # tesseract is an external binary. The Python stdlib has no OCR API.
-    result = subprocess.run(
-        ['tesseract', str(image_path), 'stdout', '--psm', '11', '-l', 'eng', 'tsv'],
-        capture_output=True, timeout=20, check=False)
+    try:
+        result = subprocess.run(
+            ['tesseract', str(image_path), 'stdout', '--psm', '11', '-l', 'eng', 'tsv'],
+            capture_output=True, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
     if result.returncode != 0:
         return []
     return group_ocr_tsv(result.stdout.decode(errors='replace'), limit=limit)

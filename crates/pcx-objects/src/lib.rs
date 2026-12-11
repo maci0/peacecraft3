@@ -992,6 +992,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a local WC3 install (PEACECRAFT3_INSTALL / PEACECRAFT3_LEGACY_DIR); with neither present there is nothing to count"]
     fn shipped_object_file_counts() {
         let mut totals = [0usize; 7];
         for dir in [install_dir(), legacy_dir()].into_iter().flatten() {
