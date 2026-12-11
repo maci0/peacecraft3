@@ -351,9 +351,21 @@ try {
   const message = `Demo loading failed: ${error.message}`;
   wasmLoading.error(message);
   isoLoading.error(message);
-  setStagePlaceholder(`Loading failed. Reload the page and try again. (${error.message})`, 'error');
+  // The stage placeholder is the only on-screen explanation on this path
+  // (the log sits in the collapsed panel on the launcher page). Say what
+  // failed, that nothing else will respond, and give the one way onward as
+  // a control instead of prose the user must act on without a button.
+  setStagePlaceholder(`Loading failed — the menu did not start (${error.message}). No controls will respond. Use Reload to try again; if it keeps failing, check your connection and reload.`, 'error');
   fail('wasm module', error);
   for (const id of ['archives', 'client-module', 'self', 'drop', 'iso', 'iso-import', 'iso-cancel']) document.getElementById(id).disabled = true;
+  const placeholder = document.getElementById('stage-placeholder') ?? document.getElementById('demo-placeholder');
+  if (placeholder) {
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Reload and try again';
+    retry.addEventListener('click', () => location.reload());
+    placeholder.replaceChildren(placeholder.textContent, document.createElement('br'), retry);
+  }
   throw error;
 }
 if (!demoOnly) {
@@ -504,10 +516,16 @@ async function importLooseFilesLocked(files) {
     if (result.usedTransaction) {
       for (const summary of result.summaries) say(summary, summary.startsWith('✕'));
       for (const line of result.diagnostics) say(line, true);
+      if (!result.summaries.some(s => s.startsWith('✕')) && !result.diagnostics.length) {
+        say('Local archives imported.');
+        isoLoading.complete('Local archives imported. The menu updates from the supplied files.');
+        setStagePlaceholder('Archives imported. The menu updates from the supplied files.');
+      }
     }
     mapConfiguration?.refreshArchives();
   } catch (error) {
     const retained = error.name === 'AbortError' ? new Error('Import cancelled; current assets retained') : error;
+    isoLoading.error(error.name === 'AbortError' ? 'Import cancelled; current assets retained' : String(error));
     fail('local archives', retained);
   } finally {
     if (heldBusy) isoState(false);

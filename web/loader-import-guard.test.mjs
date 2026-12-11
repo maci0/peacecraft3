@@ -22,6 +22,25 @@ test('clearing loaded assets asks first instead of wiping memory on one click', 
   assert.ok(clear.indexOf('window.confirm') < clear.indexOf('drop_assets()'), 'confirmation must precede drop_assets');
 });
 
+test('a wasm load failure leaves an actionable stage message, not a bare reload instruction', () => {
+  const failure = source.slice(source.indexOf("catch (error) {\n  const message = `Demo loading failed"));
+  const handler = failure.slice(0, failure.indexOf('throw error;'));
+  assert.match(handler, /Loading failed — the menu did not start/);
+  assert.match(handler, /No controls will respond/);
+  assert.match(handler, /createElement\('button'\)/);
+  assert.match(handler, /'Reload and try again'/);
+  assert.match(handler, /location\.reload\(\)/);
+  assert.ok(failure.indexOf('location.reload') < failure.indexOf('throw error;'), 'retry must be offered before the module aborts');
+});
+
+test('loose archive import on the launcher page reports success and failure in the status line', () => {
+  const locked = source.slice(source.indexOf('async function importLooseFilesLocked'));
+  const launcher = locked.slice(locked.indexOf('if (selection.client && isoBusy)'));
+  assert.match(launcher, /isoLoading\.complete\('Local archives imported\./);
+  assert.match(launcher, /isoLoading\.error\(/);
+  assert.match(launcher, /setStagePlaceholder\('Archives imported\./);
+});
+
 test('loose import guard is armed before the first await and released in finally', () => {
   assert.notEqual(start, -1);
   const arm = body.indexOf('looseImportActive = true');
