@@ -35,6 +35,23 @@ TARGETS = (
 # features come from rustc, never hard-coded here.
 SHIPPED_TARGET_CPU = "generic"
 
+# Pinned compiler, matching Cargo.toml rust-version and the workflow's
+# PCX_RUST_TOOLCHAIN. The environment may name the same toolchain for a
+# local build; a different one is refused so a shipped binary is never
+# silently built by an ambient `stable` that drifted.
+SHIPPED_RUST_TOOLCHAIN = "1.99.0"
+
+
+def shipped_toolchain(environment):
+    """Pinned toolchain for a shipped build, refusing ambient drift."""
+    requested = environment.get("PCX_RUST_TOOLCHAIN", "").strip()
+    if requested and requested != SHIPPED_RUST_TOOLCHAIN:
+        raise RuntimeError(
+            f"PCX_RUST_TOOLCHAIN={requested}; shipped builds pin "
+            f"{SHIPPED_RUST_TOOLCHAIN} (see Cargo.toml rust-version)"
+        )
+    return SHIPPED_RUST_TOOLCHAIN
+
 
 def _target_cpu_flags(value):
     """Yield every -C target-cpu value named by a rustflags string/sequence."""
@@ -219,7 +236,16 @@ def self_test():
                 pass
             else:
                 raise AssertionError("accepted a malformed executable")
-    # Shipped level: pinned generic, ambient native/host CPUs refused.
+    # Pinned compiler: the environment may restate it, never drift it.
+    assert shipped_toolchain({}) == SHIPPED_RUST_TOOLCHAIN
+    assert shipped_toolchain({"PCX_RUST_TOOLCHAIN": SHIPPED_RUST_TOOLCHAIN}) == SHIPPED_RUST_TOOLCHAIN
+    for hostile_toolchain in ({"PCX_RUST_TOOLCHAIN": "stable"}, {"PCX_RUST_TOOLCHAIN": "1.100.1"}):
+        try:
+            shipped_toolchain(hostile_toolchain)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("accepted a drifting toolchain: " + repr(hostile_toolchain))
     probe = shipped_rustflags({})
     assert "target-cpu=generic" in probe and "-Dwarnings" in probe, probe
     # Baseline enables cannot widen the level and stay accepted.
@@ -322,7 +348,7 @@ def archive_readme(version, license_expr, target):
 def build(target):
     root = Path(__file__).resolve().parent.parent
     os.chdir(root)
-    toolchain = "stable-" + target
+    toolchain = shipped_toolchain(os.environ) + "-" + target
     version = subprocess.check_output(["rustup", "run", toolchain, "rustc", "-Vv"], text=True)
     if "host: " + target not in version.splitlines():
         raise RuntimeError("build on the target OS with its native Rust toolchain")

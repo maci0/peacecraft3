@@ -135,6 +135,7 @@ def launch(args):
     argv = ['docker', 'run', '--detach', '--name', name(path), '--label', f'{LABEL}={path}',
             '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
             '--pids-limit', '1024', '--shm-size', '256m', '--read-only',
+            '--memory', '4g', '--memory-swap', '4g',
             '--tmpfs', '/tmp:rw,nosuid,nodev,size=512m', '--user', f'{os.getuid()}:{os.getgid()}',
             '--mount', f'type=bind,src={path},dst=/run/reference',
             '--mount', f'type=bind,src={HERE},dst=/harness,readonly',

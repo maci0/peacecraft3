@@ -28,8 +28,18 @@ on:
 permissions:
   contents: read
 
+# Superseded pull-request runs queue behind nothing: cancel them so four
+# 90-minute native jobs are not spent on a commit nobody will ship.
+# Push and manual runs are never cancelled.
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_BUILD_JOBS: 2
+  # Pinned compiler for every matrix job (Cargo.toml rust-version).
+  # tools/build-desktop.py reads the same variable; bump both together.
+  PCX_RUST_TOOLCHAIN: '1.99.0'
 
 jobs:
   desktop:
@@ -56,25 +66,25 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Install latest stable native Rust
-        run: rustup toolchain install 'stable-${{ matrix.target }}' --profile minimal
+      - name: Install pinned native Rust
+        run: rustup toolchain install "${PCX_RUST_TOOLCHAIN}-${{ matrix.target }}" --profile minimal
       - name: Cache Rust dependencies
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: desktop-${{ matrix.target }}-rust-stable-strict-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: desktop-${{ matrix.target }}-rust-stable-strict-
+          key: desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-strict-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-strict-
       - name: Check packaging helper
         run: ${{ matrix.python }} tools/build-desktop.py --self-test
       - name: Build, test, and package
         run: ${{ matrix.python }} tools/build-desktop.py '${{ matrix.target }}'
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: peacecraft3-${{ matrix.target }}
           path: dist/peacecraft3-*-${{ matrix.target }}.*

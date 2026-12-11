@@ -18,7 +18,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GHIDRA_DIR="$ROOT/.tools/ghidra"
 SNAP_DIR="$ROOT/.rea/snapshots"
 REA_OUT="$ROOT/rea"
-BUNX=(bunx rea-agents)
+# Pinned REA driver (PLAN.md records rea-agents@6.3.0 against Ghidra 12.1.3).
+# An unpinned `bunx rea-agents` would fetch whatever is latest today, so a
+# snapshot taken in one month may not be reproducible in the next.
+BUNX=(bunx rea-agents@6.3.0)
 
 export GHIDRA_INSTALL_DIR="$GHIDRA_DIR"
 export REA_GHIDRA_STARTUP_TIMEOUT_MS="${REA_GHIDRA_STARTUP_TIMEOUT_MS:-900000}"

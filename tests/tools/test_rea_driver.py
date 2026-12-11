@@ -49,14 +49,14 @@ if args[1] == 'inspect':
                             args.append(operand)
                         subprocess.run(args + options, env=env, check=True, capture_output=True)
                         calls = [json.loads(line) for line in log.read_text().splitlines()]
-                        expected = ['rea-agents', command, str(target)]
+                        expected = ['rea-agents@6.3.0', command, str(target)]
                         if operand is not None:
                             expected.append(operand)
                         expected += ['--snapshot', str(snapshot), *options]
                         self.assertEqual(calls[-1], expected)
                         self.assertEqual(len(calls), 1 if cached else 2)
                         if not cached:
-                            self.assertEqual(calls[0], ['rea-agents', 'inspect', str(target), '--snapshot', str(snapshot), '--json'])
+                            self.assertEqual(calls[0], ['rea-agents@6.3.0', 'inspect', str(target), '--snapshot', str(snapshot), '--json'])
 
 
 if __name__ == '__main__':

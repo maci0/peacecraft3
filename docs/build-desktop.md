@@ -1,7 +1,11 @@
 # Windows and macOS builds
 
 The desktop matrix builds the actual `peacecraft3` game executable with the
-latest stable Rust compiler and committed `Cargo.lock`. Build and test commands
+pinned Rust 1.99.0 compiler (`Cargo.toml` `rust-version`, the workflow's
+`PCX_RUST_TOOLCHAIN`, and `tools/build-desktop.py`'s shipped toolchain —
+bump all three together) and committed `Cargo.lock`. An ambient
+`PCX_RUST_TOOLCHAIN` naming anything else makes the helper refuse, so a
+shipped binary is never silently built by a drifting `stable`. Build and test commands
 treat warnings as errors, including when `RUSTFLAGS` is already set. Workspace
 crates apply the same policy to local Cargo commands. Each job builds and tests
 the executable on its target OS and CPU, verifies its header, and uploads an
@@ -40,14 +44,14 @@ Rust through rustup, and the platform compiler. Use Visual Studio C++ build
 tools on Windows or `xcode-select --install` on macOS. Substitute the target from the table:
 
 ```sh
-rustup toolchain install stable-aarch64-apple-darwin --profile minimal
+rustup toolchain install 1.99.0-aarch64-apple-darwin --profile minimal
 python3 tools/build-desktop.py aarch64-apple-darwin
 ```
 
 On Windows use `python` instead of `python3`, for example:
 
 ```powershell
-rustup toolchain install stable-aarch64-pc-windows-msvc --profile minimal
+rustup toolchain install 1.99.0-aarch64-pc-windows-msvc --profile minimal
 python tools/build-desktop.py aarch64-pc-windows-msvc
 ```
 

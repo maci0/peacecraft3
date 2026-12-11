@@ -10,7 +10,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export GHIDRA_INSTALL_DIR="$ROOT/.tools/ghidra"
 export REA_GHIDRA_STARTUP_TIMEOUT_MS="${REA_GHIDRA_STARTUP_TIMEOUT_MS:-900000}"
-REA=(bunx rea-agents)
+# Pinned to the same REA version as tools/rea.sh; keep the two in step.
+REA=(bunx rea-agents@6.3.0)
 
 snap_for() { printf '%s/.rea/snapshots/%s.snap' "$ROOT" "$(sha256sum "$1" | cut -c1-64)"; }
 tgt_for() {
