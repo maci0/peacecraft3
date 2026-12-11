@@ -156,7 +156,10 @@ impl ObjectHost {
             own: owner.identity == local.identity,
             structure: super::unit_types::structure(&record.definition)?,
             hero: record.abilities.as_ref().is_some_and(|a| a.hero.is_some()),
-            priority: super::subgroup_host::priority(&record.definition).unwrap_or(0),
+            // Priority is required source data (see subgroup_host::priority);
+            // a unit whose definition lacks it is refused, never silently
+            // ranked 0, which would corrupt subgroup/box ordering.
+            priority: super::subgroup_host::priority(&record.definition)?,
             kind: record.definition.rawcode,
         }))
     }

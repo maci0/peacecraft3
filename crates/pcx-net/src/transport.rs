@@ -212,12 +212,18 @@ impl Host {
             return None;
         }
         let map = lines.next().unwrap_or_default().to_string();
-        let counts = lines.next().unwrap_or_default();
-        let mut parts = counts.split_whitespace();
-        let players = (
-            parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
-            parts.next().and_then(|s| s.parse().ok()).unwrap_or(0),
-        );
+        // Counts are optional only when the line is absent entirely (a host
+        // need not advertise a map, per the test below). A present counts
+        // line that does not parse as two numbers is malformed, not 0/0:
+        // this parser's contract is to refuse anything that does not fit,
+        // and a 0/0 lobby would be indistinguishable from an empty one.
+        let players = match lines.next() {
+            None => (0, 0),
+            Some(counts) => {
+                let mut parts = counts.split_whitespace();
+                (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?)
+            }
+        };
         Some(Self {
             name,
             addr: "0.0.0.0:0".parse().ok()?,
@@ -287,6 +293,14 @@ mod tests {
         assert!(
             Host::parse(b"PEACECRAFT3-HOST-v1 name\n").is_some(),
             "a host need not advertise a map"
+        );
+        assert!(
+            Host::parse(b"PEACECRAFT3-HOST-v1 name\nmap\nx y\n").is_none(),
+            "present-but-unparseable counts are refused, not defaulted to 0/0"
+        );
+        assert!(
+            Host::parse(b"PEACECRAFT3-HOST-v1 name\nmap\n3\n").is_none(),
+            "a lone player count is refused"
         );
     }
 
