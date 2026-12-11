@@ -44,6 +44,9 @@ fn blocked(error: &tungstenite::Error) -> bool {
 }
 
 fn send(connection: &mut Connection, message: Message) -> bool {
+    // A blocked send retains its frame in tungstenite's write buffer, bounded
+    // by `max_write_buffer_size`; a peer that never drains fills that buffer
+    // and the send then errors, closing the connection in `poll`.
     match connection.socket.send(message) {
         Ok(()) => true,
         Err(e) if blocked(&e) => true, // tungstenite retains the unfinished frame for flush().
@@ -69,6 +72,8 @@ pub struct Host<A: SessionAuthority = Session> {
     identity: SessionIdentity,
     connections: BTreeMap<Peer, Connection>,
     pending: Vec<admission::Pending<TcpStream>>,
+    /// token -> player; inserted only after admission, never removed, so its
+    /// growth is bounded by the authority roster (see `player_for_new_token`).
     slots: BTreeMap<String, u8>,
     next_peer: u32,
     next_tick: Instant,
@@ -105,18 +110,22 @@ impl<A: SessionAuthority> Host<A> {
     /// Runs one service pass at `now`: accepts, admits, reads, closes, then advances
     /// the shared clock when a tick is due. An authority that stops ends the pass with an error.
     pub fn poll(&mut self, now: Instant) -> io::Result<()> {
-        if let Ok((stream, _)) = self.listener.accept()
-            && self.connections.len().saturating_add(self.pending.len()) < MAX_PLAYERS as usize
-        {
-            stream.set_nonblocking(true)?;
-            stream.set_nodelay(true)?;
-            let config = WebSocketConfig::default()
-                .max_message_size(Some(MAX_PACKET_BYTES))
-                .max_frame_size(Some(MAX_PACKET_BYTES))
-                .max_write_buffer_size(WRITE_BUFFER_BYTES)
-                .write_buffer_size(0);
-            self.pending
-                .push(admission::Pending::new(stream, config, now));
+        // One accept per poll. An accepted stream that cannot be configured
+        // or admitted is dropped (closed) here, not leaked into `pending`.
+        if let Ok((stream, _)) = self.listener.accept() {
+            if self.connections.len().saturating_add(self.pending.len()) >= MAX_PLAYERS as usize {
+                // At capacity: drop `stream`, closing the socket.
+            } else if stream.set_nonblocking(true).is_err() || stream.set_nodelay(true).is_err() {
+                // Drop `stream`, closing the socket.
+            } else {
+                let config = WebSocketConfig::default()
+                    .max_message_size(Some(MAX_PACKET_BYTES))
+                    .max_frame_size(Some(MAX_PACKET_BYTES))
+                    .max_write_buffer_size(WRITE_BUFFER_BYTES)
+                    .write_buffer_size(0);
+                self.pending
+                    .push(admission::Pending::new(stream, config, now));
+            }
         }
         let mut at = 0;
         while at < self.pending.len() {
@@ -164,6 +173,7 @@ impl<A: SessionAuthority> Host<A> {
                             closed.push(peer);
                             break;
                         }
+                        let known = self.slots.contains_key(token.as_str());
                         let player = if let Some(player) = self.slots.get(token.as_str()) {
                             *player
                         } else {
@@ -173,12 +183,16 @@ impl<A: SessionAuthority> Host<A> {
                                 closed.push(peer);
                                 break;
                             };
-                            self.slots.insert(token.to_string(), player);
                             player
                         };
                         if self.authority.join(peer, player).is_err() {
                             closed.push(peer);
                             break;
+                        }
+                        // Bind only once admitted: slots are never removed, so
+                        // inserting before join would burn a slot on failure.
+                        if !known {
+                            self.slots.insert(token.to_string(), player);
                         }
                         connection.player = Some(player);
                         let hello = format!(

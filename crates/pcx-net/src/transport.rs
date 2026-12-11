@@ -90,6 +90,20 @@ impl UdpTransport {
         self.peers.get(&peer).copied()
     }
 
+    /// Removes a peer registration, returning its address. Idempotent: an
+    /// unknown peer returns nothing. Handles are never reused, so a stale
+    /// handle after removal stays unknown.
+    pub fn unregister(&mut self, peer: Peer) -> Option<SocketAddr> {
+        let addr = self.peers.remove(&peer)?;
+        self.by_addr.remove(&addr);
+        Some(addr)
+    }
+
+    /// Number of live peer registrations.
+    pub fn peer_count(&self) -> usize {
+        self.peers.len()
+    }
+
     /// Sends a discovery request to every host on this LAN.
     pub fn discover(&mut self) -> Result<(), TransportError> {
         let Some(socket) = self.socket.as_ref() else {
@@ -606,9 +620,14 @@ pub struct LanSession {
     lobby: LobbyState,
     max_players: u8,
     peers: Vec<Peer>,
-    /// Inputs received but not yet applied, in arrival order.
+    /// Inputs received but not yet applied, in arrival order. Bounded by
+    /// [`MAX_INBOX`]; beyond that [`LanSession::receive`] drops oldest.
     inbox: Vec<(Peer, crate::Datagram)>,
 }
+
+/// Maximum datagrams buffered between drains. A consumer that stops draining
+/// must not convert a fast sender into unbounded memory.
+pub const MAX_INBOX: usize = 4096;
 
 impl LanSession {
     pub fn new(max_players: u8) -> Self {
@@ -654,8 +673,30 @@ impl LanSession {
         self.lobby = LobbyState::Playing;
     }
 
-    /// Queues a decoded datagram for the next drain.
+    /// Removes a peer from the roster. In `Playing` a departed peer does not
+    /// reopen a slot (no replacement joins a running game); in `Open`/`Full`
+    /// the slot frees and a `Full` lobby reopens. Queued datagrams from the
+    /// peer are discarded so a rejoining endpoint cannot replay stale input.
+    /// Idempotent for unknown peers.
+    pub fn leave(&mut self, peer: Peer) -> bool {
+        let Some(pos) = self.peers.iter().position(|&p| p == peer) else {
+            return false;
+        };
+        self.peers.remove(pos);
+        self.inbox.retain(|(from, _)| *from != peer);
+        if self.lobby == LobbyState::Full && self.peers.len() < self.max_players as usize {
+            self.lobby = LobbyState::Open;
+        }
+        true
+    }
+
+    /// Queues a decoded datagram for the next drain. When the inbox is full
+    /// the oldest datagram is dropped (newest input wins); the queue never
+    /// exceeds [`MAX_INBOX`].
     pub fn receive(&mut self, from: Peer, datagram: crate::Datagram) {
+        if self.inbox.len() >= MAX_INBOX {
+            self.inbox.remove(0);
+        }
         self.inbox.push((from, datagram));
     }
 
@@ -691,6 +732,47 @@ mod session_tests {
         // A peer that joins twice does not consume a second slot.
         assert!(s.join(Peer(0)), "rejoining is idempotent");
         assert_eq!(s.peers().len(), 2);
+    }
+
+    #[test]
+    fn leave_frees_slot_discards_queued_input_and_inbox_is_bounded() {
+        let mut s = LanSession::new(2);
+        assert!(s.join(Peer(0)));
+        assert!(s.join(Peer(1)));
+        assert_eq!(s.state(), LobbyState::Full);
+        s.receive(Peer(0), Datagram::InputAck { tick: 9 });
+        assert!(s.leave(Peer(0)));
+        assert!(!s.leave(Peer(0)), "second leave is a no-op");
+        assert_eq!(s.state(), LobbyState::Open, "Full reopens on leave");
+        assert_eq!(s.backlog(), 0, "queued input from departed peer discarded");
+        assert!(s.join(Peer(7)), "freed slot admits a new peer");
+        // Bounded inbox: slow drainer cannot grow without limit; oldest drops.
+        let mut s2 = LanSession::new(1);
+        for t in 0..(MAX_INBOX as u64 + 10) {
+            s2.receive(Peer(0), Datagram::InputAck { tick: t });
+        }
+        assert_eq!(s2.backlog(), MAX_INBOX);
+        let drained = s2.drain();
+        assert_eq!(
+            drained[0].1,
+            Datagram::InputAck { tick: 10 },
+            "oldest dropped"
+        );
+    }
+
+    #[test]
+    fn unregister_releases_peer_registration() {
+        let mut t = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let addr: SocketAddr = "127.0.0.1:6112".parse().unwrap();
+        let peer = t.register(addr);
+        assert_eq!(t.peer_count(), 1);
+        assert_eq!(t.unregister(peer), Some(addr));
+        assert_eq!(t.peer_count(), 0);
+        assert_eq!(t.address(peer), None);
+        assert_eq!(t.unregister(peer), None, "idempotent");
+        // Re-registering the same address gets a fresh handle (never reused id).
+        let peer2 = t.register(addr);
+        assert_ne!(peer2, peer);
     }
 
     #[test]

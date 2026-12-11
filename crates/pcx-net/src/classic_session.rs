@@ -243,6 +243,11 @@ impl ClassicLobby {
     /// counter and entry key must equal the advertisement; anything else
     /// is a stale advertisement, not a join.
     pub fn join(&mut self, req: &IncomingJoin<'_>, now_ms: u64) -> Result<u8, JoinRefusal> {
+        // Refuse before touching any registry, and before the pid check below
+        // can burn `next_pid`: a rejected join must retain nothing.
+        if self.players.len() >= self.max_players as usize {
+            return Err(JoinRefusal::Full);
+        }
         if req.host_counter != self.host_counter || req.entry_key != self.entry_key {
             return Err(JoinRefusal::StaleAdvertisement);
         }
@@ -258,14 +263,13 @@ impl ClassicLobby {
         if self.players.values().any(|p| p.peer_key == req.peer_key) {
             return Err(JoinRefusal::DuplicatePeer);
         }
-        if self.players.len() >= self.max_players as usize {
+        // Check pid exhaustion before mutating, so a refused join allocates
+        // no pid and retains no name/player state.
+        if self.next_pid == 255 {
             return Err(JoinRefusal::Full);
         }
         let pid = self.next_pid;
-        self.next_pid = self.next_pid.checked_add(1).ok_or(JoinRefusal::Full)?;
-        if pid == 255 {
-            return Err(JoinRefusal::Full);
-        }
+        self.next_pid += 1;
         self.players.insert(
             pid,
             LobbyPlayer {

@@ -482,3 +482,35 @@ fn reversed_player_commands_and_late_or_dropped_packets_diverge() {
     assert_ne!(missing_player, reference[0]);
     assert_eq!(snapshot_world(&missing_player).unit(3).unwrap().y, FX_ONE);
 }
+
+#[test]
+fn join_refuses_beyond_player_capacity_and_future_window_bounds_retention() {
+    use pcx_net::session::MAX_FUTURE_TICKS;
+    // Capacity: MAX_PLAYERS distinct players, then refusal.
+    let mut s = Session::new(World::empty(), 1);
+    for i in 0..16u32 {
+        s.join(Peer(100 + i), i as u8).unwrap();
+    }
+    assert!(s.join(Peer(999), 0).is_err());
+
+    // Future window: within-lead ticks admitted until the window fills;
+    // a new tick beyond it is refused with Tick (not retained).
+    let mut s2 = session();
+    s2.receive(Peer(10), &order(1, 0, FX_ONE)).unwrap();
+    for tick in 2..=(MAX_FUTURE_TICKS as u64) {
+        // Alternate players to avoid duplicate-tick rejection.
+        if tick % 2 == 0 {
+            s2.receive(Peer(10), &order(tick, 0, FX_ONE)).unwrap();
+        } else {
+            s2.receive(Peer(11), &order(tick, 1, FX_ONE)).unwrap();
+        }
+    }
+    let probe = (MAX_FUTURE_TICKS as u64) + 1;
+    assert!(
+        matches!(
+            s2.receive(Peer(11), &order(probe, 1, FX_ONE)),
+            Err(SessionError::Tick(_))
+        ),
+        "future tick beyond window must be refused"
+    );
+}

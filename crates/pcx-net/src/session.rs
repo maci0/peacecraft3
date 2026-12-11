@@ -12,6 +12,11 @@ pub const MAX_PACKET_BYTES: usize = 1024;
 pub const MAX_COMMANDS_PER_TICK: usize = 32;
 // Keep subtraction inside the sim's i32 fixed-point range, including opposite edges.
 pub const COORDINATE_LIMIT: i32 = 16_000 * FX_ONE;
+/// How many distinct future ticks may retain admitted input at once. Bounds
+/// `inputs` against a peer that submits only far-future ticks: each such tick
+/// is a retained map entry until the clock reaches it. The per-tick lead is
+/// already capped by the sim (`MAX_INPUT_LEAD`); this caps the entry count.
+pub const MAX_FUTURE_TICKS: usize = 64;
 
 /// Digest of one admitted session start: executable, map, movement profile, seed and
 /// initial world. Peers compare it before play; it is not a secret.
@@ -196,6 +201,7 @@ impl Session {
         if player >= MAX_PLAYERS
             || self.peers.contains_key(&peer)
             || self.peers.values().any(|p| *p == player)
+            || self.peers.len() >= MAX_PLAYERS as usize
         {
             return Err(SessionError::Identity);
         }
@@ -235,6 +241,13 @@ impl Session {
                     },
                 )
                 .map_err(|e| SessionError::Tick(e.to_string()))?;
+                // Bound retained future ticks: a new tick beyond the window
+                // would retain an entry the clock may not reach soon.
+                if !self.inputs.contains_key(&tick) && self.inputs.len() >= MAX_FUTURE_TICKS {
+                    return Err(SessionError::Tick(format!(
+                        "too many future ticks retained (limit {MAX_FUTURE_TICKS})"
+                    )));
+                }
                 if self
                     .inputs
                     .get(&tick)
