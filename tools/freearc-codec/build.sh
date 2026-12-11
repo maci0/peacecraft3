@@ -4,6 +4,11 @@
 # Needs only this directory: emcc for wasm, clang with ASan/UBSan for native.
 set -euo pipefail
 
+# Normalise embedded timestamps: default to the ZIP epoch floor (as in
+# tools/build-desktop.py / Makefile) unless the caller pins a commit time,
+# so two builds of one source agree without ambient setup.
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-315532800}"
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 what=${1:-all}
 out=${2:-$here/build}
@@ -21,8 +26,8 @@ mkdir -p "$out"
 (cd "$here/upstream" && sha256sum --quiet --strict -c ../upstream.sha256)
 
 defs=(-DFREEARC_UNIX -DFREEARC_INTEL_BYTE_ORDER)
-cxx_flags=(-std=gnu++11 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -isystem "$here/upstream" "${defs[@]}" -ffile-prefix-map="$here=." -ffile-prefix-map="$out=build" -Wbuiltin-macro-redefined -D__FILE__='"codec"')
-c_flags=(-std=gnu99 -O2 -Wall -Werror -isystem "$here/upstream" -ffile-prefix-map="$here=." -ffile-prefix-map="$out=build" -Wbuiltin-macro-redefined -D__FILE__='"codec"')
+cxx_flags=(-std=gnu++11 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -isystem "$here/upstream" "${defs[@]}" -ffile-prefix-map="$here=." -ffile-prefix-map="$out=build" -Wbuiltin-macro-redefined -D__FILE__='"codec"' -Wdate-time)
+c_flags=(-std=gnu99 -O2 -Wall -Werror -isystem "$here/upstream" -ffile-prefix-map="$here=." -ffile-prefix-map="$out=build" -Wbuiltin-macro-redefined -D__FILE__='"codec"' -Wdate-time)
 
 if [[ $what == wasm || $what == all ]]; then
   emcc "${cxx_flags[@]}" -DFREEARC_DECOMPRESS_ONLY -c "$here/src/codec.cpp" -o "$out/codec.wasm.o"

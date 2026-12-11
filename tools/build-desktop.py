@@ -364,6 +364,17 @@ def self_test():
     assert b"MIT License" in sidecars[0][1]
     assert b"Apache License" in sidecars[1][1]
     assert b"Mozilla Public License Version 2.0" in sidecars[3][1]
+    # Toolchain triple-pin (rust-toolchain.toml channel, workflow
+    # PCX_RUST_TOOLCHAIN, SHIPPED_RUST_TOOLCHAIN) must agree; a drifted
+    # pin ships binaries built by a different compiler than CI/local
+    # builds use, and the self-test gates every shipped build.
+    toolchain_text = (root / "rust-toolchain.toml").read_text(encoding="utf-8")
+    channel_match = re.search(r'^\s*channel\s*=\s*"([^"]+)"', toolchain_text, re.M)
+    assert channel_match and channel_match.group(1) == SHIPPED_RUST_TOOLCHAIN, (
+        channel_match.group(1) if channel_match else None, SHIPPED_RUST_TOOLCHAIN)
+    workflow_text = (root / ".github" / "workflows" / "desktop-builds.yml").read_text(encoding="utf-8")
+    assert f"PCX_RUST_TOOLCHAIN: '{SHIPPED_RUST_TOOLCHAIN}'" in workflow_text, (
+        "workflow PCX_RUST_TOOLCHAIN drifted from SHIPPED_RUST_TOOLCHAIN")
     readme = archive_readme(version, license_expr, TARGETS[0]).decode("utf-8")
     assert readme.startswith(f"PeaceCraft III {version} ({TARGETS[0]})")
     assert "PEACECRAFT3_INSTALL" in readme and "ffmpeg" in readme
@@ -674,7 +685,11 @@ def build(target):
             with open(staging, "wb") as raw:
                 with gzip.GzipFile(filename="", mode="wb",
                                      fileobj=raw, mtime=epoch) as gz:
-                    with tarfile.open(fileobj=gz, mode="w") as bundle:
+                    # Pin USTAR: tarfile's default (PAX) changed across
+                    # Python versions (3.8/gnu -> 3.10/pax), so an unpinned
+                    # format makes the same source archive differently
+                    # under a newer interpreter.
+                    with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as bundle:
                         binary_info = deterministic_member(
                             binary_name, binary.stat().st_size, binary_mode, epoch)
                         with open(binary, "rb") as stream:

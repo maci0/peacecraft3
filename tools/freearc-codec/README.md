@@ -24,8 +24,10 @@ The script writes to `build/` by default and refuses if any file under
 `upstream/` differs from `upstream.sha256`. Checked with emcc 6.0.12-git
 (5488e087), clang 23.1.1 and Bun 1.4.2.
 The codec build maps source and output paths out of diagnostics
-(`-ffile-prefix-map`, `ZERO_AR_DATE=1`); set `SOURCE_DATE_EPOCH` for a
-fully timestamp-normalised artifact.
+(`-ffile-prefix-map`, `ZERO_AR_DATE=1`); `SOURCE_DATE_EPOCH` defaults to
+the ZIP epoch floor (`315532800`) when unset, so the artifact is
+timestamp-normalised without ambient setup — set it to the commit time
+for a commit-stamped artifact.
 `test` also runs the same production EXE-stage/reference proof natively and on
 wasm32 (77 synthetic length/chunk partitions), plus full-chain WASM lifetime,
 limits, cancellation and reuse cases. Test outputs belong in a private output

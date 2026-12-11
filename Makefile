@@ -90,7 +90,8 @@ check-wasm: ## WASM library check (browser target)
 
 test: ## Common loop: test one package (gated features auto-on), e.g. `make test PKG=pcx-mpq TEST=header`
 	@out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
-	if ! $(CARGO) test $(if $(PKG),-p $(PKG),--workspace) $(LOCKED) $(if $(EFFECTIVE_FEATURES),--features $(EFFECTIVE_FEATURES),) $(if $(TEST),-- $(TEST),) 2>&1 | tee "$$out"; then exit 1; fi; \
+	$(CARGO) test $(if $(PKG),-p $(PKG),--workspace) $(LOCKED) $(if $(EFFECTIVE_FEATURES),--features $(EFFECTIVE_FEATURES),) $(if $(TEST),-- $(TEST),) >"$$out" 2>&1 || { cat "$$out"; exit 1; }; \
+	cat "$$out"; \
 	if [ -n "$(TEST)" ] && ! grep -Eq '[1-9][0-9]* passed' "$$out"; then \
 		echo "make test: TEST='$(TEST)' matched 0 tests (typo?); refusing a vacuous pass" >&2; exit 1; \
 	fi

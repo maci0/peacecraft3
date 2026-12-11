@@ -107,7 +107,9 @@ def codec_source(root: Path) -> bytes:
     # uname/gname must stay pinned so a rebuilt source archive is
     # byte-identical regardless of the host user or stdlib defaults.
     with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
-        with tarfile.open(fileobj=compressed, mode="w") as archive:
+        # Pin USTAR: tarfile's default format changed across Python
+        # versions, which would drift this byte-pinned archive.
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:
             for name, data in sorted(files.items()):
                 member = tarfile.TarInfo(f"freearc-codec/{name}")
                 member.size = len(data)
