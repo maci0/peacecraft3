@@ -21,6 +21,7 @@ use pcx_play::playercolor_host::{ExecutedUnit, ObjectHost};
 use pcx_play::standard_command::Kind;
 use pcx_script::{HandleId, Host, Value};
 use pcx_sim::{Command, FX_ONE, Fx, MAX_INPUT_LEAD, Unit, World};
+use tracing::warn;
 
 use crate::{
     Datagram, Peer, encode, encode_world_payload,
@@ -136,10 +137,12 @@ impl ProductionAuthority {
     }
 
     fn refuse(&mut self, tick: u64, player: u8, reason: impl Into<String>) {
+        let reason = reason.into();
+        warn!(tick, player, reason = %reason, "pcx_net: production batch refused");
         self.refusals.push(Refusal {
             tick,
             player,
-            reason: reason.into(),
+            reason,
         });
     }
 

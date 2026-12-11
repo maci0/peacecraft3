@@ -229,7 +229,7 @@ fn schema() -> Value {
             },
             {
                 "name": "serve",
-                "description": "Listen for peers on ADDRESS and serve the harness world until stopped.",
+                "description": "Listen for peers on ADDRESS and serve the harness world until stopped. Diagnostics go to stderr (PCX_LOG/RUST_LOG filter, default pcx_net=info,session_server=info,warn); stdout carries only the listening line.",
                 "effects": "non_idempotent",
                 "output_kind": "data",
                 "cardinality": "single",
@@ -324,7 +324,45 @@ fn check_map(path: &std::path::Path) -> Result<(), Failure> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Installs the stderr `tracing` subscriber for `serve` only.
+///
+/// Filter precedence: `PCX_LOG` (or `RUST_LOG` fallback) when set, else
+/// `info` for `pcx_net` and `session_server` with other crates at `warn`.
+/// An invalid filter falls back to that default and is reported before
+/// the subscriber is installed (`eprintln!`, so it survives even an
+/// `off` filter). Diagnostics stay on stderr in both `--format` modes;
+/// only the stdout listening line is formatted.
+fn init_logging() {
+    use tracing_subscriber::{EnvFilter, fmt};
+    let filter_env = std::env::var_os("PCX_LOG")
+        .or_else(|| std::env::var_os("RUST_LOG"))
+        .and_then(|v| v.into_string().ok())
+        .filter(|s| !s.trim().is_empty());
+    let (filter, reported) = match &filter_env {
+        Some(directive) => match EnvFilter::try_new(directive) {
+            Ok(parsed) => (parsed, None),
+            Err(e) => (EnvFilter::new(default_log_filter()), Some(e.to_string())),
+        },
+        None => (EnvFilter::new(default_log_filter()), None),
+    };
+    if let Some(e) = reported {
+        eprintln!("session_server: ignoring invalid log filter: {e}");
+    }
+    let _ = fmt::Subscriber::builder()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .try_init();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_log_filter() -> &'static str {
+    "pcx_net=info,session_server=info,warn"
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn serve(format: Format, address: &str) -> Result<(), Failure> {
+    init_logging();
     let mut host = Host::bind(address, local_world(), SESSION_SEED)
         .map_err(|e| Failure::Runtime(format!("{address}: {e}")))?;
     let listening = host

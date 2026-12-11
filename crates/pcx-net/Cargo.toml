@@ -7,7 +7,7 @@ license.workspace = true
 description = "Transports, command codec and authoritative lockstep server"
 
 [features]
-session-server = ["dep:tungstenite", "dep:sha2", "dep:serde_json", "dep:pcx-play", "dep:pcx-script"]
+session-server = ["dep:tungstenite", "dep:sha2", "dep:serde_json", "dep:pcx-play", "dep:pcx-script", "dep:tracing", "dep:tracing-subscriber"]
 
 [[bin]]
 name = "session_server"
@@ -49,6 +49,10 @@ sha2 = { workspace = true, optional = true }
 serde_json = { version = "1.0.154", optional = true }
 pcx-play = { workspace = true, optional = true }
 pcx-script = { workspace = true, optional = true }
+# Diagnostics only: the host emits `tracing` events; only `session_server`
+# installs a subscriber (stderr), so library/test use stays silent.
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 pcx-assets.workspace = true

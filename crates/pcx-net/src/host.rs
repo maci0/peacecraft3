@@ -14,6 +14,7 @@ use std::{
 
 use pcx_sim::{FX_ONE, TICK_MS, World};
 use sha2::{Digest, Sha256};
+use tracing::{debug, error, info, warn};
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
 use crate::{
@@ -71,12 +72,14 @@ pub struct Host<A: SessionAuthority = Session> {
     authority: A,
     identity: SessionIdentity,
     connections: BTreeMap<Peer, Connection>,
-    pending: Vec<admission::Pending<TcpStream>>,
+    pending: Vec<(SocketAddr, admission::Pending<TcpStream>)>,
     /// token -> player; inserted only after admission, never removed, so its
     /// growth is bounded by the authority roster (see `player_for_new_token`).
     slots: BTreeMap<String, u8>,
     next_peer: u32,
     next_tick: Instant,
+    /// One lag warning per lag episode; reset when the clock catches up.
+    tick_lag_reported: bool,
 }
 
 impl Host {
@@ -100,6 +103,7 @@ impl<A: SessionAuthority> Host<A> {
             slots: BTreeMap::new(),
             next_peer: 0,
             next_tick: Instant::now() + TICK_INTERVAL,
+            tick_lag_reported: false,
         })
     }
 
@@ -110,35 +114,45 @@ impl<A: SessionAuthority> Host<A> {
     /// Runs one service pass at `now`: accepts, admits, reads, closes, then advances
     /// the shared clock when a tick is due. An authority that stops ends the pass with an error.
     pub fn poll(&mut self, now: Instant) -> io::Result<()> {
+        self.debug_lag(now);
         // One accept per poll. An accepted stream that cannot be configured
         // or admitted is dropped (closed) here, not leaked into `pending`.
-        if let Ok((stream, _)) = self.listener.accept() {
-            if self.connections.len().saturating_add(self.pending.len()) >= MAX_PLAYERS as usize {
-                // At capacity: drop `stream`, closing the socket.
-            } else if stream.set_nonblocking(true).is_err() || stream.set_nodelay(true).is_err() {
-                // Drop `stream`, closing the socket.
-            } else {
-                let config = WebSocketConfig::default()
-                    .max_message_size(Some(MAX_PACKET_BYTES))
-                    .max_frame_size(Some(MAX_PACKET_BYTES))
-                    .max_write_buffer_size(WRITE_BUFFER_BYTES)
-                    .write_buffer_size(0);
-                self.pending
-                    .push(admission::Pending::new(stream, config, now));
+        match self.listener.accept() {
+            Ok((stream, remote)) => {
+                if self.connections.len().saturating_add(self.pending.len()) >= MAX_PLAYERS as usize {
+                    warn!(remote = %remote, connections = self.connections.len(), pending = self.pending.len(), "session_server: peer dropped at capacity");
+                    // Drop `stream`, closing the socket.
+                } else if stream.set_nonblocking(true).is_err() || stream.set_nodelay(true).is_err() {
+                    warn!(remote = %remote, "session_server: peer dropped configuring socket");
+                    // Drop `stream`, closing the socket.
+                } else {
+                    debug!(remote = %remote, "session_server: handshake started");
+                    let config = WebSocketConfig::default()
+                        .max_message_size(Some(MAX_PACKET_BYTES))
+                        .max_frame_size(Some(MAX_PACKET_BYTES))
+                        .max_write_buffer_size(WRITE_BUFFER_BYTES)
+                        .write_buffer_size(0);
+                    self.pending
+                        .push((remote, admission::Pending::new(stream, config, now)));
+                }
             }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) => warn!(error = %e, "session_server: accept failed"),
         }
         let mut at = 0;
         while at < self.pending.len() {
-            match self.pending[at].poll(now) {
+            match self.pending[at].1.poll(now) {
                 Ok(None) => at += 1,
                 Ok(Some(socket)) => {
-                    self.pending.swap_remove(at);
+                    let (remote, _) = self.pending.swap_remove(at);
                     self.next_peer = self
                         .next_peer
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("peer IDs exhausted"))?;
+                    let peer = Peer(self.next_peer);
+                    debug!(peer = peer.0, remote = %remote, "session_server: handshake complete");
                     self.connections.insert(
-                        Peer(self.next_peer),
+                        peer,
                         Connection {
                             socket,
                             player: None,
@@ -146,22 +160,25 @@ impl<A: SessionAuthority> Host<A> {
                         },
                     );
                 }
-                Err(_) => {
-                    self.pending.swap_remove(at);
+                Err(e) => {
+                    let (remote, _) = self.pending.swap_remove(at);
+                    debug!(remote = %remote, error = %e, "session_server: handshake refused");
                 }
             }
         }
-        let mut closed = vec![];
+        let mut closed: Vec<(Peer, &'static str)> = vec![];
         for (&peer, connection) in &mut self.connections {
             match connection.socket.flush() {
                 Err(e) if !blocked(&e) => {
-                    closed.push(peer);
+                    debug!(peer = peer.0, player = connection.player, error = %e, "session_server: peer flush failed; closing");
+                    closed.push((peer, "flush"));
                     continue;
                 }
                 _ => {}
             }
             if connection.player.is_none() && now > connection.deadline {
-                closed.push(peer);
+                debug!(peer = peer.0, "session_server: peer never sent a token; closing");
+                closed.push((peer, "join_deadline"));
                 continue;
             }
             for _ in 0..MESSAGES_PER_PEER_PER_POLL {
@@ -170,7 +187,9 @@ impl<A: SessionAuthority> Host<A> {
                         if token.len() != TOKEN_HEX_LEN
                             || !token.bytes().all(|c| c.is_ascii_hexdigit())
                         {
-                            closed.push(peer);
+                            // Never log the token itself.
+                            warn!(peer = peer.0, "session_server: malformed reconnect token; closing");
+                            closed.push((peer, "bad_token"));
                             break;
                         }
                         let known = self.slots.contains_key(token.as_str());
@@ -180,15 +199,18 @@ impl<A: SessionAuthority> Host<A> {
                             let Some(player) =
                                 self.authority.player_for_new_token(self.slots.len())
                             else {
-                                closed.push(peer);
+                                warn!(peer = peer.0, bound_slots = self.slots.len(), "session_server: no player slot for new token; closing");
+                                closed.push((peer, "no_slot"));
                                 break;
                             };
                             player
                         };
-                        if self.authority.join(peer, player).is_err() {
-                            closed.push(peer);
+                        if let Err(e) = self.authority.join(peer, player) {
+                            warn!(peer = peer.0, player, error = %e, "session_server: authority refused join; closing");
+                            closed.push((peer, "join_refused"));
                             break;
                         }
+                        info!(peer = peer.0, player, reconnect = known, "session_server: peer joined");
                         // Bind only once admitted: slots are never removed, so
                         // inserting before join would burn a slot on failure.
                         if !known {
@@ -200,31 +222,36 @@ impl<A: SessionAuthority> Host<A> {
                             self.identity.to_hex()
                         );
                         let Ok(snapshot) = self.authority.snapshot() else {
-                            closed.push(peer);
+                            warn!(peer = peer.0, player, "session_server: snapshot failed at join; closing");
+                            closed.push((peer, "snapshot"));
                             break;
                         };
                         if !send(connection, Message::Text(hello.into()))
                             || !send(connection, Message::Binary(snapshot.into()))
                         {
-                            closed.push(peer);
+                            warn!(peer = peer.0, player, "session_server: greeting send failed; closing");
+                            closed.push((peer, "greeting_send"));
                             break;
                         }
                     }
                     Ok(Message::Binary(bytes)) if connection.player.is_some() => {
+                        let player = connection.player.unwrap_or(0);
                         match self.authority.receive(peer, &bytes) {
                             Ok(Some(reply)) => {
                                 if !send(connection, Message::Binary(reply.into())) {
-                                    closed.push(peer);
+                                    warn!(peer = peer.0, player, "session_server: reply send failed; closing");
+                                    closed.push((peer, "reply_send"));
                                     break;
                                 }
                             }
                             Ok(None) => {}
                             Err(error) => {
+                                warn!(peer = peer.0, player, error = %error, "session_server: authority refused packet");
                                 if !send(
                                     connection,
                                     Message::Text(format!("{{\"error\":\"{error}\"}}").into()),
                                 ) {
-                                    closed.push(peer);
+                                    closed.push((peer, "refusal_send"));
                                     break;
                                 }
                             }
@@ -232,12 +259,14 @@ impl<A: SessionAuthority> Host<A> {
                     }
                     Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {}
                     Ok(_) => {
-                        closed.push(peer);
+                        debug!(peer = peer.0, player = connection.player, "session_server: unexpected message kind; closing");
+                        closed.push((peer, "unexpected_message"));
                         break;
                     }
                     Err(e) if blocked(&e) => break,
-                    Err(_) => {
-                        closed.push(peer);
+                    Err(e) => {
+                        debug!(peer = peer.0, player = connection.player, error = %e, "session_server: read failed; closing");
+                        closed.push((peer, "read"));
                         break;
                     }
                 }
@@ -245,15 +274,21 @@ impl<A: SessionAuthority> Host<A> {
         }
         closed.sort();
         closed.dedup();
-        for peer in closed {
-            self.connections.remove(&peer);
+        for (peer, reason) in closed {
+            let player = self.connections.remove(&peer).and_then(|c| c.player);
+            if player.is_some() {
+                info!(peer = peer.0, player, reason, "session_server: peer left");
+            }
             self.authority.leave(peer);
         }
         if now >= self.next_tick {
-            let snapshot = self
-                .authority
-                .advance()
-                .map_err(|error| io::Error::other(error.to_string()))?;
+            let snapshot = match self.authority.advance() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    error!(error = %error, "session_server: authority stopped; exiting poll with error");
+                    return Err(io::Error::other(error.to_string()));
+                }
+            };
             let authority = &mut self.authority;
             self.connections.retain(|&peer, connection| {
                 if connection.player.is_none()
@@ -261,6 +296,7 @@ impl<A: SessionAuthority> Host<A> {
                 {
                     true
                 } else {
+                    warn!(peer = peer.0, player = connection.player, "session_server: snapshot broadcast send failed; closing");
                     authority.leave(peer);
                     false
                 }
@@ -269,6 +305,21 @@ impl<A: SessionAuthority> Host<A> {
             self.next_tick += TICK_INTERVAL;
         }
         Ok(())
+    }
+
+    /// Ticks owed vs. wall-clock: warns once per lag episode so a stalled
+    /// host (blocked poll, sleep overshoot) is visible without per-tick spam.
+    fn debug_lag(&mut self, now: Instant) {
+        if now < self.next_tick {
+            self.tick_lag_reported = false;
+            return;
+        }
+        let owed = now.duration_since(self.next_tick).as_millis()
+            / TICK_INTERVAL.as_millis().max(1);
+        if owed >= 4 && !self.tick_lag_reported {
+            warn!(owed_ticks = owed as u64, tick_ms = TICK_MS, connections = self.connections.len(), pending = self.pending.len(), "session_server: tick clock lagging");
+            self.tick_lag_reported = true;
+        }
     }
 }
 
