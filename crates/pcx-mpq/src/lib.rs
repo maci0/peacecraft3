@@ -59,6 +59,12 @@ impl HashEntry {
 /// (64 MiB); larger members must use [`MpqArchive::extract_bounded`].
 pub const MAX_UNBOUNDED_DECODED_BYTES: u32 = 64 << 20;
 
+/// Ceiling for serialized hash+block table bytes on the legacy unbounded
+/// open path, checked before either table is allocated. Matches the largest
+/// `max_archive_table_bytes` bounded callers use (`MAX_ASSET_BYTES`); the
+/// checked path keeps its own explicit budget.
+pub const MAX_UNBOUNDED_TABLE_BYTES: u64 = 64 << 20;
+
 /// 16-byte MPQ block-table entry. file_pos is the payload offset; flags use the flags module.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BlockEntry {
@@ -319,6 +325,20 @@ impl Source {
             usize::try_from(offset).map_err(|_| Error::BadBlockIndex { index: 0, count: 0 })?;
         match self {
             Source::File(f) => {
+                // Bound the claim by the bytes left in the file before
+                // reserving for it; an archive that claims a member past
+                // its own end is refused, never allocated first.
+                let file_len = f.get_ref().metadata()?.len();
+                let end = offset.checked_add(len as u64).ok_or_else(|| {
+                    Error::NotFound(format!(
+                        "read of {len} bytes at {offset} overflows the file length"
+                    ))
+                })?;
+                if end > file_len {
+                    return Err(Error::NotFound(format!(
+                        "read of {len} bytes at {offset} is past the end of the {file_len}-byte file"
+                    )));
+                }
                 f.seek(SeekFrom::Start(offset))?;
                 let mut buf = vec![0u8; len];
                 f.read_exact(&mut buf)?;
@@ -405,6 +425,21 @@ fn read_tables<R: Read + Seek>(
 ) -> Result<(Vec<HashEntry>, Vec<BlockEntry>), Error> {
     if !h.is_self_consistent() {
         return Err(Error::Unsupported("header table layout is inconsistent"));
+    }
+    // Bound the table allocation by a loader constant before reserving it.
+    // `Header::parse` already proves the tables fit inside the file, so this
+    // only refuses an archive whose own file is implausibly table-shaped;
+    // bounded callers that need a tighter budget use `checked::CheckedArchive`.
+    let table_bytes = h
+        .hash_table_bytes()
+        .checked_add(h.block_table_bytes())
+        .ok_or(Error::Unsupported(
+            "header table byte total overflows the load limit",
+        ))?;
+    if table_bytes > MAX_UNBOUNDED_TABLE_BYTES {
+        return Err(Error::Unsupported(
+            "header tables exceed the load byte limit",
+        ));
     }
     let t = crypt::table();
 
@@ -1666,6 +1701,67 @@ mod memory_tests {
             inside.extract("outside.bin").is_ok(),
             "a member inside the archive must extract"
         );
+    }
+
+    /// A file-backed read past the end is refused by its remaining length
+    /// before any buffer is reserved for the claim.
+    #[test]
+    fn a_file_read_past_the_end_is_refused_before_allocation() {
+        fn minimal_archive() -> Vec<u8> {
+            let mut raw = b"MPQ\x1a".to_vec();
+            raw.extend(32u32.to_le_bytes());
+            raw.extend(0x90u32.to_le_bytes());
+            raw.extend(0u16.to_le_bytes());
+            raw.push(3);
+            raw.push(0);
+            raw.extend(0x40u32.to_le_bytes());
+            raw.extend(0x80u32.to_le_bytes());
+            raw.extend(4u32.to_le_bytes());
+            raw.extend(1u32.to_le_bytes());
+            raw.extend([0u8; 8]);
+            raw.resize(0x90, 0);
+            raw
+        }
+        let path = std::env::temp_dir().join(format!(
+            "pcx-mpq-read-past-end-{}.mpq",
+            std::process::id()
+        ));
+        std::fs::write(&path, minimal_archive()).unwrap();
+        let mut archive = MpqArchive::open(&path).expect("minimal archive opens");
+        let ok = archive.read_at(0, 4);
+        let past = archive.read_at(0x80, 0x100);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(ok.unwrap().len(), 4);
+        assert!(past.is_err(), "a read past the file end must be refused");
+    }
+
+    /// Table counts are refused against the loader ceiling before the
+    /// adjacent-table layout is trusted to size any allocation.
+    #[test]
+    fn oversized_table_claim_is_refused_before_allocation() {
+        let mut raw = b"MPQ\x1a".to_vec();
+        let hash_entries = (MAX_UNBOUNDED_TABLE_BYTES / 16 + 1) as u32;
+        let hash_at = 0x40u32;
+        let block_at = hash_at + hash_entries * 16;
+        let archive_size = block_at + 16;
+        raw.extend(32u32.to_le_bytes());
+        raw.extend(archive_size.to_le_bytes());
+        raw.extend(0u16.to_le_bytes());
+        raw.push(3);
+        raw.push(0);
+        raw.extend(hash_at.to_le_bytes());
+        raw.extend(block_at.to_le_bytes());
+        raw.extend(hash_entries.to_le_bytes());
+        raw.extend(1u32.to_le_bytes());
+        raw.extend([0u8; 8]);
+        // The tables must lie inside the file for the header to parse; the
+        // refusal under test is the loader ceiling, not truncation.
+        raw.resize(block_at as usize, 0);
+        raw.extend_from_slice(&[0u8; 16]);
+        assert!(matches!(
+            MpqArchive::from_bytes(raw, "oversized-tables"),
+            Err(Error::Unsupported("header tables exceed the load byte limit"))
+        ));
     }
 
     /// A member may legitimately decode to more bytes than the archive holds.
