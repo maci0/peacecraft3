@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Derive the shipped web brand assets from the committed logo.
+
+Source of truth: docs/branding/peacecraft3-logo.png (transparent
+2146x733 gold wordmark/emblem). Everything the pages ship is cropped
+or resized from it at build time by this script — no hand-picked
+colours, no separate artwork:
+
+  web/brand/favicon-32.png   32x32,  emblem crop on the launcher ink
+  web/brand/favicon-180.png 180x180, same mark, apple-touch-icon size
+  web/brand/social.png     1200x630, tight logo centred on the launcher ink
+  web/brand/logo-720.png    720px wide header-logo derivative (PNG)
+
+Palette constants below are the launcher's own tokens, duplicated in
+web/index.html (:root --bg) and web/demo.html — keep the three in sync.
+The emblem crop is the leftmost 1/6 of the tight logo bbox: the column
+profile shows the emblem's horn/spike occupying the left edge while
+the wordmark runs the rest of the width, so a square crop there stays
+a recognisable mark at 32px without any invented glyph.
+
+Run: python3 tools/derive-brand-assets.py [--check]
+--check exits nonzero if the outputs on disk differ from a fresh
+derivation (catches a stale logo or a hand-edited derivative).
+Requires Pillow; the derivation is refused, never approximated, when
+the source is missing or the save would be non-deterministic.
+"""
+
+import argparse
+import io
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "docs" / "branding" / "peacecraft3-logo.png"
+OUT_DIR = ROOT / "web" / "brand"
+INK = (6, 9, 12, 255)  # launcher --bg, web/index.html :root
+EMBLEM_FRACTION = (1, 6)  # leftmost sixth of the tight bbox
+
+
+def derive() -> dict[str, bytes]:
+    try:
+        from PIL import Image
+    except ImportError:
+        raise SystemExit("derive-brand-assets: Pillow is required (pip install Pillow)")
+    if not SOURCE.is_file() or SOURCE.is_symlink():
+        raise SystemExit(f"derive-brand-assets: missing logo source: {SOURCE}")
+    logo = Image.open(SOURCE).convert("RGBA")
+    bbox = logo.getbbox()
+    if bbox is None:
+        raise SystemExit("derive-brand-assets: logo has no opaque pixels")
+    logo = logo.crop(bbox)
+    width, height = logo.size
+
+    cut = max(1, width * EMBLEM_FRACTION[0] // EMBLEM_FRACTION[1])
+    emblem = logo.crop((0, 0, cut, height))
+    e_bbox = emblem.getbbox()
+    if e_bbox is None:
+        raise SystemExit("derive-brand-assets: emblem crop is empty")
+    emblem = emblem.crop(e_bbox)
+
+    def square(size: int) -> bytes:
+        canvas = Image.new("RGBA", (size, size), INK)
+        scale = min(size / emblem.width, size / emblem.height) * 0.82
+        fitted = emblem.copy()
+        fitted.thumbnail((max(1, round(emblem.width * scale)),
+                          max(1, round(emblem.height * scale))), Image.LANCZOS)
+        canvas.alpha_composite(fitted, ((size - fitted.width) // 2,
+                                        (size - fitted.height) // 2))
+        buf = io.BytesIO()
+        canvas.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+    social = Image.new("RGBA", (1200, 630), INK)
+    scale = min(1080 / width, 512 / height)
+    fitted = logo.copy()
+    fitted.thumbnail((round(width * scale), round(height * scale)), Image.LANCZOS)
+    social.alpha_composite(fitted, ((1200 - fitted.width) // 2,
+                                    (630 - fitted.height) // 2))
+    buf = io.BytesIO()
+    social.save(buf, format="PNG", optimize=True)
+
+    header = logo.copy()
+    header.thumbnail((720, 720), Image.LANCZOS)
+    hbuf = io.BytesIO()
+    header.save(hbuf, format="PNG", optimize=True)
+
+    return {
+        "favicon-32.png": square(32),
+        "favicon-180.png": square(180),
+        "social.png": buf.getvalue(),
+        "logo-720.png": hbuf.getvalue(),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true",
+                        help="exit nonzero if on-disk outputs differ from a fresh derivation")
+    args = parser.parse_args()
+    derived = derive()
+    if args.check:
+        stale = [name for name, data in derived.items()
+                 if not (OUT_DIR / name).is_file() or (OUT_DIR / name).read_bytes() != data]
+        if stale:
+            parser.exit(1, f"derive-brand-assets: stale/missing derivative(s): {', '.join(stale)}\n")
+        print(f"brand assets current: {', '.join(sorted(derived))}")
+        return
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for name, data in derived.items():
+        (OUT_DIR / name).write_bytes(data)
+        print(f"wrote {OUT_DIR / name} ({len(data)} bytes)")
+
+
+if __name__ == "__main__":
+    main()

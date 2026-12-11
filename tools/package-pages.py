@@ -23,6 +23,10 @@ import tempfile
 
 FILES = (
     ("demo.html", "index.html"),
+    ("brand/favicon-32.png", "brand/favicon-32.png"),
+    ("brand/favicon-180.png", "brand/favicon-180.png"),
+    ("brand/logo-720.png", "brand/logo-720.png"),
+    ("brand/social.png", "brand/social.png"),
     ("intro.css", "intro.css"),
     ("loader.js", "loader.js"),
     ("local-archives.js", "local-archives.js"),
@@ -113,6 +117,9 @@ def collect(source: Path, codec: Path) -> dict[str, bytes]:
         if target.endswith(".wasm"):
             if not data.startswith(b"\0asm\x01\0\0\0"):
                 raise ValueError(f"Invalid WebAssembly header: {original}")
+        elif target.endswith(".png"):
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError(f"Invalid PNG header: {original}")
         else:
             try:
                 data.decode("utf-8")
@@ -202,7 +209,9 @@ def self_test() -> None:
                 path.write_text("MIT License\n" if original.endswith("-mit.txt")
                                 else "Apache License\n")
             else:
-                path.write_bytes(b"\0asm\x01\0\0\0" if path.suffix == ".wasm" else b"synthetic fixture\n")
+                path.write_bytes(b"\0asm\x01\0\0\0" if path.suffix == ".wasm"
+                                 else b"\x89PNG\r\n\x1a\n" if path.suffix == ".png"
+                                 else b"synthetic fixture\n")
         forbidden = source / "assets" / "original.mpq"
         forbidden.parent.mkdir()
         forbidden.write_bytes(b"MPQ\x1aoriginal must stay local")
@@ -225,6 +234,9 @@ def self_test() -> None:
             assert (root / "dist" / shipped).is_file(), shipped
         assert (root / "dist/licenses/peacecraft3-mit.txt").read_text().startswith("MIT License")
         assert (root / "dist/licenses/peacecraft3-apache.txt").read_text().startswith("Apache License")
+        # Brand derivatives ship allowlisted and header-checked.
+        for shipped in ("brand/favicon-32.png", "brand/favicon-180.png", "brand/logo-720.png", "brand/social.png"):
+            assert (root / "dist" / shipped).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), shipped
 
         def refuses(output: str) -> None:
             try:
@@ -251,6 +263,11 @@ def self_test() -> None:
         refuses("codec-hash")
         assert not (root / "codec-hash").exists()
         license.write_text("synthetic license fixture\n")
+        favicon = source / "brand/favicon-32.png"
+        favicon.write_bytes(b"not a png")
+        refuses("bad-png")
+        assert not (root / "bad-png").exists()
+        favicon.write_bytes(b"\x89PNG\r\n\x1a\n")
         # A crashed run leaves only its pid-named staging directory; it must not
         # brick a rerun, and packaging into a pre-existing empty directory works.
         orphan = root / ".rerun.staging-999999999"
@@ -260,7 +277,7 @@ def self_test() -> None:
         (root / "empty").mkdir()
         assert package(source, root / "empty", codec)
         assert (root / "empty" / "index.html").exists()
-    print("Package self-test passed: allowlist, reachable snippets, crash-orphan rerun, nonempty output, missing files, symlinks and escaping imports.")
+    print("Package self-test passed: allowlist, reachable snippets, crash-orphan rerun, nonempty output, missing files, symlinks, escaping imports and bad PNG headers.")
 
 
 def main() -> None:

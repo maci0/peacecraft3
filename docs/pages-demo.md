@@ -31,6 +31,14 @@ only selected members are written to temporary browser storage. MPQ-named files
 must also pass their actual payload header check: nine movie members contain
 AVI data and cannot be staged as archives.
 
+The shipped page's brand mark and the favicon/social derivatives in
+`web/brand/` are derived from `docs/branding/peacecraft3-logo.png` by
+`tools/derive-brand-assets.py` (run it with `--check` to refuse a stale
+derivative). The page reuses the local launcher's ink/gold family on
+parchment rather than a stock palette; no gradients, blur, shadows, or
+rounded cards. The generic lead-in was removed: the header now states
+that the menu is drawn from the archives the visitor imports.
+
 The demo preselects a unique `war3.mpq` within the import size limit.
 Otherwise, select an archive manually. You can change the selection before import.
 
