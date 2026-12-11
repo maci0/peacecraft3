@@ -414,6 +414,14 @@ class StaleStatTests(unittest.TestCase):
         src = Path(sim_run.__file__).read_text()
         self.assertIn('stat.unlink(missing_ok=True)', src.split('def instructions')[1].split('def sha256_of')[0])
 
+    def test_main_clears_the_stale_result_before_the_build(self):
+        # A failed build must not leave last run's sim.json readable as
+        # this run's verdict.
+        src = Path(sim_run.__file__).read_text()
+        main_src = src.split('def main')[1]
+        self.assertLess(main_src.index("(RESULTS / 'sim.json').unlink"),
+                        main_src.index("'cargo', 'build'"))
+
 
 if __name__ == '__main__':
     unittest.main()

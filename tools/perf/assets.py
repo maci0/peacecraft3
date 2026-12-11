@@ -471,6 +471,14 @@ def command_lower(args: argparse.Namespace) -> int:
         else {"version": BUDGET_VERSION, "workloads": {}}
     )
     refused: list[str] = []
+    # Duplicated workloads in one result document decide nothing: the
+    # second entry would lower the budget the first just minted in this
+    # same run, from two measurements that were never checked against
+    # each other (compare/check refuse duplicates whole).
+    names = [r.get("workload") for r in document["results"] if isinstance(r, dict)]
+    if len(names) != len(set(names)):
+        print("FAIL duplicate workload in result file; refusing to lower", file=sys.stderr)
+        return 1
     for report in document["results"]:
         name = report.get("workload", "<unknown>")
         # A report missing a field the budget stores decides nothing:

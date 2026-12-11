@@ -95,6 +95,11 @@ def main():
     mode.add_argument('--instructions', action='store_true', help='report scoped Callgrind instruction counts')
     args = parser.parse_args()
     RESULTS.mkdir(parents=True, exist_ok=True)
+    # Unlink before the build: a failed build must not leave last run's
+    # verdict readable as this run's (assets.py command_run does the same).
+    result_path = RESULTS / ('instructions.json' if args.instructions else 'timing.json' if args.timing else 'gate.json')
+    result_path.unlink(missing_ok=True)
+    (RESULTS / 'simulation.callgrind').unlink(missing_ok=True)
     command(['cargo', 'build', '--locked', '--manifest-path', 'tools/perf/Cargo.toml', '--release', '--target-dir', str(TARGET)])
     binary = TARGET / 'release' / ('peacecraft-perf.exe' if os.name == 'nt' else 'peacecraft-perf')
     invocation = [str(binary)] + (['--timing'] if args.timing else [])
@@ -107,9 +112,6 @@ def main():
         profile = RESULTS / 'simulation.callgrind'
         profile.unlink(missing_ok=True)
         invocation = [valgrind, '--tool=callgrind', '--collect-atstart=no', '--toggle-collect=*pcx_perf_measure*', f'--callgrind-out-file={profile}', *invocation]
-    result_path = RESULTS / ('instructions.json' if args.instructions else 'timing.json' if args.timing else 'gate.json')
-    # A failed run must not leave last run's verdict readable as this run's.
-    result_path.unlink(missing_ok=True)
     report = json.loads(command(invocation, profiling=args.instructions))
     report.update({'target_arch': platform.machine(), 'os': platform.system(), 'compiler': command(['rustc', '--version']), 'profile': 'release-opt3-cgu1-lto-off', 'rustflags': os.environ.get('RUSTFLAGS', ''), 'host_target_level': host_target_level(), 'valgrind': valgrind_version})
     if args.instructions:

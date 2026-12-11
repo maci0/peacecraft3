@@ -101,6 +101,18 @@ class LowerTests(unittest.TestCase):
                                          type('Args', (), {'result': str(result)})())
             return code, out, err, json.loads(path.read_text())
 
+    def test_lower_refuses_duplicate_workloads_in_one_document(self):
+        # Two entries for one workload would let the second lower the
+        # budget the first just minted in the same run, undecided.
+        doc = {'environment': {'rustc': 'rustc 1.99.1'}, 'results': [report(), report(allocations=1)]}
+        code, _, err, stored = self.lower(
+            {'version': assets.BUDGET_VERSION, 'workloads': {'demo': budget()}},
+            doc,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn('duplicate workload', err)
+        self.assertEqual(stored['workloads']['demo']['allocation_calls'], 15)
+
     def test_lower_refuses_to_raise_a_counter(self):
         code, _, err, stored = self.lower(
             {'version': assets.BUDGET_VERSION, 'workloads': {'demo': budget()}},

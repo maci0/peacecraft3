@@ -108,6 +108,17 @@ class CaptureVerdictTests(unittest.TestCase):
             self.assertEqual(len(snapshot), 2)
             self.assertTrue(profile.new_rocm_output({}, snapshot))
 
+    def test_new_file_output_requires_nonempty_new_or_changed_file(self):
+        self.assertFalse(profile.new_file_output(None, None))
+        self.assertFalse(profile.new_file_output(None, (1.0, 0)))
+        self.assertFalse(profile.new_file_output((1.0, 10), (1.0, 10)))
+        self.assertFalse(profile.new_file_output((1.0, 10), None))
+        self.assertTrue(profile.new_file_output(None, (1.0, 10)))
+        self.assertTrue(profile.new_file_output((1.0, 10), (2.0, 10)))
+
+    def test_snapshot_file_of_missing_path_is_none(self):
+        self.assertIsNone(profile.snapshot_file(Path('/nonexistent/cpu.data')))
+
     def test_doctor_source_does_not_probe_vulkaninfo(self):
         source = Path(__file__).with_name('profile.py').read_text()
         self.assertNotIn("probe([tools['vulkaninfo']", source)

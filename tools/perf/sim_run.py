@@ -354,6 +354,9 @@ def main() -> None:
     parser.add_argument('--check', action='store_true', help='fail when a counter exceeds tools/perf/budgets/sim.json')
     args = parser.parse_args()
     RESULTS.mkdir(parents=True, exist_ok=True)
+    # Unlink before the build: a failed build must not leave last run's
+    # sim.json readable as this run's verdict.
+    (RESULTS / 'sim.json').unlink(missing_ok=True)
     subprocess.run(['cargo', 'build', '--locked', '--release', '--manifest-path', str(MANIFEST), '--target-dir', str(TARGET)],
                    cwd=ROOT, check=True)
     binary = TARGET / 'release/peacecraft-sim-bench'
@@ -362,8 +365,6 @@ def main() -> None:
         missing = [name for name in ('PCX_SIM_BENCH_INSTALL', 'PCX_SIM_BENCH_MAP') if name not in os.environ]
         if missing:
             raise SystemExit(f'set {", ".join(missing)} or pass --no-assets')
-    # A failed run must not leave last run's verdict readable as this run's.
-    (RESULTS / 'sim.json').unlink(missing_ok=True)
     reports = [instructions(binary, mode) for mode in modes]
     (RESULTS / 'sim.json').write_text(json.dumps(reports, indent=2) + '\n')
     for report in reports:

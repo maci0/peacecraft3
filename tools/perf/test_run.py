@@ -63,6 +63,14 @@ class CommandLineTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(HERE / 'run.py'), *args],
                               capture_output=True, text=True, timeout=60, check=False)
 
+    def test_the_stale_result_is_cleared_before_the_build(self):
+        # A failed build must not leave last run's gate.json readable as
+        # this run's verdict: the unlink precedes the cargo build call.
+        src = Path(runner.__file__).read_text()
+        main_src = src.split('def main')[1]
+        self.assertLess(main_src.index('result_path.unlink'),
+                        main_src.index("'cargo', 'build'"))
+
     def test_the_report_only_options_cannot_be_combined(self):
         result = self.invoke('--timing', '--instructions')
         self.assertEqual(result.returncode, 2)

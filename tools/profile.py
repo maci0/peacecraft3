@@ -79,6 +79,25 @@ def new_rocm_output(before, after):
                for path, value in after.items())
 
 
+def snapshot_file(path):
+    """(mtime, size) of one capture file, or None when it cannot be stated."""
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return None
+    return (stat.st_mtime, stat.st_size)
+
+
+def new_file_output(before, after):
+    """True when one capture file appeared or changed with non-zero size.
+
+    A clean `perf record` exit that left cpu.data untouched would read a
+    stale profile from a previous run as this run's; like the rocprof and
+    RADV guards, no new non-empty output is a failed capture.
+    """
+    return after is not None and before != after and after[1] > 0
+
+
 def snapshot_rocm(directory):
     """Map every file under `directory` to (mtime, size); missing dir is {}."""
     root = Path(directory)
@@ -135,10 +154,12 @@ def main():
     if not command:
         parser.error('provide an application after --')
     environment = os.environ.copy()
+    cpu_before = None
     if args.mode == 'cpu':
         tool = locate('perf')
         if not tool:
             parser.error('perf is not installed; use the profile-cpu Bevy trace feature instead')
+        cpu_before = snapshot_file(OUTPUT / 'cpu.data')
         command = [tool, 'record', '-e', 'cycles:u', '-F', '199', '--call-graph', 'dwarf',
                    '-o', str(OUTPUT / 'cpu.data'), '--', *command]
     elif args.mode == 'gpu':
@@ -158,6 +179,11 @@ def main():
                    '--output-directory', str(OUTPUT / 'rocm'), '--', *command]
         print('HIP/HSA compute trace, not a wgpu Vulkan graphics trace.', flush=True)
     returncode = subprocess.run(command, env=environment, cwd=ROOT).returncode
+    if args.mode == 'cpu' and returncode == 0:
+        if not new_file_output(cpu_before, snapshot_file(OUTPUT / 'cpu.data')):
+            print('app exited cleanly but perf wrote no new cpu.data under '
+                  f'{OUTPUT / "cpu.data"}; not a successful capture', file=sys.stderr)
+            return 1
     if args.mode == 'rocprof' and returncode == 0:
         if not new_rocm_output(rocprof_before, snapshot_rocm(OUTPUT / 'rocm')):
             print('app exited cleanly but rocpd wrote no output under '
