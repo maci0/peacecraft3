@@ -9,8 +9,9 @@
 
 CARGO ?= cargo
 LOCKED := --locked --offline
-# Workspace gate recorded in PLAN.md §Tier C / TRACKER merged-tree runs:
-# inventory/ECS fixtures plus the session-server tests. The narrower
+# Workspace gate recorded in PLAN.md §Tier C workspace-tests block /
+# TRACKER merged-tree runs: inventory/ECS fixtures plus the
+# session-server tests. The narrower
 # `test` target below covers the common edit loop; `test-full` is the
 # pre-push check.
 FULL_FEATURES := pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server

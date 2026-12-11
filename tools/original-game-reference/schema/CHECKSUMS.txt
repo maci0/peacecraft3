@@ -11,10 +11,11 @@
 # candidate  Still being written. The hash moves; nothing should depend on it
 #            yet beyond experimentation.
 #
-# Verified by `make checksums`, which CI runs on every push. `make
-# checksums-update` re-records candidates and refuses to move a frozen hash; if
-# a frozen artifact genuinely has to change, editing the hash here by hand is
-# the deliberate act that records the decision.
+# There is no `make checksums` target (checked 2026: root Makefile has
+# none) — verify by hand: `sha256sum <file>` against the line below for
+# the matching path. If a frozen artifact genuinely has to change,
+# editing the hash here by hand is the deliberate act that records the
+# decision; re-recording a candidate is the same edit, not automation.
 #
 # status     sha256                                                            path
 frozen     802fe763f277bd33bd4622a30d31ab27fb04fd1bba34f953cf8619f90fa117c1  schema/v0.1.json

@@ -37,11 +37,13 @@ label implementation choices and remaining fidelity questions honestly. This
 does not relax the asset-derived data rule or authorize invented game content.
 
 Read `PLAN.md`, `TRACKER.md` and relevant `docs/re-notes/` before changing original
-game behavior. Label evidence shipped-byte, native-code, runtime observation, or
+game behavior — by section/search, never whole-file: `TRACKER.md` is ~8,000 lines
+and `PLAN.md` ~1,500. Label evidence shipped-byte, native-code, runtime observation, or
 unverified inference. Parser tests do not prove rendered or native behavior.
 
 Coordinate file ownership with other agents before editing shared files. Keep UI
-layout relative so it scales across resolutions. Follow Bevy 0.20 APIs and preserve
+layout relative so it scales across resolutions. Follow the `Cargo.toml`-pinned
+Bevy 0.20.x APIs and preserve
 the original game's behavior. Performance regression gates must use deterministic
 work measurements rather than elapsed-time or FPS thresholds affected by unrelated
 machine load; report live timing and FPS separately.
@@ -77,11 +79,15 @@ tests for parsing, stream separation, failure, retries, and output limits.
 The original-reference CLI is the worked example: schema pin
 `tools/original-game-reference/schema/clispec-v0.3.json`, checksum manifest
 `tools/original-game-reference/schema/CHECKSUMS.txt` (v0.3 is `candidate` there;
-that file names `make checksums` / `checksums-update`, but no such target exists
-in the root `Makefile` — verify by hand with `sha256sum` against the manifest
-line). Validated offline
-by `tools/original-game-reference/test_reference.py` and `test_campaign_agent.py`
-(venv with `jsonschema` per that CLI's README; plain `python3` fails on the import).
+verify by hand with `sha256sum` against the manifest line — CHECKSUMS.txt's
+`make checksums` targets do not exist in the root `Makefile`).
+Offline validation: `CliSpecSchemaTest.test_published_schema_and_checksum`
+(`test_reference.py`) and `test_schema_matches_pinned_clispec`
+(`test_campaign_agent.py`) — the pinned schema validated with
+`jsonschema.Draft202012Validator`, checksum recomputed. Run via
+`make test-py-ref` (pinned venv per that CLI's README:
+`python3 -m venv .scratch/reference-test-env && .scratch/reference-test-env/bin/pip install -r tools/original-game-reference/requirements.txt`;
+plain `python3` without `jsonschema` fails on the import).
 Do not claim conformance before those checks pass. Existing CLI gaps are tracked
 debt, not permission to copy incompatible behavior.
 
@@ -111,8 +117,8 @@ or indexing, and propagate errors with asset/source context.
 Before recording a change complete, run targeted tests and strict compile checks,
 plus affected native/WASM builds. Entry points: `make doctor` (preflight),
 `make test` (common loop), `make verify` (fmt-check + strict clippy +
-desktop-packaging self-test + full gate). Full-workspace gate
-(PLAN.md §3.5 closing block; `make test-full`):
+desktop-packaging self-test + full gate + `test-py`). Full-workspace gate
+(PLAN.md §Tier C workspace-tests block; `make test-full`):
 `cargo test --workspace --locked --offline --features pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server`.
 Shipped builds pin `-C target-cpu=generic` via `tools/build-desktop.py`
 (`shipped_rustflags()` refuses ambient `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` that
