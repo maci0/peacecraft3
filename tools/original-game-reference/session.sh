@@ -10,7 +10,12 @@ pactl list short sinks >audio-sinks.txt
 Xvfb "$DISPLAY" -screen 0 "${REFERENCE_WIDTH}x${REFERENCE_HEIGHT}x24" -dpi "$REFERENCE_DPI" -r -nolisten tcp >xvfb.log 2>&1 &
 xpid=$!
 trap 'wineserver -k || true; pulseaudio --kill || true; kill "$xpid" || true' EXIT INT TERM
-for i in $(seq 1 100); do xdpyinfo >/dev/null 2>&1 && break; sleep .1; done
+display_ready=0
+for i in $(seq 1 100); do xdpyinfo >/dev/null 2>&1 && { display_ready=1; break; }; sleep .1; done
+if [ "$display_ready" -ne 1 ]; then
+  echo "session: Xvfb display $DISPLAY never became ready" >&2
+  exit 1
+fi
 xdpyinfo >display.txt
 glxinfo -B >renderer.txt 2>&1
 wine --version >wine-version.txt

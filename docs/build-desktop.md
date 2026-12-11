@@ -11,9 +11,10 @@ crates apply the same policy to local Cargo commands. Each job builds and tests
 the executable on its target OS and CPU, verifies its header, and uploads an
 archive with a SHA-256 checksum. Upload runs even when the build step fails
 (`if: always()`, `if-no-files-found: warn`, `overwrite: true`) so partial
-`dist/` output survives for diagnosis; a separate success-only step then
-requires exactly one archive for the job's target and checks its checksum
-pair, so a truncated or stale `.sha256` fails the job. The helper writes
+`dist/` output survives for diagnosis; a separate success-only step
+before the upload requires exactly one archive for the job's target and
+checks its checksum pair, so a truncated or stale `.sha256` fails the job
+before it is published as an artifact. The helper writes
 both files by staging + rename for the same reason.
 
 Every shipped build pins `-C target-cpu=generic` — the shipped

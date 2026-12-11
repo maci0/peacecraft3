@@ -78,6 +78,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # The SDE step reads HEAD's commit time; pinning depth 1 keeps
+          # that single commit explicit instead of relying on checkout's
+          # default shallow fetch.
+          fetch-depth: 1
       - name: Install pinned native Rust
         run: rustup toolchain install "${PCX_RUST_TOOLCHAIN}-${{ matrix.target }}" --profile minimal
       - name: Cache Rust dependencies
@@ -98,22 +102,11 @@ jobs:
         run: ${{ matrix.python }} tools/build-desktop.py --self-test
       - name: Build, test, and package
         run: ${{ matrix.python }} tools/build-desktop.py '${{ matrix.target }}'
-      # if-no-files-found: warn (not error) with if: always(): a failed build
-      # must still upload whatever dist/ holds for diagnosis, and must not
-      # fail a second time for having nothing to upload. A successful build
-      # is still checked by the named step below, which errors when the
-      # archive or its checksum pair is missing.
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
-        with:
-          name: peacecraft3-${{ matrix.target }}
-          path: dist/peacecraft3-*-${{ matrix.target }}.*
-          if-no-files-found: warn
-          retention-days: 14
-          compression-level: 0
-          overwrite: true
+      # Verify before publishing: upload-artifact copies dist/ verbatim, so
+      # a checksum-mismatched pair must fail here, before it is uploaded as
+      # a job artifact a reader could download as a verified release.
       # Python (not sha256sum): macOS runners have no GNU sha256sum.
-      - name: Verify uploaded archive pair
+      - name: Verify archive pair before upload
         if: success()
         run: |
           ${{ matrix.python }} - '${{ matrix.target }}' <<'PY'
@@ -136,3 +129,16 @@ jobs:
               sys.exit(1)
           print(f"{archive}: OK")
           PY
+      # if-no-files-found: warn (not error) with if: always(): a failed build
+      # must still upload whatever dist/ holds for diagnosis, and must not
+      # fail a second time for having nothing to upload. A successful build
+      # was already checked by the verify step above.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: peacecraft3-${{ matrix.target }}
+          path: dist/peacecraft3-*-${{ matrix.target }}.*
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
+          overwrite: true

@@ -64,6 +64,9 @@ doctor: ## Preflight: toolchain channel, components, sysdeps, ffmpeg (names the 
 	@command -v wasm-opt >/dev/null 2>&1 || echo 'MISSING wasm-opt on PATH: needed only for `make build-wasm`/`build-pages` (binaryen); install it to enable the shipped size optimization'
 	@python3 -c 'import jsonschema' 2>/dev/null || echo 'MISSING python jsonschema: needed only for `make test-py-ref` (original-game-reference); create the pinned venv: python3 -m venv .scratch/reference-test-env && .scratch/reference-test-env/bin/pip install -r tools/original-game-reference/requirements.txt'
 	@command -v pkg-config >/dev/null 2>&1 || echo 'MISSING pkg-config on PATH: the Linux sysdep checks below cannot run; sudo apt install pkg-config (plus libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)'
+	@command -v emcc >/dev/null 2>&1 || echo 'MISSING emcc on PATH: needed only for `make build-pages` (tools/freearc-codec/build.sh wasm); install Emscripten to build the codec WASM'
+	@command -v clang >/dev/null 2>&1 || echo 'MISSING clang/clang++ on PATH: needed only for `tools/freearc-codec/build.sh test` (native codec tests); install clang to run them'
+	@command -v bun >/dev/null 2>&1 || echo 'MISSING bun on PATH: needed only for `tools/freearc-codec/build.sh test` (codec JS tests); install Bun to run them'
 	@for p in alsa wayland-client xkbcommon libudev x11; do pkg-config --exists $$p 2>/dev/null || echo "MISSING pkg-config $$p: see README 'Quick start' for the Linux packages (libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)"; done
 	@echo 'doctor: done (lines above name missing pieces; silence means preflight passed)'
 
@@ -86,7 +89,11 @@ check-wasm: ## WASM library check (browser target)
 	$(CARGO) check -p pcx-play -p pcx-sim --lib --target wasm32-unknown-unknown $(LOCKED)
 
 test: ## Common loop: test one package (gated features auto-on), e.g. `make test PKG=pcx-mpq TEST=header`
-	$(CARGO) test $(if $(PKG),-p $(PKG),--workspace) $(LOCKED) $(if $(EFFECTIVE_FEATURES),--features $(EFFECTIVE_FEATURES),) $(if $(TEST),-- $(TEST),)
+	@out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
+	if ! $(CARGO) test $(if $(PKG),-p $(PKG),--workspace) $(LOCKED) $(if $(EFFECTIVE_FEATURES),--features $(EFFECTIVE_FEATURES),) $(if $(TEST),-- $(TEST),) 2>&1 | tee "$$out"; then exit 1; fi; \
+	if [ -n "$(TEST)" ] && ! grep -Eq '[1-9][0-9]* passed' "$$out"; then \
+		echo "make test: TEST='$(TEST)' matched 0 tests (typo?); refusing a vacuous pass" >&2; exit 1; \
+	fi
 # For an integration-test file, use cargo directly so the file is selected:
 #   cargo test -p pcx-mdl --test pose_sampling --locked --offline
 # TEST above is a name filter for lib/bin/integration harnesses alike.
@@ -137,6 +144,11 @@ test-shipped-level: ## Lane/banded exactness tests at shipped generic native lev
 	@CARGO_ENCODED_RUSTFLAGS="$(NATIVE_ENCODED)" $(CARGO) test $(LOCKED) -p pcx-net --lib -- lane_boundaries
 
 build-wasm: ## Reproducible shipped WASM (generic, locked, remapped) into web/pkg/
+	@lockver=$$(awk '/^name = "wasm-bindgen"$$/ {getline; sub(/version = "/,""); sub(/"/,""); print; exit}' Cargo.lock); \
+	CLIVER=$$(wasm-bindgen --version 2>/dev/null | awk '{print $$2}'); \
+	if [ -z "$$CLIVER" ]; then echo "build-wasm: wasm-bindgen CLI missing; install version $$lockver (Cargo.lock)" >&2; exit 1; fi; \
+	if [ "$$CLIVER" != "$$lockver" ]; then echo "build-wasm: wasm-bindgen CLI $$CLIVER != Cargo.lock $$lockver; install the matching CLI (glue would be incompatible)" >&2; exit 1; fi; \
+	echo "build-wasm: wasm-bindgen $$CLIVER matches Cargo.lock"
 	@CARGO_ENCODED_RUSTFLAGS="$(WASM_ENCODED)" $(CARGO) build $(LOCKED) --release -p peacecraft3 --target wasm32-unknown-unknown
 	wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir web/pkg target/wasm32-unknown-unknown/release/peacecraft3.wasm
 	wasm-opt web/pkg/peacecraft3_bg.wasm -Oz -o web/pkg/peacecraft3_bg.optimized.wasm && mv web/pkg/peacecraft3_bg.optimized.wasm web/pkg/peacecraft3_bg.wasm
