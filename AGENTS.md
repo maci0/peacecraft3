@@ -37,9 +37,8 @@ label implementation choices and remaining fidelity questions honestly. This
 does not relax the asset-derived data rule or authorize invented game content.
 
 Read `PLAN.md`, `TRACKER.md` and relevant `docs/re-notes/` before changing original
-game behavior. Distinguish shipped-byte evidence, native-code evidence, runtime
-observations and unverified inference. Parser tests do not prove rendered or
-native behavior.
+game behavior. Label evidence shipped-byte, native-code, runtime observation, or
+unverified inference. Parser tests do not prove rendered or native behavior.
 
 Coordinate file ownership with other agents before editing shared files. Keep UI
 layout relative so it scales across resolutions. Follow Bevy 0.20 APIs and preserve
@@ -53,10 +52,11 @@ messages or pull requests.
 ## Test isolation
 
 Run all automated game, menu, browser and original-client tests fully headless
-and muted. Use an isolated offscreen display and a null audio sink; never open
-test windows on the user's desktop, steal focus, move their pointer or play
-audio through their speakers. Verify display and audio isolation before launch.
-Visible or audible testing requires an explicit user request for that run.
+and muted. Isolate display and audio before launch — private offscreen display
+(e.g. `Xvfb :N -screen 0 WxHx24 -r -nolisten tcp`), null audio sink, no socket
+to the user's session. Never open test windows on the user's desktop, steal
+focus, move their pointer, or play audio through their speakers. Visible or
+audible testing requires an explicit user request for that run.
 
 ## CLI contracts
 
@@ -74,29 +74,45 @@ Check the [version policy](https://clispec.dev/versions/) before implementing
 schemas. Verify the checksum of the pinned published schema, then validate
 emitted schemas against the pin for their declared version. Use process-level
 tests for parsing, stream separation, failure, retries, and output limits.
-See the original-reference CLI’s [schema pin](tools/original-game-reference/schema/clispec-v0.3.json)
-and [checksum manifest](tools/original-game-reference/schema/CHECKSUMS.txt) for
-an example. Do not claim conformance before those checks pass. Existing CLI gaps are
-tracked debt, not permission to copy incompatible behavior.
+The original-reference CLI is the worked example: schema pin
+`tools/original-game-reference/schema/clispec-v0.3.json`, checksum manifest
+`tools/original-game-reference/schema/CHECKSUMS.txt` (v0.3 is `candidate` there;
+`make checksums` / `checksums-update` named in that file have no Makefile in this
+repo — verify by hand with `sha256sum` against the manifest line). Validated offline
+by `tools/original-game-reference/test_reference.py` and `test_campaign_agent.py`
+(venv with `jsonschema` per that CLI's README; plain `python3` fails on the import).
+Do not claim conformance before those checks pass. Existing CLI gaps are tracked
+debt, not permission to copy incompatible behavior.
 
 ## Rust and build policy
 
-Use the current stable Rust release and Rust 2024 edition. Keep direct dependencies
-at their latest stable releases and refresh compatible transitive dependencies in
-the lockfiles; verify API changes with the affected targets and features.
+Use current stable Rust (workspace `rust-version = "1.99"`, `edition = "2024"` in
+`Cargo.toml`; no `rust-toolchain` pin — CI installs `stable`). Keep direct
+dependencies at their latest stable releases and refresh compatible transitive
+dependencies in the lockfiles; verify API changes with the affected targets and
+features.
 
-Compiler warnings are build errors. Fix the underlying issue, keep test-only
-helpers out of production builds, and avoid blanket lint suppression. Preserve
-useful format and runtime APIs rather than deleting needed behavior to silence a
-diagnostic. Use stable standard-library APIs when they improve ownership, error
-handling or clarity; keep unsafe operations narrowly scoped with explicit safety
-contracts. Validate asset sizes and offsets before allocation or indexing, and
-propagate errors with asset/source context.
+Compiler warnings are build errors: `[workspace.lints.rust] warnings = "deny"` in
+`Cargo.toml`, applied via `[lints] workspace = true` in each crate. Fix the
+underlying issue, keep test-only helpers out of production builds, and avoid
+blanket lint suppression. Preserve useful format and runtime APIs rather than
+deleting needed behavior to silence a diagnostic. Use stable standard-library
+APIs when they improve ownership, error handling or clarity; keep `unsafe`
+narrowly scoped with explicit safety contracts (`unsafe_code = "deny"` workspace-wide;
+the few `#[allow(unsafe_code)]` sites — counting allocator, platform clocks — are
+the precedent, not a loophole). Validate asset sizes and offsets before allocation
+or indexing, and propagate errors with asset/source context.
 
-Evaluate newly stabilized Rust features against the actual code. Apply relevant
-improvements without introducing unnecessary unsafe code or changing original
-game semantics. Run targeted tests, strict compile checks and affected native/WASM
-builds before recording a change as complete.
+Before recording a change complete, run targeted tests and strict compile checks,
+plus affected native/WASM builds. Full-workspace gate (PLAN.md §3.5):
+`cargo test --workspace --locked --features pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server`.
+Shipped builds pin `-C target-cpu=generic` via `tools/build-desktop.py`
+(`shipped_rustflags()` refuses ambient `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` that
+raise the level). Never copy the `cargo … -C target-cpu=generic` form from
+`docs/pages-demo.md` verbatim — cargo rejects `-C`; use
+`RUSTFLAGS="-C target-cpu=generic" cargo build …` (see `docs/build-desktop.md`,
+`docs/pages-demo.md`). Evaluate newly stabilized Rust features against the actual
+code; apply relevant improvements without unnecessary `unsafe` or semantic change.
 
 Use a dedicated Cargo target directory for each checkout/worktree. Serialized
 cross-worktree reuse can still link stale path dependencies through mtime-based
