@@ -7,6 +7,14 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 what=${1:-all}
 out=${2:-$here/build}
+case "$what" in
+  wasm|native|all|test) ;;
+  *)
+    echo "usage: build.sh [wasm|native|all|test] [out-dir]" >&2
+    echo "error: unknown mode '$what' (expected wasm, native, all or test)" >&2
+    exit 2
+    ;;
+esac
 mkdir -p "$out"
 
 # Refuse to build anything but the pinned upstream files (no local patches).

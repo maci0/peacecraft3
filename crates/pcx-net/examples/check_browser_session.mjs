@@ -1,4 +1,4 @@
-// Run after starting session_server and `python3 -m http.server 8931 --directory web`.
+// Run after starting session_server and `python3 -m http.server 8931 --bind 127.0.0.1 --directory web`.
 // Pass an installed playwright-core module as argv[2]; no test dependency enters the game.
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';

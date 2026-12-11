@@ -51,7 +51,9 @@ make build-desktop-selftest              # what CI runs before packaging
 
 `make verify` is the single step that reproduces the gates CI and the
 release notes check: `cargo fmt --check`, strict clippy
-(`-D warnings`, workspace, all targets, full features), and the workspace
+(`-D warnings`, workspace, all targets, full features), the desktop
+packaging self-test CI runs before packaging
+(`tools/build-desktop.py --self-test`), and the workspace
 test gate
 (`--features pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server`,
 per PLAN.md). The desktop CI job additionally builds/packages per target

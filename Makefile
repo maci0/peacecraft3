@@ -43,6 +43,8 @@ doctor: ## Preflight: toolchain channel, components, sysdeps, ffmpeg (names the 
 	@rustup component list --installed 2>/dev/null | grep -qx 'clippy-.*' || echo 'MISSING component clippy: run `rustup component add rustfmt clippy`'
 	@command -v ffmpeg >/dev/null 2>&1 || echo 'MISSING ffmpeg on PATH: the startup cinematic needs it (game menu opens without it); install ffmpeg to enable playback'
 	@command -v wasmtime >/dev/null 2>&1 || echo 'MISSING wasmtime on PATH: needed only for `cargo test --target wasm32-wasip1` (see .cargo/config.toml); native tests do not need it'
+	@command -v wasm-bindgen >/dev/null 2>&1 || echo 'MISSING wasm-bindgen on PATH: needed only for `make build-wasm`/`build-pages`; install the CLI version matching Cargo.lock (wasm-bindgen crate) — a version mismatch emits incompatible glue'
+	@command -v wasm-opt >/dev/null 2>&1 || echo 'MISSING wasm-opt on PATH: needed only for `make build-wasm`/`build-pages` (binaryen); install it to enable the shipped size optimization'
 	@for p in alsa wayland-client xkbcommon libudev x11; do pkg-config --exists $$p 2>/dev/null || echo "MISSING pkg-config $$p: see README 'Quick start' for the Linux packages (libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)"; done
 	@echo 'doctor: done (lines above name missing pieces; silence means preflight passed)'
 
@@ -78,6 +80,8 @@ verify: ## Everything CI/gates check, in one step (pre-push)
 	end=$$(date +%s); printf 'verify: fmt-check %ss\n' "$$((end - start))"
 	@start=$$(date +%s); $(MAKE) --no-print-directory clippy || exit 1; \
 	end=$$(date +%s); printf 'verify: clippy %ss\n' "$$((end - start))"
+	@start=$$(date +%s); $(MAKE) --no-print-directory build-desktop-selftest || exit 1; \
+	end=$$(date +%s); printf 'verify: build-desktop-selftest %ss\n' "$$((end - start))"
 	@start=$$(date +%s); $(MAKE) --no-print-directory test-full || exit 1; \
 	end=$$(date +%s); printf 'verify: test-full %ss\n' "$$((end - start))"
 
