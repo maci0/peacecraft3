@@ -27,6 +27,7 @@ the source is missing or the save would be non-deterministic.
 
 import argparse
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -130,8 +131,20 @@ def main() -> None:
         return
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for name, data in derived.items():
-        (OUT_DIR / name).write_bytes(data)
-        print(f"wrote {OUT_DIR / name} ({len(data)} bytes)")
+        # Stage beside the destination, then rename over it: a bare
+        # write_bytes truncates the previous derivative up front, so a
+        # rerun killed mid-write leaves a partial PNG where a complete
+        # one stood. The pid suffix keeps concurrent runs from sharing
+        # a stage.
+        target = OUT_DIR / name
+        staging = OUT_DIR / f".{name}.staging-{os.getpid()}"
+        try:
+            staging.write_bytes(data)
+            os.replace(staging, target)
+        except BaseException:
+            staging.unlink(missing_ok=True)
+            raise
+        print(f"wrote {target} ({len(data)} bytes)")
 
 
 if __name__ == "__main__":

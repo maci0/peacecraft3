@@ -36,6 +36,31 @@ fn read_bounded_text(path: &str) -> Result<String, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn write_atomically(output: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    let stage = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+    let destination = std::path::Path::new(output);
+    let name = destination
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let staging_name = format!(".playrun-{}-{stage}-{name}.tmp", std::process::id());
+    let staging = match destination.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(dir) => dir.join(&staging_name),
+        None => std::path::PathBuf::from(&staging_name),
+    };
+    let staged = || -> std::io::Result<()> {
+        std::fs::write(&staging, bytes)?;
+        std::fs::rename(&staging, destination)
+    };
+    let result = staged();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    result
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn execute() -> Result<(), (u8, String)> {
     use pcx_play::{Rpl, Trace, first_divergence};
     let usage = "usage: playrun <scenario.rpl> <output.trace> [--runs <count>] [--baseline <baseline.trace>] [--max-work <count>]";
@@ -138,7 +163,10 @@ fn execute() -> Result<(), (u8, String)> {
         }
     }
     // Retain the candidate trace even on baseline mismatch for diagnosis.
-    std::fs::write(&output, bytes).map_err(|e| (2, format!("{output}: {e}")))?;
+    // Stage beside the destination, then rename over it: a bare `fs::write`
+    // truncates the previous trace up front, so a rerun killed mid-write
+    // leaves a partial file where a complete one stood.
+    write_atomically(&output, &bytes).map_err(|e| (2, format!("{output}: {e}")))?;
     if let Some(expected) = expected
         && let Some(divergence) = first_divergence(&expected, &first)
     {

@@ -684,10 +684,10 @@ def summary(decision):
     return decision['act']
 
 
-def perform(path, decision):
+def perform(path, decision, dedup_key=None):
     act = decision['act']
     if act == 'wait':
-        return ref.mark(path, 'campaign-wait', {'step_act': 'wait'})
+        return ref.mark(path, 'campaign-wait', {'step_act': 'wait'}, dedup_key=dedup_key)
     if act == 'left_click':
         return ref.action(argparse.Namespace(
             command='click', run_dir=str(path), x=decision['x'], y=decision['y']))
@@ -704,13 +704,13 @@ def perform(path, decision):
             'mousemove', str(decision['x']), str(decision['y']),
             'sleep', '0.12', 'mousedown', '3', 'sleep', '0.12', 'mouseup', '3']
         ref.execute(path, command)
-        return ref.mark(path, 'campaign-right-click', {'x': decision['x'], 'y': decision['y']})
+        return ref.mark(path, 'campaign-right-click', {'x': decision['x'], 'y': decision['y']}, dedup_key=dedup_key)
     if act == 'drag':
         ref.execute(path, ['xdotool', 'mousemove', str(decision['x']), str(decision['y']),
                            'sleep', '0.2', 'mousedown', '1', 'mousemove',
                            str(decision['x2']), str(decision['y2']), 'sleep', '0.2', 'mouseup', '1'])
         return ref.mark(path, 'campaign-drag', {
-            'x': decision['x'], 'y': decision['y'], 'x2': decision['x2'], 'y2': decision['y2']})
+            'x': decision['x'], 'y': decision['y'], 'x2': decision['x2'], 'y2': decision['y2']}, dedup_key=dedup_key)
     if act == 'hotkey':
         return ref.action(argparse.Namespace(
             command='key', run_dir=str(path), key=decision['hotkey']))
@@ -722,7 +722,7 @@ def perform(path, decision):
         # xdotool is the input path the reference container already uses.
         ref.execute(path, ['xdotool', 'type', '--delay', '40', decision['text']])
         return ref.mark(path, 'campaign-type', {
-            'x': decision['x'], 'y': decision['y'], 'text': decision['text']})
+            'x': decision['x'], 'y': decision['y'], 'text': decision['text']}, dedup_key=dedup_key)
     raise Failure(f'no performer for {act}')
 
 
@@ -831,7 +831,10 @@ def play_steps(path, *, steps, campaign, provider, model, pause_s, client):
             **decision,
         }
         if decision['status'] == 'continue':
-            record['input'] = perform(root, decision)
+            # One logical step: a retry of this step (crash after the input,
+            # before the journal row) reuses the step index as the dedup key
+            # so the input audit row is not duplicated on re-execution.
+            record['input'] = perform(root, decision, dedup_key=index)
             recent.append(summary(decision))
             del recent[:-RECENT_LIMIT]
         else:

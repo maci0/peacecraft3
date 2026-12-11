@@ -56,6 +56,19 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual((target / 'source.json').read_bytes(), before)
             self.assertEqual((target / 'game/sample.mpq').read_bytes(), (source / 'sample.mpq').read_bytes())
 
+    def test_mark_same_dedup_key_twice_converges_to_one_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = ref.mark(root, 'campaign-wait', {'step_act': 'wait'}, dedup_key=3)
+            again = ref.mark(root, 'campaign-wait', {'step_act': 'wait'}, dedup_key=3)
+            other = ref.mark(root, 'campaign-wait', {'step_act': 'wait'}, dedup_key=4)
+            plain = ref.mark(root, 'launch', {})
+            rows = (root / 'actions.ndjson').read_text().splitlines()
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(first, again)
+            self.assertNotEqual(first, other)
+            self.assertNotIn('dedup_key', plain)
+
     def test_prepare_refuses_links_and_nested_destination(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'source'; source.mkdir()

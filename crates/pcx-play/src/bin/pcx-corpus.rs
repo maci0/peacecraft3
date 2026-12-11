@@ -172,7 +172,30 @@ fn write_file(directory: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn write_path(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    // Stage beside the destination, then rename over it: a bare `fs::write`
+    // truncates the previous recording up front, so a rerun killed mid-write
+    // leaves a partial file where a complete one stood. The pid+counter
+    // staging name keeps concurrent recordings from sharing a stage.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    let stage = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let staging_name = format!(".pcx-corpus-{}-{stage}-{name}.tmp", std::process::id());
+    let staging = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(dir) => dir.join(&staging_name),
+        None => std::path::PathBuf::from(&staging_name),
+    };
+    let staged = || -> std::io::Result<()> {
+        std::fs::write(&staging, bytes)?;
+        std::fs::rename(&staging, path)
+    };
+    let result = staged();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    result.map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Bound on one input file; index and trace artifacts are far below it.

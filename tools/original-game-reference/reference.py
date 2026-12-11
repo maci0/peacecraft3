@@ -78,10 +78,26 @@ def execute(path, argv):
     return command(['docker', 'exec', name(path), *argv])
 
 
-def mark(path, action, details):
+def mark(path, action, details, dedup_key=None):
+    # A retry of the same logical action (same dedup_key) must converge to
+    # the one row the first attempt wrote, not append a second: the audit
+    # journal is replayed downstream, so a duplicate row replays the input.
+    journal = path / 'actions.ndjson'
+    if dedup_key is not None and type(dedup_key) is int and journal.is_file():
+        for line in journal.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and row.get('dedup_key') == dedup_key:
+                return row
     stamp = {'utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
              'monotonic_ns': time.monotonic_ns(), 'action': action, **details}
-    with (path / 'actions.ndjson').open('a') as output:
+    if dedup_key is not None:
+        stamp['dedup_key'] = dedup_key
+    with journal.open('a') as output:
         output.write(json.dumps(stamp) + '\n')
     return stamp
 
