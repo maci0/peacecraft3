@@ -104,6 +104,7 @@ if (previewSize && previewStage) {
     const actual = previewStage.dataset.previewSize !== 'actual';
     previewStage.dataset.previewSize = actual ? 'actual' : 'fit';
     previewSize.setAttribute('aria-pressed', String(actual));
+    previewSize.textContent = actual ? 'Fit preview' : 'Actual size';
     previewStage.scrollLeft = previewStage.scrollTop = 0;
     fitPreview();
   });

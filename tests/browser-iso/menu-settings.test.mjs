@@ -123,6 +123,7 @@ test('actual-size preview stays readable without modifying selected render or la
   click();
   assert.equal(stage.dataset.previewSize, 'fit');
   assert.equal(button.attributes['aria-pressed'], 'false');
+  assert.equal(button.textContent, 'Actual size');
   assert.deepEqual([stage.scrollLeft, stage.scrollTop], [0, 0]);
   assert.equal(canvas.style.transform, 'translate(0px, 110px) scale(0.25)');
 });

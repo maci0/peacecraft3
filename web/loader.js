@@ -327,6 +327,14 @@ function fail(where, err) {
   say(`${where}: ${err instanceof Error ? err.message : String(err)}`, true);
 }
 
+function setStagePlaceholder(text, state) {
+  const placeholder = document.getElementById('stage-placeholder') ?? document.getElementById('demo-placeholder');
+  if (!placeholder) return;
+  if (text !== undefined) placeholder.textContent = text;
+  if (state) placeholder.dataset.state = state;
+  else delete placeholder.dataset.state;
+}
+
 try {
   startStaticPrefetch();
   if (demoOnly) {
@@ -334,13 +342,24 @@ try {
     const response = await fetch(new URL('./pkg/peacecraft3_bg.wasm', import.meta.url));
     await init({ module_or_path: monitorWasmDownload(response, wasmLoading) });
     wasmLoading.complete('Demo ready. Choose your local files.');
-  } else await init();
+  } else {
+    isoLoading.update({ phase: 'Downloading PeaceCraft III and menu art' });
+    await init();
+  }
   if (demoOnly) enable_local_demo();
 } catch (error) {
-  wasmLoading.error(`Demo loading failed: ${error.message}`);
+  const message = `Demo loading failed: ${error.message}`;
+  wasmLoading.error(message);
+  isoLoading.error(message);
+  setStagePlaceholder(`Loading failed. Reload the page and try again. (${error.message})`, 'error');
   fail('wasm module', error);
   for (const id of ['archives', 'client-module', 'self', 'drop', 'iso', 'iso-import', 'iso-cancel']) document.getElementById(id).disabled = true;
   throw error;
+}
+if (!demoOnly) {
+  isoLoading.complete('PeaceCraft III loaded. Choose your local archives or ISO below.');
+  setStagePlaceholder('Choose your local archives or ISO in the panel below to open the menu.');
+  startStaticPrefetch();
 }
 say('wasm module loaded');
 
@@ -514,6 +533,20 @@ window.peacecraft3 = {
   menu_state,
 };
 
+if (!demoOnly) {
+  const hideStagePlaceholder = () => { document.getElementById('stage-placeholder')?.remove(); };
+  document.addEventListener('peacecraft3-intro-finished', hideStagePlaceholder, { once: true });
+  const pollMenu = () => {
+    try {
+      const raw = menu_state();
+      const state = raw ? JSON.parse(raw) : null;
+      if (state && typeof state.screen === 'string' && state.screen !== '') { hideStagePlaceholder(); return; }
+    } catch { return; }
+    setTimeout(pollMenu, 500);
+  };
+  setTimeout(pollMenu, 500);
+}
+
 function refreshDemoControls() {
   if (!demoOnly) return;
   const select = document.getElementById('demo-edition');
@@ -533,19 +566,30 @@ function refreshDemoControls() {
     select.value = editions.includes(previous) ? previous : editions.at(-1);
   }
   select.disabled = start.disabled = isoBusy || editions.length === 0;
+  const placeholder = document.getElementById('demo-placeholder');
   if (!editions.length) {
     document.getElementById('launcher-canvas').hidden = true;
-    document.getElementById('demo-placeholder').hidden = false;
+    placeholder.hidden = false;
+    setStagePlaceholder('Your menu appears here after importing local files.');
+  } else if (document.getElementById('launcher-canvas').hidden) {
+    placeholder.hidden = false;
+    setStagePlaceholder(`Imported ${editions.map(e => e === 'roc' ? 'Reign of Chaos' : 'The Frozen Throne').join(' and ')}. Choose Open menu above to display it here.`);
   }
 }
 if (demoOnly) {
   document.getElementById('demo-start').addEventListener('click', () => {
+    const edition = document.getElementById('demo-edition').value;
     try {
-      open_local_menu(document.getElementById('demo-edition').value);
+      open_local_menu(edition);
       document.getElementById('launcher-canvas').hidden = false;
       document.getElementById('demo-placeholder').hidden = true;
       document.getElementById('launcher-canvas').focus({ preventScroll: true });
-    } catch (error) { fail('local menu', error); }
+      document.getElementById('stage').scrollIntoView({ block: 'start' });
+    } catch (error) {
+      fail('local menu', error);
+      setStagePlaceholder(`Could not open the ${edition === 'roc' ? 'Reign of Chaos' : 'The Frozen Throne'} menu: ${error.message}. Import local files again, then choose Open menu.`, 'error');
+      document.getElementById('demo-placeholder').hidden = false;
+    }
   });
 }
 
