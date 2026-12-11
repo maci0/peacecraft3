@@ -536,8 +536,10 @@ pub struct Server {
     /// The last tick this server acknowledged.
     last_ack: u64,
     rng: pcx_sim::Rng,
-    /// Snapshots retained for resync, keyed by tick.
-    snapshots: BTreeMap<u64, World>,
+    /// Snapshots retained for resync, keyed by tick, each with the RNG stream
+    /// at that tick so a rewind replays byte-for-byte instead of continuing
+    /// from a stream advanced past the discarded ticks.
+    snapshots: BTreeMap<u64, (World, pcx_sim::Rng)>,
 }
 
 impl Server {
@@ -582,7 +584,8 @@ impl Server {
             let oldest = *self.snapshots.keys().next().unwrap();
             self.snapshots.remove(&oldest);
         }
-        self.snapshots.insert(self.world.tick, self.world.clone());
+        self.snapshots
+            .insert(self.world.tick, (self.world.clone(), self.rng.clone()));
         true
     }
 
@@ -592,13 +595,20 @@ impl Server {
 
     /// The snapshot to send a client, or `None` if none is retained.
     pub fn snapshot(&self, tick: u64) -> Option<&World> {
-        self.snapshots.get(&tick)
+        self.snapshots.get(&tick).map(|(world, _)| world)
     }
 
     /// Rewinds to a retained snapshot, discarding everything after it.
+    ///
+    /// The RNG stream recorded with the snapshot is restored beside the
+    /// world: `step` threads the stream outside the world, so rewinding the
+    /// world alone would replay retained inputs from a stream already
+    /// advanced past the discarded ticks and could not reproduce the
+    /// original run from its seed.
     pub fn resync_to(&mut self, tick: u64) -> bool {
-        if let Some(snap) = self.snapshots.get(&tick) {
+        if let Some((snap, rng)) = self.snapshots.get(&tick) {
             self.world = snap.clone();
+            self.rng = rng.clone();
             self.pending.retain(|t, _| *t >= tick);
             self.snapshots.retain(|t, _| *t <= tick);
             true
@@ -925,6 +935,13 @@ impl Client {
         reason: rollback::SnapReason,
     ) -> rollback::Correction {
         self.predicted = snapshot;
+        // Restore the stream recorded for this tick when retained: the live
+        // stream belongs to the abandoned prediction, so continuing from it
+        // would diverge from the authority the next prediction must match.
+        // A snap outside the window has no recorded stream to restore.
+        if let Some(frame) = self.history.get(tick) {
+            self.rng = frame.rng().clone();
+        }
         // Nothing the client predicted past this tick is reflected anywhere now,
         // and replaying it later would assert states that were never anchored.
         // Dropping it bounds the log and keeps the next prediction starting from
@@ -1187,6 +1204,35 @@ mod tests {
         assert!(server.resync_to(3), "resync must rewind");
         assert_eq!(server.world().tick, 3);
         assert!(server.resync_to(2), "older snapshot honoured");
+    }
+
+    #[test]
+    fn resync_restores_the_rng_stream_so_replay_matches_the_original_run() {
+        // Paired check: the world rewinds (already covered) and the stream
+        // rewinds with it. Before the fix only the world was restored, so
+        // the retained inputs replayed from a stream advanced past the
+        // discarded ticks and the same seed could not replay the run.
+        let run = |rewind: bool| {
+            let mut w = World::empty();
+            w.spawn(0, 0, 0);
+            let mut server = Server::new(w, 42);
+            let inputs: Vec<Input> = (0..5)
+                .map(|t| order(0, vec![Command::Nop], t))
+                .collect();
+            for input in &inputs {
+                server.accept(input.clone()).unwrap();
+                assert!(server.advance());
+            }
+            if rewind {
+                assert!(server.resync_to(2));
+                for input in &inputs[2..] {
+                    server.accept(input.clone()).unwrap();
+                    assert!(server.advance());
+                }
+            }
+            (server.world().clone(), server.rng.next_u64())
+        };
+        assert_eq!(run(true), run(false));
     }
 
     #[test]
