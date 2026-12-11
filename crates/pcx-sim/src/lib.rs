@@ -136,6 +136,14 @@ impl World {
     /// Spawns a unit, returning its id.
     pub fn spawn(&mut self, owner: u8, x: Fx, y: Fx) -> u32 {
         let id = self.next_unit_id;
+        // Ids are never reused (see `unit_ids_are_never_reused`): refuse once
+        // the counter would leave the wire domain instead of wrapping to 0
+        // or aliasing the live `u32::MAX` unit. `pcx-net` reconstitution
+        // already refuses this state ("unit id space exhausted").
+        assert!(
+            id != u32::MAX,
+            "unit id space exhausted: next_unit_id == u32::MAX"
+        );
         self.next_unit_id += 1;
         self.units.push(Unit {
             id,
@@ -521,6 +529,14 @@ mod tests {
         w.units.retain(|u| u.id != first);
         let second = w.spawn(0, 0, 0);
         assert_ne!(first, second, "a dead id must not come back");
+    }
+
+    #[test]
+    #[should_panic(expected = "unit id space exhausted")]
+    fn spawn_refuses_to_wrap_the_unit_id_space() {
+        let mut w = World::empty();
+        w.next_unit_id = u32::MAX;
+        w.spawn(0, 0, 0);
     }
 
     #[test]
