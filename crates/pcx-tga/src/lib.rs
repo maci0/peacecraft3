@@ -642,6 +642,9 @@ pub fn decode(d: &[u8]) -> Result<(Header, Vec<u8>), Error> {
     Ok((h, px))
 }
 
+/// Load a TGA file under the same byte ceiling as an in-memory decode.
+/// The read is capped at [`MAX_LOAD_BYTES`] plus one byte, so an oversized
+/// file is refused rather than allocated in full.
 pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
     use std::io::Read;
     let path = path.as_ref();

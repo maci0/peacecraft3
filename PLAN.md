@@ -394,10 +394,11 @@ Rules:
 - **Fixed tick, no wall clock, no float accumulation** — a trace must be byte-identical
   across 100 consecutive runs before it is admitted as a baseline.
 - The schema above is the *target*. What `pcx-play` carries today (§3.10) is the
-  header identity fields plus per-tick unit state, RNG draws and timer events: the
-  `hp`/`mana`/`xp`/`cooldown` columns and the RNG draws taken *inside*
-  `pcx_sim::step` are M5/M6 work, so a current trace is a proof of the harness and
-  not yet a proof of combat parity.
+  header identity fields plus per-tick movement state, scripted RNG draws and
+  timer events. RNG draws taken inside `pcx_sim::step` are not recorded: the
+  runner reads only its own scripted draws, because `step` draws from the
+  shared RNG without reporting them. The `hp`/`mana`/`xp`/`cooldown` columns
+  are likewise absent, so a current trace proves the harness, not combat parity.
 - Current harness probes live at `tests/play/<campaign>/chapterNN.rpl`.
   The authored scenario set must record its inputs and expected outcomes.
 - Every scenario asserts a *specific* expectation (win state, surviving units, mission

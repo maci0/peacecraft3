@@ -763,6 +763,9 @@ pub fn decode(d: &[u8]) -> Result<(Header, Vec<u8>), Error> {
     Ok((h, px))
 }
 
+/// Load a BLP file under the [`MAX_LOAD_BYTES`] ceiling. The read is capped
+/// at that limit plus one byte, so an oversized file is refused rather than
+/// allocated in full.
 pub fn load(path: impl AsRef<Path>) -> Result<(Header, Vec<u8>), Error> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
