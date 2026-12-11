@@ -225,6 +225,10 @@ pub enum Error {
     UnknownInterpolation { at: usize, kind: u32 },
     #[error("BONE track at +{at} declares {size} bytes, but the record leaves {left}")]
     BoneTrackOverruns { at: usize, size: usize, left: usize },
+    #[error("BONE record at +{at}: duplicate {kind:?} track")]
+    DuplicateBoneTrack { at: usize, kind: TrackKind },
+    #[error("BONE track at +{at} has a non-finite key value")]
+    NonFiniteBoneKey { at: usize },
     #[error("{chunk} record at +{at} declares {size} bytes, but its fields measure {measured}")]
     RecordShape {
         chunk: &'static str,
@@ -1505,23 +1509,43 @@ fn sample_vec3(track: &BoneTrack, frame: u32, first: usize, end: usize) -> [f32;
 /// A degenerate (zero or non-finite) key holds the earlier key.
 fn sample_rotation(track: &BoneTrack, frame: u32, first: usize, end: usize) -> [f32; 4] {
     const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-    let key = |i: usize| track.value(i).unwrap_or(IDENTITY);
+    // A sampled rotation must be unit length on every path, including an
+    // exact key or `Interpolation::None`, whose authored keys are not
+    // guaranteed unit. Degenerate keys yield identity rather than a
+    // non-unit or non-finite quaternion reaching skinning.
+    let normalize = |q: [f32; 4]| -> [f32; 4] {
+        let norm = q
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>()
+            .sqrt();
+        if !norm.is_finite() || norm == 0. {
+            IDENTITY
+        } else if (norm - 1.0).abs() < 1e-3 {
+            // Within tolerance of unit: keep the authored bits untouched.
+            q
+        } else {
+            q.map(|v| (f64::from(v) / norm) as f32)
+        }
+    };
+    let key = |i: usize| normalize(track.value(i).unwrap_or(IDENTITY));
     let (lo, hi, t) = match span(track, frame, first, end) {
-        None => return [0.0; 4],
+        None => return IDENTITY,
         Some(Span::Key(i)) => return key(i),
         Some(Span::Between { lo, hi, t }) => (lo, hi, t),
     };
     let (q0, q1) = (key(lo), key(hi));
     let slerp = |a, b, t| crate::pose::slerp(a, b, t).unwrap_or(a);
-    match track.interpolation {
+    let sampled = match track.interpolation {
         Interpolation::None => q0,
         Interpolation::Linear => slerp(q0, q1, t),
         Interpolation::Hermite | Interpolation::Bezier => {
-            let out0 = track.out_tangent(lo).unwrap_or(q0);
-            let in1 = track.in_tangent(hi).unwrap_or(q1);
+            let out0 = normalize(track.out_tangent(lo).unwrap_or(q0));
+            let in1 = normalize(track.in_tangent(hi).unwrap_or(q1));
             slerp(slerp(q0, q1, t), slerp(out0, in1, t), 2.0 * t * (1.0 - t))
         }
-    }
+    };
+    normalize(sampled)
 }
 
 /// Evaluates every bone of a skeleton at `frame`, in file order.
@@ -3121,6 +3145,19 @@ impl Mdlx {
                     });
                 }
 
+                if tracks.iter().any(|t: &BoneTrack| t.kind == kind) {
+                    return Err(Error::DuplicateBoneTrack { at, kind });
+                }
+                let raw = &p[cur + BONE_TRACK_HEAD..next];
+                if raw
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .skip(1)
+                    .any(|w| !f32::from_le_bytes(*w).is_finite())
+                {
+                    return Err(Error::NonFiniteBoneKey { at: cur });
+                }
                 tracks.push(BoneTrack {
                     kind,
                     count,
@@ -3128,7 +3165,7 @@ impl Mdlx {
                     global_sequence_id,
                     offset: cur - at,
                     stride,
-                    raw: p[cur + BONE_TRACK_HEAD..next].to_vec(),
+                    raw: raw.to_vec(),
                 });
                 cur = next;
             }
@@ -3644,7 +3681,9 @@ impl Mdlx {
         let mut at = 0usize;
         while at + 4 <= p.len() {
             let header_size = read_u32(p, at)? as usize;
-            if header_size < EVENT_FIXED || at.checked_add(header_size).is_none_or(|end| end > p.len()) {
+            if header_size < EVENT_FIXED
+                || at.checked_add(header_size).is_none_or(|end| end > p.len())
+            {
                 return Err(Error::RaggedRecords {
                     chunk: "EVTS",
                     size: p.len(),
@@ -3761,7 +3800,8 @@ impl Mdlx {
     /// and how wide the shape after it is. The last is what the walk turns on.
     fn collision_shape(p: &[u8], at: usize) -> Result<CollisionShape, Error> {
         let header_size = read_u32(p, at)? as usize;
-        if header_size < EVENT_FIXED || at.checked_add(header_size).is_none_or(|end| end > p.len()) {
+        if header_size < EVENT_FIXED || at.checked_add(header_size).is_none_or(|end| end > p.len())
+        {
             return Err(Error::RaggedRecords {
                 chunk: "CLID",
                 size: p.len(),
@@ -4078,7 +4118,9 @@ impl Mdlx {
         let mut at = 0usize;
         while at < p.len() {
             let size = read_u32(p, at)? as usize;
-            if size < 4 + NODE_NAME + CAMERA_FIXED || at.checked_add(size).is_none_or(|end| end > p.len()) {
+            if size < 4 + NODE_NAME + CAMERA_FIXED
+                || at.checked_add(size).is_none_or(|end| end > p.len())
+            {
                 return Err(Error::EffectRecordOverruns {
                     chunk: "CAMS",
                     at,

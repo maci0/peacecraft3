@@ -94,7 +94,16 @@ fn expected(kind: TrackKind, value: f32) -> Pose {
     match kind {
         TrackKind::Translation => pose.translation = [value, value + 1., value + 2.],
         TrackKind::Scaling => pose.scale = [value, value + 1., value + 2.],
-        TrackKind::Rotation => pose.rotation = [value, value + 1., value + 2., value + 3.],
+        TrackKind::Rotation => {
+            // Rotation keys are quaternions: sampling returns the unit form.
+            let q = [value, value + 1., value + 2., value + 3.];
+            let n = q
+                .iter()
+                .map(|v| f64::from(*v) * f64::from(*v))
+                .sum::<f64>()
+                .sqrt();
+            pose.rotation = q.map(|v| (f64::from(v) / n) as f32);
+        }
     }
     pose
 }
@@ -131,7 +140,7 @@ fn borrowed_sampling_preserves_curves_identities_and_allocates_nothing() {
             let mut empty_pose = Pose::default();
             match kind {
                 TrackKind::Translation => empty_pose.translation = [0.; 3],
-                TrackKind::Rotation => empty_pose.rotation = [0.; 4],
+                TrackKind::Rotation => empty_pose.rotation = [0., 0., 0., 1.],
                 TrackKind::Scaling => empty_pose.scale = [0.; 3],
             }
             assert_eq!(sample_bone_track(&empty, 60), empty_pose);
@@ -268,4 +277,114 @@ fn rotation_keys_interpolate_as_unit_quaternions() {
         let dot: f32 = q.iter().zip(expected).map(|(a, b)| a * b).sum();
         assert!((dot.abs() - 1.).abs() < 1e-5, "{interpolation:?}: {q:?}");
     }
+}
+
+#[test]
+fn sampled_rotation_at_a_key_is_normalized() {
+    // A non-degenerate authored key stored with length != 1 (scale 2). The
+    // value [0, 0, sqrt(2), sqrt(2)] * 1.0 length 2 represents 90deg about Z.
+    let q = [0.0, 0.0, std::f32::consts::SQRT_2, std::f32::consts::SQRT_2];
+    for interpolation in [Interpolation::None, Interpolation::Linear] {
+        let mut raw = Vec::new();
+        raw.extend(10_u32.to_le_bytes());
+        raw.extend(q.iter().flat_map(|v| v.to_le_bytes()));
+        let t = BoneTrack {
+            kind: TrackKind::Rotation,
+            interpolation,
+            count: 1,
+            global_sequence_id: -1,
+            offset: 0,
+            stride: 20,
+            raw: raw.clone(),
+        };
+        let sampled = sample_bone_track(&t, 10).rotation;
+        let len = sampled.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!(
+            (len - 1.0).abs() < 1e-6,
+            "{interpolation:?}: len={len} sampled={sampled:?}"
+        );
+    }
+    // Between-key Linear slerp already normalizes; also check Span::Key path via two keys at exact second key.
+    let mut raw = Vec::new();
+    for (time, key) in [(10_u32, [0., 0., 0., 1.]), (110, q)] {
+        raw.extend(time.to_le_bytes());
+        raw.extend(key.iter().flat_map(|v: &f32| v.to_le_bytes()));
+    }
+    let t = BoneTrack {
+        kind: TrackKind::Rotation,
+        interpolation: Interpolation::Linear,
+        count: 2,
+        global_sequence_id: -1,
+        offset: 0,
+        stride: 20,
+        raw,
+    };
+    let sampled = sample_bone_track(&t, 110).rotation;
+    let len = sampled.iter().map(|v| v * v).sum::<f32>().sqrt();
+    assert!(
+        (len - 1.0).abs() < 1e-6,
+        "at-last-key len={len} {sampled:?}"
+    );
+}
+
+#[test]
+fn duplicate_kind_tracks_are_rejected_at_parse() {
+    // Build a tiny MDLX with one BONE carrying two KGTR tracks.
+    // Reuse framing helpers from bone_framing tests by constructing bytes directly.
+    let mut bytes = b"MDLX".to_vec();
+    bytes.extend(b"VERS");
+    bytes.extend(4u32.to_le_bytes());
+    bytes.extend(800u32.to_le_bytes());
+    bytes.extend(b"BONE");
+    let mut bone = vec![0u8; 96];
+    bone[..4].copy_from_slice(&176u32.to_le_bytes());
+    bone[4..8].copy_from_slice(b"head");
+    bone[88..92].copy_from_slice(&(-1i32).to_le_bytes());
+    let mk = |bone: &mut Vec<u8>| {
+        bone.extend(b"KGTR");
+        bone.extend(1u32.to_le_bytes());
+        bone.extend(0u32.to_le_bytes());
+        bone.extend((-1i32).to_le_bytes());
+        bone.extend(100u32.to_le_bytes());
+        bone.extend([1f32, 0., 0.].into_iter().flat_map(f32::to_le_bytes));
+    };
+    mk(&mut bone);
+    mk(&mut bone);
+    // adjust size: 96 + 2*(16+16) + 8 trailer? Bone record size field is size excluding? Follow blended_model: size 176 with one track (96+16+64+? ) Let's just set size = bone.len()-? ; parser: span=size+BONE_TRAILER(8), tracks_end=end-8. So total record = size+8. bone vec currently without trailer bytes.
+    // Append 8 trailer bytes then fix size.
+    bone.extend([0u8; 8]);
+    let size = (bone.len() - 8) as u32;
+    bone[..4].copy_from_slice(&size.to_le_bytes());
+    bytes.extend((bone.len() as u32).to_le_bytes());
+    bytes.extend(&bone);
+    let parsed = pcx_mdl::Mdlx::parse(&bytes).expect("parse header");
+    let err = parsed.bones(&bytes);
+    assert!(err.is_err(), "duplicate KGTR must be rejected, got {err:?}");
+}
+
+#[test]
+fn nonfinite_key_values_are_rejected_at_parse() {
+    let mut bytes = b"MDLX".to_vec();
+    bytes.extend(b"VERS");
+    bytes.extend(4u32.to_le_bytes());
+    bytes.extend(800u32.to_le_bytes());
+    bytes.extend(b"BONE");
+    let mut bone = vec![0u8; 96];
+    bone[..4].copy_from_slice(&176u32.to_le_bytes());
+    bone[4..8].copy_from_slice(b"head");
+    bone[88..92].copy_from_slice(&(-1i32).to_le_bytes());
+    bone.extend(b"KGTR");
+    bone.extend(1u32.to_le_bytes());
+    bone.extend(0u32.to_le_bytes());
+    bone.extend((-1i32).to_le_bytes());
+    bone.extend(100u32.to_le_bytes());
+    bone.extend([f32::NAN, 0., 0.].into_iter().flat_map(f32::to_le_bytes));
+    bone.extend([0u8; 8]);
+    let size = (bone.len() - 8) as u32;
+    bone[..4].copy_from_slice(&size.to_le_bytes());
+    bytes.extend((bone.len() as u32).to_le_bytes());
+    bytes.extend(&bone);
+    let parsed = pcx_mdl::Mdlx::parse(&bytes).expect("parse header");
+    let err = parsed.bones(&bytes);
+    assert!(err.is_err(), "NaN key must be rejected, got {err:?}");
 }
