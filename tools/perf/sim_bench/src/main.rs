@@ -135,7 +135,7 @@ impl Host for SyntheticHost {
     fn native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
             ("HostAdd", [Value::Int(a), Value::Int(b)]) => Ok(Value::Int(a + b)),
-            ("HostName", [Value::Int(a)]) => Ok(Value::Str(format!("n{a};"))),
+            ("HostName", [Value::Int(a)]) => Ok(Value::Str(format!("n{a};").into())),
             ("HostScale", [Value::Real(a), Value::Int(b)]) => Ok(Value::Real(a * *b as f32)),
             _ => Err(format!("unexpected native {name}")),
         }
