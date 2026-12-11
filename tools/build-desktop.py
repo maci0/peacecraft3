@@ -272,14 +272,23 @@ def build(target):
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     basename = "peacecraft3-" + target
-    if "windows" in target:
-        archive = dist / (basename + ".zip")
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-            bundle.write(binary, binary_name)
-    else:
-        archive = dist / (basename + ".tar.gz")
-        with tarfile.open(archive, "w:gz") as bundle:
-            bundle.add(binary, arcname=binary_name)
+    suffix = ".zip" if "windows" in target else ".tar.gz"
+    # Stage next to the destination and rename over it: writing the archive
+    # in place truncates the previous good archive, so a crash mid-packaging
+    # (or a rerun killed there) destroys it and its checksum pair diverges.
+    staging = dist / f".{basename}.staging-{os.getpid()}{suffix}"
+    try:
+        if "windows" in target:
+            with zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as bundle:
+                bundle.write(binary, binary_name)
+        else:
+            with tarfile.open(staging, "w:gz") as bundle:
+                bundle.add(binary, arcname=binary_name)
+        archive = dist / (basename + suffix)
+        os.replace(staging, archive)
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
     checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_name(archive.name + ".sha256").write_text(checksum + "  " + archive.name + "\n")
     print("Built, tested, and verified " + str(archive), flush=True)

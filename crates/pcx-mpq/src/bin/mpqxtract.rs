@@ -254,7 +254,38 @@ fn main() -> ExitCode {
                         if wildcard && let Some(parent) = destination.parent() {
                             std::fs::create_dir_all(parent)?;
                         }
-                        std::fs::write(destination, &bytes)
+                        // Publish atomically: a bare `fs::write` truncates the
+                        // previous extraction up front, so an interrupted rerun
+                        // leaves a partial file where a complete one stood.
+                        // Stage beside the destination, then rename over it.
+                        let parent = destination.parent().filter(|p| !p.as_os_str().is_empty());
+                        let staging = match parent {
+                            Some(dir) => dir.join(format!(
+                                ".mpqxtract-{}-{}.tmp",
+                                std::process::id(),
+                                destination
+                                    .file_name()
+                                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                            )),
+                            None => {
+                                std::path::PathBuf::from(format!(
+                                    ".mpqxtract-{}-{}.tmp",
+                                    std::process::id(),
+                                    destination
+                                        .file_name()
+                                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                                ))
+                            }
+                        };
+                        let staged = || -> std::io::Result<()> {
+                            std::fs::write(&staging, &bytes)?;
+                            std::fs::rename(&staging, destination)
+                        };
+                        let result = staged();
+                        if result.is_err() {
+                            let _ = std::fs::remove_file(&staging);
+                        }
+                        result
                     };
                     if let Err(e) = write() {
                         eprintln!("{path}: {}: {e}", destination.display());

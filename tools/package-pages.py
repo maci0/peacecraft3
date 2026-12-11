@@ -6,7 +6,9 @@ import gzip
 import hashlib
 import io
 from pathlib import Path, PurePosixPath
+import os
 import re
+import shutil
 import tarfile
 import tempfile
 
@@ -142,12 +144,27 @@ def package(source: Path, output: Path, codec: Path) -> list[str]:
     if output.resolve() == source.resolve() or source.resolve() in output.resolve().parents:
         raise ValueError("Output must be outside the source tree")
     files = collect(source, codec)
-    output.mkdir(parents=True, exist_ok=True)
-    for relative, data in files.items():
-        target = output / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("xb") as stream:
-            stream.write(data)
+    # Stage beside the destination and rename into place: a crash mid-write
+    # leaves a partial tree that a rerun can never overwrite (`xb` plus the
+    # empty-output refusal). Staging makes a rerun converge to the same tree;
+    # the rename only happens once every file is written.
+    staging = output.parent / f".{output.name}.staging-{os.getpid()}"
+    if staging.is_symlink() or (staging.exists() and any(staging.iterdir())):
+        raise ValueError(f"Output must be absent or empty: {output}")
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        for relative, data in files.items():
+            target = staging / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(data)
+        if output.exists():
+            output.rmdir()
+        staging.rename(output)
+    except BaseException:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
     return sorted(files)
 
 
@@ -212,7 +229,17 @@ def self_test() -> None:
         license.write_text("changed source")
         refuses("codec-hash")
         assert not (root / "codec-hash").exists()
-    print("Package self-test passed: allowlist, reachable snippets, nonempty output, missing files, symlinks and escaping imports.")
+        license.write_text("synthetic license fixture\n")
+        # A crashed run leaves only its pid-named staging directory; it must not
+        # brick a rerun, and packaging into a pre-existing empty directory works.
+        orphan = root / ".rerun.staging-999999999"
+        orphan.mkdir()
+        (orphan / "partial").write_text("crashed mid-write\n")
+        assert package(source, root / "rerun", codec)
+        (root / "empty").mkdir()
+        assert package(source, root / "empty", codec)
+        assert (root / "empty" / "index.html").exists()
+    print("Package self-test passed: allowlist, reachable snippets, crash-orphan rerun, nonempty output, missing files, symlinks and escaping imports.")
 
 
 def main() -> None:
