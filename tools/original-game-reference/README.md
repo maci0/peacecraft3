@@ -363,7 +363,8 @@ image, declarations and probe must agree. The comparison validates executed seed
 acknowledgments, every call's order/arguments, complete exports, fingerprints and
 successful collection/execution. It writes a local side-by-side HTML table with
 real bits shown in hexadecimal and reports the earliest differing operation.
-Exit 0 means all ordered results match, exit 1 means they differ, and exit 2
+Exit 0 means all ordered results match, exit 1 means `rng_differ`, exit 3
+means `{differ, screenshots_differ}`, and exit 2
 means refusal. Existing outputs refuse reuse; replaying game input is never an
 automatic retry. Malformed, over-budget or duplicate-field inputs refuse with
 JSON diagnostics on stderr and no stdout data.

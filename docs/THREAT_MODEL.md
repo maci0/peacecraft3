@@ -243,14 +243,16 @@ file's version line).
   summary, last-reviewed date, and file references; owner/cadence
   intentionally unnamed (none exists in-tree — do not invent).
 - `SECURITY.md` (repo root) states supported versions truthfully (current
-  `0.24.0` line, `Cargo.toml:24`), names the parser/host focus areas, and
+  `0.25.0` line, `Cargo.toml:24`), names the parser/host focus areas, and
   gives **no disclosure contact** because none is published in the tree.
   Add one when the project publishes one.
 - Response readiness (note only): no audit trail for session-host events —
   admission, token claims, and slot burns leave no persisted record (host
   errors are returned to the peer as `{"error":…}` and to stderr only;
-  `tracing-subscriber` is a dependency, `Cargo.toml:68`, but the host does
-  not emit security events through it). No documented report→fix→release
+  `tracing-subscriber` is a workspace dependency, `Cargo.toml:68`, and
+  the host now emits `tracing` diagnostics to stderr behind the
+  `session-server` feature, but there is still no persisted audit
+  record of admission/token/slot events). No documented report→fix→release
   path exists in-tree besides the normal contribution flow in
   `CONTRIBUTING.md` (`make verify`). Release cadence evidence:
   `docs/releases/0.24.0.md`.
