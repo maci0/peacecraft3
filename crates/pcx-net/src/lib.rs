@@ -105,6 +105,8 @@ pub enum CodecError {
     UnsupportedSnapshotVersion { found: u8, supported: u8 },
     #[error("snapshot selection flag {flag} at record {record} is not 0 or 1")]
     BadSelectionFlag { record: u32, flag: u8 },
+    #[error("snapshot unit-move flag {flag} at record {record} is not 0 or 1")]
+    BadMoveTargetFlag { record: u32, flag: u8 },
 }
 
 /// What a datagram means.
@@ -461,13 +463,19 @@ pub fn decode_world_payload(tick: u64, bytes: &[u8]) -> Result<pcx_sim::World, C
     };
     let next_unit_id = take_u32(0)?;
     let count = take_u32(4)?;
-    let take_unit = |at: &mut usize| -> Result<pcx_sim::Unit, CodecError> {
+    let take_unit = |at: &mut usize, record: u32| -> Result<pcx_sim::Unit, CodecError> {
         let (chunk, head) = world_payload_span(bytes, *at, UNIT_HEAD_BYTES)?;
         let id = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
         let owner = chunk[4];
         let x = i32::from_le_bytes(chunk[5..9].try_into().unwrap());
         let y = i32::from_le_bytes(chunk[9..13].try_into().unwrap());
-        let has_target = chunk[13] != 0;
+        let has_target = match chunk[13] {
+            0 => false,
+            1 => true,
+            flag => {
+                return Err(CodecError::BadMoveTargetFlag { record, flag });
+            }
+        };
         *at = head;
         let move_target = if has_target {
             let (target, end) = world_payload_span(bytes, *at, UNIT_TARGET_BYTES)?;
@@ -490,15 +498,15 @@ pub fn decode_world_payload(tick: u64, bytes: &[u8]) -> Result<pcx_sim::World, C
     };
     // Check the complete immutable frame before allocating unit metadata.
     let mut at = 8usize;
-    for _ in 0..count {
-        take_unit(&mut at)?;
+    for record in 0..count {
+        take_unit(&mut at, record)?;
     }
     let flags = world_selection_flags(bytes, at, count)?;
     let mut units = Vec::with_capacity(count.min(4096) as usize);
     let mut unit_ids = BTreeMap::new();
     at = 8;
     for record in 0..count {
-        let mut unit = take_unit(&mut at)?;
+        let mut unit = take_unit(&mut at, record)?;
         if let Some(flags) = &flags {
             unit.selected = flags[record as usize] == 1;
         }
@@ -1712,6 +1720,19 @@ mod tests {
             original.unit(far).unwrap().move_target,
             Some((FX_ONE * 20, 0))
         );
+    }
+
+    #[test]
+    fn a_move_target_flag_outside_0_and_1_is_refused_not_read_as_true() {
+        let mut world = World::empty();
+        world.spawn(0, 0, 0);
+        let mut bytes = encode_world_payload(&world);
+        // Unit record starts at 8; has_target is its 14th byte (offset 13).
+        bytes[8 + 13] = 2;
+        assert!(matches!(
+            decode_world_payload(0, &bytes),
+            Err(CodecError::BadMoveTargetFlag { record: 0, flag: 2 })
+        ));
     }
 
     #[test]

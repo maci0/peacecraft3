@@ -231,6 +231,10 @@ pub enum Encoding {
     /// BLP2 encoding byte 3, raw BGRA, four bytes per pixel. Refused; no
     /// shipped byte confirms it.
     Bgra,
+    /// A header byte outside the measured sets: BLP1 `content` other than
+    /// 0/1, or BLP2 format byte other than 1/2/3. No decode path claims it;
+    /// classification must not invent a measured encoding for it.
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -365,17 +369,16 @@ impl Header {
     /// two-plane forms apart, because the header does not.
     pub fn encoding(&self) -> Encoding {
         match self.variant() {
-            Variant::Blp1 => {
-                if self.content == 0 {
-                    Encoding::Jpeg
-                } else {
-                    Encoding::Paletted
-                }
-            }
+            Variant::Blp1 => match self.content {
+                0 => Encoding::Jpeg,
+                1 => Encoding::Paletted,
+                _ => Encoding::Unknown,
+            },
             Variant::Blp2 => match self.format {
                 1 => Encoding::Paletted,
                 2 => Encoding::Dxt,
-                _ => Encoding::Bgra,
+                3 => Encoding::Bgra,
+                _ => Encoding::Unknown,
             },
             // Header::parse refuses BLP0. This arm only classifies a manually built header.
             Variant::Blp0 => Encoding::Jpeg,
@@ -387,8 +390,11 @@ impl Header {
     pub fn mip_encoding(&self, d: &[u8], index: usize) -> Result<Encoding, Error> {
         match self.encoding() {
             // The BLP2 payload formats are refused, so their plane layout is
-            // never asserted against bytes we do not have.
-            e @ (Encoding::Dxt | Encoding::Bgra | Encoding::Jpeg) => Ok(e),
+            // never asserted against bytes we do not have. `Unknown` reaches
+            // here only for a header byte outside the measured sets; the
+            // decode paths refuse it (UnknownContent / Blp2Unmeasured), so
+            // classifying it is all that is ever asserted.
+            e @ (Encoding::Dxt | Encoding::Bgra | Encoding::Jpeg | Encoding::Unknown) => Ok(e),
             _ => match bytes_per_pixel(d, self, index)? {
                 Some(BPP_INDEX) => Ok(Encoding::Paletted),
                 Some(BPP_INDEX_ALPHA) => Ok(Encoding::PalettedWithAlpha),
@@ -1461,6 +1467,26 @@ mod tests {
             assert!(matches!(e, Error::Blp2Unmeasured { format: f } if f == format));
             assert_eq!(e.kind(), "blp2-unmeasured");
         }
+    }
+
+    /// Unmeasured header bytes classify as `Unknown`, never as a measured
+    /// encoding the decode paths would then refuse for the wrong reason.
+    #[test]
+    fn unmeasured_header_bytes_classify_as_unknown_not_a_measured_encoding() {
+        // BLP1 content outside {0, 1} is not Paletted.
+        let mut d = vec![0u8; 0x9C + 64 + 0x100];
+        d[..4].copy_from_slice(b"BLP1");
+        d[0x04..0x08].copy_from_slice(&7u32.to_le_bytes());
+        d[0x1C..0x20].copy_from_slice(&0x124u32.to_le_bytes());
+        let h = Header::parse(&d).unwrap();
+        assert_eq!(h.encoding(), Encoding::Unknown);
+        // BLP2 format outside {1, 2, 3} is not Bgra.
+        let mut d = vec![0u8; 0x94 + 64 + 0x100];
+        d[..4].copy_from_slice(b"BLP2");
+        d[0x08] = 9;
+        let h = Header::parse(&d).unwrap();
+        assert_eq!(h.encoding(), Encoding::Unknown);
+        assert_eq!(h.mip_encoding(&d, 0).unwrap(), Encoding::Unknown);
     }
 
     /// Refuse unsupported `content` values and include the value in the error.
