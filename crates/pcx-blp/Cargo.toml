@@ -21,6 +21,7 @@ thiserror.workspace = true
 jpeg-decoder = { version = "0.3", features = ["platform_independent"] }
 
 [dev-dependencies]
+rayon = { path = "../../vendor/rayon" }
 pcx-mdl.workspace = true
 pcx-sim.workspace = true
 pcx-tga.workspace = true
