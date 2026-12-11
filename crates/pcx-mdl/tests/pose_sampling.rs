@@ -350,8 +350,7 @@ fn duplicate_kind_tracks_are_rejected_at_parse() {
     };
     mk(&mut bone);
     mk(&mut bone);
-    // adjust size: 96 + 2*(16+16) + 8 trailer? Bone record size field is size excluding? Follow blended_model: size 176 with one track (96+16+64+? ) Let's just set size = bone.len()-? ; parser: span=size+BONE_TRAILER(8), tracks_end=end-8. So total record = size+8. bone vec currently without trailer bytes.
-    // Append 8 trailer bytes then fix size.
+    // Record size excludes the 8-byte trailer the parser adds back.
     bone.extend([0u8; 8]);
     let size = (bone.len() - 8) as u32;
     bone[..4].copy_from_slice(&size.to_le_bytes());

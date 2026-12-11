@@ -1,5 +1,42 @@
 //! `[Misc]` settings from explicitly ordered stock/map profiles.
-use super::defaults::{parse_config_profile, profile_elements};
+use super::defaults::{ParsedProfile, parse_config_profile, profile_elements};
+
+/// Charge one supplied profile against the byte budget. `count_member`
+/// retains each reader's existing accounting (member identity counted or not).
+fn charge(
+    total: &mut usize,
+    member: &str,
+    bytes: &[u8],
+    max_bytes: usize,
+    count_member: bool,
+) -> Result<(), String> {
+    *total = total
+        .checked_add(bytes.len())
+        .and_then(|n| {
+            if count_member {
+                n.checked_add(member.len())
+            } else {
+                Some(n)
+            }
+        })
+        .ok_or("misc profile size overflow")?;
+    if member.is_empty() || *total > max_bytes {
+        return Err(format!("{member}: misc profile byte budget or identity"));
+    }
+    Ok(())
+}
+
+fn parse_misc(
+    member: &str,
+    bytes: &[u8],
+    refuse_unresolved: bool,
+) -> Result<ParsedProfile, String> {
+    let profile = parse_config_profile(bytes, member).map_err(|e| e.to_string())?;
+    if refuse_unresolved && let Some(error) = profile.unresolved().first() {
+        return Err(error.to_string());
+    }
+    Ok(profile)
+}
 
 /// An ordered profile integer list, replacing the entire earlier list. Missing
 /// elements use the caller's source-derived initializer; excess elements are ignored.
@@ -18,17 +55,8 @@ pub fn misc_integer_list(
         return Err("misc integer list output budget".into());
     }
     for &(member, bytes) in profiles {
-        total = total
-            .checked_add(bytes.len())
-            .and_then(|n| n.checked_add(member.len()))
-            .ok_or("misc profile size overflow")?;
-        if member.is_empty() || total > max_bytes {
-            return Err(format!("{member}: misc profile byte budget or identity"));
-        }
-        let profile = parse_config_profile(bytes, member).map_err(|e| e.to_string())?;
-        if let Some(error) = profile.unresolved().first() {
-            return Err(error.to_string());
-        }
+        charge(&mut total, member, bytes, max_bytes, true)?;
+        let profile = parse_misc(member, bytes, true)?;
         let fields = profile.raw_fields("misc", &key.to_ascii_lowercase());
         if fields.is_empty() {
             continue;
@@ -70,17 +98,8 @@ pub fn misc_scalars<const N: usize>(
     let mut values = [None; N];
     let mut sources = Vec::new();
     for &(member, bytes) in profiles {
-        total = total
-            .checked_add(bytes.len())
-            .and_then(|n| n.checked_add(member.len()))
-            .ok_or("misc profile size overflow")?;
-        if member.is_empty() || total > max_bytes {
-            return Err(format!("{member}: misc profile byte budget or identity"));
-        }
-        let profile = parse_config_profile(bytes, member).map_err(|e| e.to_string())?;
-        if let Some(error) = profile.unresolved().first() {
-            return Err(error.to_string());
-        }
+        charge(&mut total, member, bytes, max_bytes, true)?;
+        let profile = parse_misc(member, bytes, true)?;
         for (key, target) in keys.iter().zip(values.iter_mut()) {
             let fields = profile.raw_fields("misc", &key.to_ascii_lowercase());
             if fields.is_empty() {
@@ -116,13 +135,8 @@ pub fn misc_lists<const N: usize>(
     let mut values: [Option<Vec<f32>>; N] = std::array::from_fn(|_| None);
     let mut total = 0usize;
     for &(member, bytes) in profiles {
-        total = total
-            .checked_add(bytes.len())
-            .ok_or("misc profile size overflow")?;
-        if member.is_empty() || total > max_bytes {
-            return Err(format!("{member}: misc profile byte budget or identity"));
-        }
-        let profile = parse_config_profile(bytes, member).map_err(|e| e.to_string())?;
+        charge(&mut total, member, bytes, max_bytes, false)?;
+        let profile = parse_misc(member, bytes, false)?;
         for (key, target) in keys.iter().zip(values.iter_mut()) {
             let fields = profile.raw_fields("misc", &key.to_ascii_lowercase());
             if fields.is_empty() {

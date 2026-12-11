@@ -92,6 +92,19 @@ impl Format {
         }
     }
 
+    fn bytes(&self, m: &Map<'_>) -> Result<Vec<u8>, pcx_mpq::Error> {
+        match self {
+            Format::Doo => m.extract("war3map.doo"),
+            Format::Shd => m.extract("war3map.shd"),
+            Format::Map => m
+                .minimap_image()
+                .map(|i| i.raw().to_vec())
+                .map_err(|e| pcx_mpq::Error::NotFound(e.to_string())),
+            Format::Ter => m.extract("war3map.mmp"),
+            Format::W3i => m.extract(pcx_map::info::INFO_NAME),
+        }
+    }
+
     fn role_note(&self) -> Option<&'static str> {
         match self {
             Format::Map => Some(
@@ -106,21 +119,12 @@ impl Format {
 }
 
 fn format_info(m: &Map<'_>, what: &Format) {
-    let raw = match what {
-        Format::Doo => m.extract("war3map.doo"),
-        Format::Shd => m.extract("war3map.shd"),
-        Format::Map => match m.minimap_image() {
-            Ok(img) => Ok(img.raw().to_vec()),
-            Err(e) => {
-                println!("  unavailable: {e}");
-                return;
-            }
-        },
-        Format::Ter => m.extract("war3map.mmp"),
-        Format::W3i => m.extract(pcx_map::info::INFO_NAME),
-    };
-    let raw = match raw {
+    let raw = match what.bytes(m) {
         Ok(b) => b,
+        Err(e) if matches!(what, Format::Map) => {
+            println!("  unavailable: {e}");
+            return;
+        }
         Err(e) => {
             println!("  {}: unavailable: {e}", what.label());
             return;
@@ -344,6 +348,20 @@ fn format_hash(m: &Map<'_>, what: &Format) {
     }
 }
 
+fn extract_raw(set: &mut pcx_mpq::MpqSet, path: &str) -> Result<Vec<u8>, ExitCode> {
+    set.extract(path).map_err(|e| {
+        eprintln!("{path}: {e}");
+        ExitCode::from(1)
+    })
+}
+
+fn parse_map<'a>(raw: &'a [u8], path: &str) -> Result<Map<'a>, ExitCode> {
+    Map::parse(raw).map_err(|e| {
+        eprintln!("{path}: {e}");
+        ExitCode::from(1)
+    })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("census");
@@ -383,35 +401,20 @@ fn main() -> ExitCode {
             eprintln!("usage: mapx {cmd} <install_dir> <map.w3m> [info|dump [bytes]|hash]");
             return ExitCode::from(2);
         };
-        let raw = match set.extract(path) {
+        let raw = match extract_raw(&mut set, path) {
             Ok(b) => b,
-            Err(e) => {
-                eprintln!("{path}: {e}");
-                return ExitCode::from(1);
-            }
+            Err(code) => return code,
         };
-        let m = match Map::parse(&raw) {
+        let m = match parse_map(&raw, path) {
             Ok(m) => m,
-            Err(e) => {
-                eprintln!("{path}: {e}");
-                return ExitCode::from(1);
-            }
+            Err(code) => return code,
         };
         println!("{path}");
         match args.get(3).map(String::as_str).unwrap_or("info") {
             "info" => format_info(&m, &what),
             "dump" => {
                 let n: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(256);
-                let bytes = match &what {
-                    Format::Doo => m.extract("war3map.doo"),
-                    Format::Shd => m.extract("war3map.shd"),
-                    Format::Map => m
-                        .minimap_image()
-                        .map(|i| i.raw().to_vec())
-                        .map_err(|e| pcx_mpq::Error::NotFound(e.to_string())),
-                    Format::Ter => m.extract("war3map.mmp"),
-                    Format::W3i => m.extract(pcx_map::info::INFO_NAME),
-                };
+                let bytes = what.bytes(&m);
                 match bytes {
                     Ok(b) => {
                         println!("{} {} bytes", what.label(), b.len());
@@ -485,19 +488,13 @@ fn main() -> ExitCode {
                 eprintln!("usage: mapx info <install_dir> <map.w3m>");
                 return ExitCode::from(2);
             };
-            let raw = match set.extract(path) {
+            let raw = match extract_raw(&mut set, path) {
                 Ok(b) => b,
-                Err(e) => {
-                    eprintln!("{path}: {e}");
-                    return ExitCode::from(1);
-                }
+                Err(code) => return code,
             };
-            let m = match Map::parse(&raw) {
+            let m = match parse_map(&raw, path) {
                 Ok(m) => m,
-                Err(e) => {
-                    eprintln!("{path}: {e}");
-                    return ExitCode::from(1);
-                }
+                Err(code) => return code,
             };
             let h = &m.header;
             println!("{path}");
@@ -605,19 +602,16 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             let n: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(256);
-            let raw = match set.extract(path) {
+            let raw = match extract_raw(&mut set, path) {
                 Ok(b) => b,
-                Err(e) => {
-                    eprintln!("{path}: {e}");
-                    return ExitCode::from(1);
-                }
+                Err(code) => return code,
             };
             let bytes: Vec<u8> = match what.as_str() {
                 "header" => raw[..raw.len().min(0x200)].to_vec(),
                 "terrain" => {
-                    let Ok(m) = Map::parse(&raw) else {
-                        eprintln!("{path}: bad header");
-                        return ExitCode::from(1);
+                    let m = match parse_map(&raw, path) {
+                        Ok(m) => m,
+                        Err(code) => return code,
                     };
                     match m.extract("war3map.w3e") {
                         Ok(v) => v,
@@ -628,20 +622,17 @@ fn main() -> ExitCode {
                     }
                 }
                 "doo" | "shd" | "map" | "ter" => {
-                    let Ok(m) = Map::parse(&raw) else {
-                        eprintln!("{path}: bad header");
-                        return ExitCode::from(1);
+                    let m = match parse_map(&raw, path) {
+                        Ok(m) => m,
+                        Err(code) => return code,
                     };
-                    let got = match what.as_str() {
-                        "doo" => m.extract("war3map.doo"),
-                        "shd" => m.extract("war3map.shd"),
-                        "map" => m
-                            .minimap_image()
-                            .map(|i| i.raw().to_vec())
-                            .map_err(|e| pcx_mpq::Error::NotFound(e.to_string())),
-                        _ => m.extract("war3map.mmp"),
+                    let fmt = match what.as_str() {
+                        "doo" => Format::Doo,
+                        "shd" => Format::Shd,
+                        "map" => Format::Map,
+                        _ => Format::Ter,
                     };
-                    match got {
+                    match fmt.bytes(&m) {
                         Ok(v) => v,
                         Err(e) => {
                             eprintln!("{path}: {e}");
@@ -663,19 +654,13 @@ fn main() -> ExitCode {
                 eprintln!("usage: mapx hash <install_dir> <map.w3m>");
                 return ExitCode::from(2);
             };
-            let raw = match set.extract(path) {
+            let raw = match extract_raw(&mut set, path) {
                 Ok(b) => b,
-                Err(e) => {
-                    eprintln!("{path}: {e}");
-                    return ExitCode::from(1);
-                }
+                Err(code) => return code,
             };
-            let m = match Map::parse(&raw) {
+            let m = match parse_map(&raw, path) {
                 Ok(m) => m,
-                Err(e) => {
-                    eprintln!("{path}: {e}");
-                    return ExitCode::from(1);
-                }
+                Err(code) => return code,
             };
             println!("{path} file {:016x}", pcx_map::map_hash(m.raw()));
             match m.terrain() {
