@@ -122,7 +122,10 @@ footer { margin-top: 1.5rem; }
 
 </style>
   <link rel="modulepreload" href="./pkg/peacecraft3.js" fetchpriority="high">
-  <link rel="preload" href="./pkg/peacecraft3_bg.wasm" as="fetch" type="application/wasm" crossorigin fetchpriority="high">
+  <!-- Preload the gzip sidecar fetchWasmModule consumes first on Pages; preloading
+       the raw module wasted that full download (index.html keeps the raw preload:
+       its default init() fetches the raw URL). -->
+  <link rel="preload" href="./pkg/peacecraft3_bg.wasm.gz" as="fetch" type="application/gzip" crossorigin fetchpriority="high">
   <link rel="modulepreload" href="./loader.js" fetchpriority="high">
   <link rel="modulepreload" href="./loading.js">
   <link rel="modulepreload" href="./menu-settings.js">

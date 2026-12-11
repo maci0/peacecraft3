@@ -52,6 +52,21 @@ test('entry pages modulepreload the loader static dependency graph, not deferred
   assert.match(loader, /import '\.\/game-cache\.js'/);
 });
 
+test('wasm preload href matches the URL each page actually fetches', async () => {
+  // demoOnly path: fetchWasmModule fetches `<wasm>.gz` first (raw fallback only),
+  // so demo.html must preload the sidecar; preloading raw wasted a full raw
+  // download on Pages beside the sidecar. Non-demo: default init() fetches the
+  // raw URL from pkg/peacecraft3.js, so index.html preloads raw.
+  const demo = await readFile(new URL('../../web/demo.html', import.meta.url), 'utf8');
+  assert.match(demo, /<link rel="preload" href="\.\/pkg\/peacecraft3_bg\.wasm\.gz" as="fetch"[^>]*>/);
+  assert.doesNotMatch(demo, /<link rel="preload" href="\.\/pkg\/peacecraft3_bg\.wasm"/);
+  const index = await readFile(new URL('../../web/index.html', import.meta.url), 'utf8');
+  assert.match(index, /<link rel="preload" href="\.\/pkg\/peacecraft3_bg\.wasm" as="fetch"[^>]*>/);
+  assert.doesNotMatch(index, /peacecraft3_bg\.wasm\.gz/);
+  const loading = await readFile(new URL('../../web/loading.js', import.meta.url), 'utf8');
+  assert.match(loading, /url\.pathname\}\.gz/);
+});
+
 test('demo css rides in the HTML first response, not a render-blocking request', async () => {
   const html = await readFile(new URL('../../web/demo.html', import.meta.url), 'utf8');
   assert.ok(!html.includes('href="./demo.css"'));
