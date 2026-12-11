@@ -162,6 +162,8 @@ pub enum W3gError {
     BlockMismatch { index: usize },
     #[error("blocks inflate to {available} bytes, short of the declared {declared}")]
     ContentShort { available: usize, declared: usize },
+    #[error("blocks inflate past the declared {declared} bytes (to {available}) before allocation")]
+    ContentOver { available: usize, declared: usize },
     #[error("content byte {at} past the declared end is not zero padding")]
     Padding { at: usize },
     #[error("unsupported shape at byte {at}: {what}")]
@@ -180,7 +182,8 @@ pub fn parse(bytes: &[u8]) -> Result<Replay, W3gError> {
         return Err(W3gError::BadTitle);
     }
     let (header, block_count) = read_header(bytes)?;
-    let (mut content, block_fields) = inflate_blocks(bytes, block_count)?;
+    let (mut content, block_fields) =
+        inflate_blocks(bytes, block_count, header.decompressed_size as usize)?;
     let declared = header.decompressed_size as usize;
     if content.len() < declared {
         return Err(W3gError::ContentShort {
@@ -346,11 +349,23 @@ fn read_header(bytes: &[u8]) -> Result<(Header, usize), W3gError> {
     Ok((header, block_count))
 }
 
-fn inflate_blocks(bytes: &[u8], count: usize) -> Result<(Vec<u8>, Vec<u32>), W3gError> {
+fn inflate_blocks(
+    bytes: &[u8],
+    count: usize,
+    declared: usize,
+) -> Result<(Vec<u8>, Vec<u32>), W3gError> {
     if count > bytes.len().saturating_sub(HEADER_LEN) / BLOCK_HEAD_LEN {
         return Err(W3gError::Truncated { at: bytes.len() });
     }
+    // Refuse inflated output past the header's declared size (plus at most
+    // one block of zero padding on the final block) *before* allocating for
+    // it: without the cap, a small file of high-ratio zlib blocks expands
+    // into gigabytes before the declared-size check in `parse` ever runs.
+    let cap = declared.saturating_add(BLOCK_SIZE);
     let mut content = Vec::new();
+    content
+        .try_reserve(declared.min(cap))
+        .map_err(|_| W3gError::Capacity)?;
     let mut fields = Vec::new();
     let mut at = HEADER_LEN;
     for index in 0..count {
@@ -369,6 +384,12 @@ fn inflate_blocks(bytes: &[u8], count: usize) -> Result<(Vec<u8>, Vec<u32>), W3g
         }
         fields.try_reserve(1).map_err(|_| W3gError::Capacity)?;
         fields.push(stored);
+        if inflated > cap.saturating_sub(content.len()) {
+            return Err(W3gError::ContentOver {
+                available: content.len().saturating_add(inflated),
+                declared,
+            });
+        }
         let mut out = vec![0u8; inflated];
         let mut zlib = Decompress::new(true);
         // The sample's streams end without an end-of-stream marker, so Sync decodes what is there.
@@ -997,6 +1018,23 @@ mod tests {
             parse(&bytes),
             Err(W3gError::BlockCrc { index: 0, .. })
         ));
+    }
+
+    #[test]
+    fn blocks_inflating_past_the_declared_size_are_refused_before_allocation() {
+        // Declared size shrunk below the real content: the parser must refuse
+        // at the inflation cap, not after materializing every block. A
+        // two-block file is used so the overflow lands past the one-block
+        // zero-padding allowance, not inside it.
+        let big = records(&vec![0x10; 9000], 12);
+        let mut bytes = file(&sample_startup(), &big, None, &[]);
+        bytes[40..44].copy_from_slice(&1u32.to_le_bytes());
+        // Re-seal the header CRC so the size field is the only defect.
+        let mut head = bytes[..HEADER_LEN].to_vec();
+        head[CRC_FIELD].fill(0);
+        let crc = crc32fast::hash(&head);
+        bytes[CRC_FIELD.start..CRC_FIELD.end].copy_from_slice(&crc.to_le_bytes());
+        assert!(matches!(parse(&bytes), Err(W3gError::ContentOver { .. })));
     }
 
     #[test]

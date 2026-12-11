@@ -1,12 +1,13 @@
 use std::{
     io::{self, Read, Write},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tungstenite::{
     Error, HandshakeError, WebSocket,
     handshake::{
         MidHandshake,
-        server::{NoCallback, ServerHandshake},
+        server::{ErrorResponse, ServerHandshake},
     },
     protocol::WebSocketConfig,
 };
@@ -66,19 +67,94 @@ impl<S: Write> Write for Io<S> {
 }
 
 pub(super) struct Pending<S: Read + Write> {
-    handshake: Option<MidHandshake<ServerHandshake<Io<S>, NoCallback>>>,
+    handshake: Option<MidHandshake<ServerHandshake<Io<S>, OriginGate>>>,
     deadline: Instant,
+}
+
+/// Handshake callback rejecting browser cross-site WebSocket hijacking:
+/// a web page on any origin can open a socket to this host from a visitor's
+/// browser, so an untrusted `Origin` must not be admitted just because the
+/// upgrade is well-formed. Non-browser clients send no `Origin` and stay
+/// admitted; browser clients from loopback pages (the local demo) and from
+/// origins the operator explicitly configured are admitted. Everything else
+/// gets a 403 before any token is read.
+struct OriginGate {
+    allowed: Arc<[String]>,
+}
+
+impl OriginGate {
+    fn admits(&self, origin: Option<&str>) -> bool {
+        let Some(origin) = origin else { return true };
+        let origin = origin.trim();
+        if self.allowed.iter().any(|a| a.eq_ignore_ascii_case(origin)) {
+            return true;
+        }
+        is_loopback_origin(origin)
+    }
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
+        return false;
+    }
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .strip_prefix('[')
+        .map(|rest| rest.split(']').next().unwrap_or_default())
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or_default());
+    host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+impl tungstenite::handshake::server::Callback for OriginGate {
+    fn on_request(
+        self,
+        request: &tungstenite::handshake::server::Request,
+        response: tungstenite::handshake::server::Response,
+    ) -> Result<tungstenite::handshake::server::Response, ErrorResponse> {
+        let mut origins = request.headers().get_all("origin").into_iter();
+        let admitted = match (origins.next(), origins.next()) {
+            (None, _) => true,
+            (Some(value), None) => value.to_str().is_ok_and(|origin| self.admits(Some(origin))),
+            (Some(_), Some(_)) => false,
+        };
+        if admitted {
+            Ok(response)
+        } else {
+            let refusal = tungstenite::handshake::server::Response::builder()
+                .status(tungstenite::http::StatusCode::FORBIDDEN)
+                .body(())
+                .expect("403 response builder")
+                .map(|()| Some("forbidden origin".to_string()));
+            Err(refusal)
+        }
+    }
 }
 impl<S: Read + Write> Pending<S> {
     /// The caller must configure the underlying stream as nonblocking first.
-    pub(super) fn new(stream: S, config: WebSocketConfig, now: Instant) -> Self {
+    pub(super) fn new(
+        stream: S,
+        config: WebSocketConfig,
+        now: Instant,
+        allowed_origins: Arc<[String]>,
+    ) -> Self {
         Self {
             handshake: Some(ServerHandshake::start(
                 Io {
                     stream,
                     budget: Some((0, 0)),
                 },
-                NoCallback,
+                OriginGate {
+                    allowed: allowed_origins,
+                },
                 Some(config),
             )),
             deadline: now + TIMEOUT,
@@ -161,7 +237,12 @@ mod tests {
             bytes: 0,
         })));
         (
-            Pending::new(stream.clone(), WebSocketConfig::default(), Instant::now()),
+            Pending::new(
+                stream.clone(),
+                WebSocketConfig::default(),
+                Instant::now(),
+                Arc::from([]),
+            ),
             stream,
         )
     }
@@ -270,6 +351,55 @@ mod tests {
                 tungstenite::error::ProtocolError::JunkAfterRequest
             ))
         ));
+    }
+
+    #[test]
+    fn foreign_browser_origin_is_refused_loopback_and_configured_are_admitted() {
+        fn request_with_origin(origin: &str) -> Vec<u8> {
+            format!(
+                "GET / HTTP/1.1\r\nHost: example.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\n\r\n"
+            )
+            .into_bytes()
+        }
+        // Cross-site page: refused at handshake with 403, never admitted.
+        for evil in [
+            "https://evil.example",
+            "http://127.0.0.1.evil.example:8932",
+            "https://localhost.evil.example",
+            "http://user@evil.example",
+        ] {
+            let (mut pending, stream) = fixture(&request_with_origin(evil), usize::MAX, usize::MAX);
+            assert!(
+                poll(&mut pending, &stream).is_err(),
+                "origin {evil} admitted"
+            );
+            let held = stream.0.borrow();
+            let response = String::from_utf8_lossy(&held.output);
+            assert!(response.contains("403"), "origin {evil}: {response}");
+        }
+        // Loopback pages (local demo) and no-Origin clients keep working.
+        for ok in [
+            "http://127.0.0.1:8000",
+            "http://localhost:8932",
+            "http://[::1]:8000",
+        ] {
+            let (mut pending, stream) = fixture(&request_with_origin(ok), usize::MAX, usize::MAX);
+            let mut admitted = false;
+            for _ in 0..8 {
+                if poll(&mut pending, &stream).unwrap().is_some() {
+                    admitted = true;
+                    break;
+                }
+            }
+            assert!(admitted, "origin {ok} refused");
+        }
+        // Operator-configured origin (e.g. the hosted demo page).
+        let gate = OriginGate {
+            allowed: Arc::from(["https://demo.example".to_string()]),
+        };
+        assert!(gate.admits(Some("https://demo.example")));
+        assert!(!gate.admits(Some("https://demo.example.evil")));
+        assert!(gate.admits(None));
     }
 
     #[test]

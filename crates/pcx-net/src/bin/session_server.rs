@@ -31,7 +31,7 @@ const SERVICE_INTERVAL: Duration = Duration::from_millis(1);
 #[cfg(not(target_arch = "wasm32"))]
 const SESSION_SEED: u64 = 1;
 #[cfg(not(target_arch = "wasm32"))]
-const USAGE: &str = "usage: session_server [--format json|text] [ADDRESS | identity | check-map --map FILE | schema]";
+const USAGE: &str = "usage: session_server [--format json|text] [--allowed-origin ORIGIN] [ADDRESS | identity | check-map --map FILE | schema]";
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,8 +45,13 @@ enum Invocation {
     Help,
     Schema,
     Identity,
-    CheckMap { path: PathBuf },
-    Serve { address: String },
+    CheckMap {
+        path: PathBuf,
+    },
+    Serve {
+        address: String,
+        allowed_origins: Vec<String>,
+    },
 }
 
 /// Each failure kind has one exit code in `schema`.
@@ -94,6 +99,7 @@ fn parse_args(
     let mut command: Option<&'static str> = None;
     let mut address = None;
     let mut map = None;
+    let mut allowed_origins: Vec<String> = Vec::new();
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -104,6 +110,17 @@ fn parse_args(
                     Some("text") => Format::Text,
                     _ => return Err(Failure::Usage("--format takes json or text".into())),
                 };
+            }
+            "--allowed-origin" => {
+                let origin = args
+                    .next()
+                    .ok_or_else(|| Failure::Usage("--allowed-origin needs an origin".into()))?;
+                if !(origin.starts_with("http://") || origin.starts_with("https://")) {
+                    return Err(Failure::Usage(format!(
+                        "--allowed-origin {origin} is not an http(s) origin"
+                    )));
+                }
+                allowed_origins.push(origin);
             }
             "--print-identity" => set_command(&mut command, "identity")?,
             "--map" => {
@@ -134,7 +151,13 @@ fn parse_args(
         }
     }
     let invocation = match command.unwrap_or("serve") {
+        "schema" if !allowed_origins.is_empty() => {
+            return Err(Failure::Usage("schema takes no --allowed-origin".into()));
+        }
         "schema" => no_extra(Invocation::Schema, &address, &map, "schema")?,
+        "identity" if !allowed_origins.is_empty() => {
+            return Err(Failure::Usage("identity takes no --allowed-origin".into()));
+        }
         "identity" => no_extra(Invocation::Identity, &address, &map, "identity")?,
         "check-map" => {
             if address.is_some() {
@@ -142,11 +165,15 @@ fn parse_args(
                     "check-map takes --map FILE, not an ADDRESS".into(),
                 ));
             }
+            if !allowed_origins.is_empty() {
+                return Err(Failure::Usage("check-map takes no --allowed-origin".into()));
+            }
             let path = map.ok_or_else(|| Failure::Usage("check-map needs --map FILE".into()))?;
             Invocation::CheckMap { path }
         }
         _ => Invocation::Serve {
             address: address.unwrap_or_else(|| DEFAULT_ADDRESS.into()),
+            allowed_origins,
         },
     };
     Ok(invocation)
@@ -233,7 +260,11 @@ fn schema() -> Value {
                 "effects": "non_idempotent",
                 "output_kind": "data",
                 "cardinality": "single",
-                "args": [{ "name": "ADDRESS", "type": "string", "required": false }],
+                "args": [
+                    { "name": "ADDRESS", "type": "string", "required": false },
+                    { "name": "--allowed-origin", "type": "string", "required": false,
+                      "description": "Admit browser pages with this exact Origin (repeatable). Loopback-page origins and origin-less clients are always admitted; other browser origins are refused." }
+                ],
                 "stdout_schema": {
                     "type": "object",
                     "properties": { "listening": { "type": "string" } },
@@ -361,10 +392,11 @@ fn default_log_filter() -> &'static str {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn serve(format: Format, address: &str) -> Result<(), Failure> {
+fn serve(format: Format, address: &str, allowed_origins: &[String]) -> Result<(), Failure> {
     init_logging();
     let mut host = Host::bind(address, local_world(), SESSION_SEED)
         .map_err(|e| Failure::Runtime(format!("{address}: {e}")))?;
+    host.set_allowed_origins(allowed_origins.iter().cloned());
     let listening = host
         .local_addr()
         .map_err(|e| Failure::Runtime(format!("{address}: {e}")))?;
@@ -402,7 +434,10 @@ fn execute(format: Format, invocation: Invocation) -> Result<(), Failure> {
             Ok(())
         }
         Invocation::CheckMap { path } => check_map(&path),
-        Invocation::Serve { address } => serve(format, &address),
+        Invocation::Serve {
+            address,
+            allowed_origins,
+        } => serve(format, &address, &allowed_origins),
     }
 }
 

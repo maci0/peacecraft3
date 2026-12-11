@@ -398,15 +398,31 @@ pub struct CoordinateLimits {
     pub max_column: u32,
 }
 
+/// Default coordinate ceilings for [`Table::parse`] and [`load`].
+///
+/// Row/column iteration (`rows`/`data_rows`) walks every index up to the
+/// maximum, so a few-byte file naming row/column `u32::MAX` otherwise turns
+/// into a multi-billion-step hang (and any [`Vec`] sized from it into an
+/// allocation failure). The ceilings sit far above every shipped SYLK table
+/// (largest `Units\UnitWeapons.slk` is 828 KB) while keeping that walk
+/// bounded. Callers that genuinely need wider coordinates opt in via
+/// [`Table::parse_bounded`]; the `B` record's advisory dimensions are not
+/// limited by these ceilings.
+pub const DEFAULT_COORDINATE_LIMITS: CoordinateLimits = CoordinateLimits {
+    max_row: 1_000_000,
+    max_column: 65_536,
+};
+
 impl Table {
-    /// Parse a whole `.slk`.
+    /// Parse a whole `.slk` under [`DEFAULT_COORDINATE_LIMITS`].
     ///
     /// Fails only on something that makes the grid unrecoverable: a wrong
     /// signature, an unknown record letter, an unterminated quote, a
-    /// non-numeric index, a zero index, or truncation. Provable-but-lossy
-    /// oddities come back in [`Table::anomalies`] instead.
+    /// non-numeric index, a zero index, truncation, or a coordinate past the
+    /// default ceilings. Provable-but-lossy oddities come back in
+    /// [`Table::anomalies`] instead.
     pub fn parse(data: &[u8]) -> Result<Self, Error> {
-        Self::parse_with_limits(data, None)
+        Self::parse_with_limits(data, Some(DEFAULT_COORDINATE_LIMITS))
     }
 
     /// Parse with caller-selected C/F cursor coordinate ceilings.
@@ -1113,7 +1129,8 @@ fn truncate(s: &str, n: usize) -> String {
 pub const MAX_LOAD_BYTES: u64 = 8 << 20;
 
 /// Read one `.slk` file, refusing anything past [`MAX_LOAD_BYTES`] before
-/// allocating for its contents.
+/// allocating for its contents, then parsing under
+/// [`DEFAULT_COORDINATE_LIMITS`].
 pub fn load(path: impl AsRef<Path>) -> Result<Table, Error> {
     use std::io::Read;
     let path = path.as_ref();
@@ -1595,12 +1612,28 @@ mod tests {
     /// One far-out coordinate must not turn the unnamed-column pass into a
     /// walk over every gap up to it: a 39-byte file once hung `Table::parse`
     /// (and every `slqx` invocation) for minutes building billions of
-    /// anomalies, one per empty column below 4,294,967,295.
+    /// anomalies, one per empty column below 4,294,967,295. The default
+    /// entry point now refuses such coordinates outright; the pass itself is
+    /// exercised through the explicit unbounded policy.
     #[test]
     fn a_far_column_does_not_flood_the_unnamed_pass() {
-        let t =
-            Table::parse(b"ID;PWXL;N;E\r\nC;X1;Y1;K\"name\"\r\nC;X4294967295;Y2;K\"a\"\r\nE\r\n")
-                .expect("parses promptly");
+        let far = b"ID;PWXL;N;E\r\nC;X1;Y1;K\"name\"\r\nC;X4294967295;Y2;K\"a\"\r\nE\r\n";
+        assert!(matches!(
+            Table::parse(far),
+            Err(Error::CoordinateLimit {
+                axis: 'X',
+                actual: u32::MAX,
+                ..
+            })
+        ));
+        let t = Table::parse_bounded(
+            far,
+            CoordinateLimits {
+                max_row: u32::MAX,
+                max_column: u32::MAX,
+            },
+        )
+        .expect("parses promptly under the explicit unbounded policy");
         assert_eq!(t.column_count(), u32::MAX);
         let unnamed: Vec<u32> = t
             .anomalies()

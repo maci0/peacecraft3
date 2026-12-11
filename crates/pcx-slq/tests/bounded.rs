@@ -58,6 +58,12 @@ fn exact_coordinate_boundaries_and_unbounded_entry() {
         Some("outside caller policy")
     );
     assert!(Table::parse_bounded(&input, limits(3, 4)).is_err());
+    // The default entry point refuses sparse far coordinates promptly instead
+    // of admitting a table whose row walk spans billions of empty indices.
+    assert!(matches!(
+        Table::parse(b"ID;PWXL;N;E\r\nC;X1;Y4294967295;K\"x\"\r\nE\r\n"),
+        Err(Error::CoordinateLimit { axis: 'Y', .. })
+    ));
 }
 
 #[test]

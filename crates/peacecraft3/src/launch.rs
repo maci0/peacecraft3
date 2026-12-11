@@ -414,11 +414,16 @@ pub(crate) fn pick_product(root: &Path, mode: &GameMode) -> Result<PathBuf, Erro
 /// folder — work, and those are what a 1.29b-targeted run actually uses.
 fn extract_iso(iso: &Path, dest: &Path) -> Result<PathBuf, Error> {
     let out = dest.join("extracted");
+    // argv values are passed positionally after flags; a relative path whose
+    // first component starts with '-' would parse as an innoextract option.
+    // Absolutize both operands so neither can be read as a flag.
+    let iso_abs = absolutize(iso);
+    let out_abs = absolutize(&out);
     let status = std::process::Command::new("innoextract")
         .arg("--gog")
         .arg("--output-dir")
-        .arg(&out)
-        .arg(iso)
+        .arg(&out_abs)
+        .arg(&iso_abs)
         .status()
         .map_err(|e| Error::Stage(format!("innoextract: {e}")))?;
     if !status.success() {
@@ -434,6 +439,17 @@ fn extract_iso(iso: &Path, dest: &Path) -> Result<PathBuf, Error> {
         return Ok(cand);
     }
     Ok(out)
+}
+
+/// `path` made absolute without requiring it to exist: canonicalized when it
+/// does, otherwise joined onto the current directory. Keeps a leading-dash
+/// relative operand from parsing as a tool flag.
+fn absolutize(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(path))
 }
 
 /// Finds `name` in `dir` ignoring case.

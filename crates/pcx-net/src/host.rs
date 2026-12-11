@@ -76,6 +76,9 @@ pub struct Host<A: SessionAuthority = Session> {
     /// token -> player; inserted only after admission, never removed, so its
     /// growth is bounded by the authority roster (see `player_for_new_token`).
     slots: BTreeMap<String, u8>,
+    /// Browser `Origin` values admitted at handshake beyond loopback pages;
+    /// empty by default (see `admission::OriginGate`).
+    allowed_origins: std::sync::Arc<[String]>,
     next_peer: u32,
     next_tick: Instant,
     /// One lag warning per lag episode; reset when the clock catches up.
@@ -101,6 +104,7 @@ impl<A: SessionAuthority> Host<A> {
             connections: BTreeMap::new(),
             pending: Vec::new(),
             slots: BTreeMap::new(),
+            allowed_origins: std::sync::Arc::from([]),
             next_peer: 0,
             next_tick: Instant::now() + TICK_INTERVAL,
             tick_lag_reported: false,
@@ -111,6 +115,18 @@ impl<A: SessionAuthority> Host<A> {
         self.listener.local_addr()
     }
 
+    /// Admit browser pages whose `Origin` exactly matches one of `origins`
+    /// (scheme + host + port, case-insensitive) at handshake. Loopback-page
+    /// origins and origin-less non-browser clients are always admitted;
+    /// any other browser origin is refused with 403 before tokens are read.
+    pub fn set_allowed_origins(&mut self, origins: impl IntoIterator<Item = String>) {
+        self.allowed_origins = origins
+            .into_iter()
+            .map(|o| o.trim().to_string())
+            .filter(|o| !o.is_empty())
+            .collect();
+    }
+
     /// Runs one service pass at `now`: accepts, admits, reads, closes, then advances
     /// the shared clock when a tick is due. An authority that stops ends the pass with an error.
     pub fn poll(&mut self, now: Instant) -> io::Result<()> {
@@ -119,10 +135,12 @@ impl<A: SessionAuthority> Host<A> {
         // or admitted is dropped (closed) here, not leaked into `pending`.
         match self.listener.accept() {
             Ok((stream, remote)) => {
-                if self.connections.len().saturating_add(self.pending.len()) >= MAX_PLAYERS as usize {
+                if self.connections.len().saturating_add(self.pending.len()) >= MAX_PLAYERS as usize
+                {
                     warn!(remote = %remote, connections = self.connections.len(), pending = self.pending.len(), "session_server: peer dropped at capacity");
                     // Drop `stream`, closing the socket.
-                } else if stream.set_nonblocking(true).is_err() || stream.set_nodelay(true).is_err() {
+                } else if stream.set_nonblocking(true).is_err() || stream.set_nodelay(true).is_err()
+                {
                     warn!(remote = %remote, "session_server: peer dropped configuring socket");
                     // Drop `stream`, closing the socket.
                 } else {
@@ -132,8 +150,15 @@ impl<A: SessionAuthority> Host<A> {
                         .max_frame_size(Some(MAX_PACKET_BYTES))
                         .max_write_buffer_size(WRITE_BUFFER_BYTES)
                         .write_buffer_size(0);
-                    self.pending
-                        .push((remote, admission::Pending::new(stream, config, now)));
+                    self.pending.push((
+                        remote,
+                        admission::Pending::new(
+                            stream,
+                            config,
+                            now,
+                            std::sync::Arc::clone(&self.allowed_origins),
+                        ),
+                    ));
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
@@ -177,7 +202,10 @@ impl<A: SessionAuthority> Host<A> {
                 _ => {}
             }
             if connection.player.is_none() && now > connection.deadline {
-                debug!(peer = peer.0, "session_server: peer never sent a token; closing");
+                debug!(
+                    peer = peer.0,
+                    "session_server: peer never sent a token; closing"
+                );
                 closed.push((peer, "join_deadline"));
                 continue;
             }
@@ -188,7 +216,10 @@ impl<A: SessionAuthority> Host<A> {
                             || !token.bytes().all(|c| c.is_ascii_hexdigit())
                         {
                             // Never log the token itself.
-                            warn!(peer = peer.0, "session_server: malformed reconnect token; closing");
+                            warn!(
+                                peer = peer.0,
+                                "session_server: malformed reconnect token; closing"
+                            );
                             closed.push((peer, "bad_token"));
                             break;
                         }
@@ -199,7 +230,11 @@ impl<A: SessionAuthority> Host<A> {
                             let Some(player) =
                                 self.authority.player_for_new_token(self.slots.len())
                             else {
-                                warn!(peer = peer.0, bound_slots = self.slots.len(), "session_server: no player slot for new token; closing");
+                                warn!(
+                                    peer = peer.0,
+                                    bound_slots = self.slots.len(),
+                                    "session_server: no player slot for new token; closing"
+                                );
                                 closed.push((peer, "no_slot"));
                                 break;
                             };
@@ -210,7 +245,12 @@ impl<A: SessionAuthority> Host<A> {
                             closed.push((peer, "join_refused"));
                             break;
                         }
-                        info!(peer = peer.0, player, reconnect = known, "session_server: peer joined");
+                        info!(
+                            peer = peer.0,
+                            player,
+                            reconnect = known,
+                            "session_server: peer joined"
+                        );
                         // Bind only once admitted: slots are never removed, so
                         // inserting before join would burn a slot on failure.
                         if !known {
@@ -222,14 +262,20 @@ impl<A: SessionAuthority> Host<A> {
                             self.identity.to_hex()
                         );
                         let Ok(snapshot) = self.authority.snapshot() else {
-                            warn!(peer = peer.0, player, "session_server: snapshot failed at join; closing");
+                            warn!(
+                                peer = peer.0,
+                                player, "session_server: snapshot failed at join; closing"
+                            );
                             closed.push((peer, "snapshot"));
                             break;
                         };
                         if !send(connection, Message::Text(hello.into()))
                             || !send(connection, Message::Binary(snapshot.into()))
                         {
-                            warn!(peer = peer.0, player, "session_server: greeting send failed; closing");
+                            warn!(
+                                peer = peer.0,
+                                player, "session_server: greeting send failed; closing"
+                            );
                             closed.push((peer, "greeting_send"));
                             break;
                         }
@@ -239,7 +285,10 @@ impl<A: SessionAuthority> Host<A> {
                         match self.authority.receive(peer, &bytes) {
                             Ok(Some(reply)) => {
                                 if !send(connection, Message::Binary(reply.into())) {
-                                    warn!(peer = peer.0, player, "session_server: reply send failed; closing");
+                                    warn!(
+                                        peer = peer.0,
+                                        player, "session_server: reply send failed; closing"
+                                    );
                                     closed.push((peer, "reply_send"));
                                     break;
                                 }
@@ -259,7 +308,11 @@ impl<A: SessionAuthority> Host<A> {
                     }
                     Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {}
                     Ok(_) => {
-                        debug!(peer = peer.0, player = connection.player, "session_server: unexpected message kind; closing");
+                        debug!(
+                            peer = peer.0,
+                            player = connection.player,
+                            "session_server: unexpected message kind; closing"
+                        );
                         closed.push((peer, "unexpected_message"));
                         break;
                     }
@@ -296,7 +349,11 @@ impl<A: SessionAuthority> Host<A> {
                 {
                     true
                 } else {
-                    warn!(peer = peer.0, player = connection.player, "session_server: snapshot broadcast send failed; closing");
+                    warn!(
+                        peer = peer.0,
+                        player = connection.player,
+                        "session_server: snapshot broadcast send failed; closing"
+                    );
                     authority.leave(peer);
                     false
                 }
@@ -314,10 +371,16 @@ impl<A: SessionAuthority> Host<A> {
             self.tick_lag_reported = false;
             return;
         }
-        let owed = now.duration_since(self.next_tick).as_millis()
-            / TICK_INTERVAL.as_millis().max(1);
+        let owed =
+            now.duration_since(self.next_tick).as_millis() / TICK_INTERVAL.as_millis().max(1);
         if owed >= 4 && !self.tick_lag_reported {
-            warn!(owed_ticks = owed as u64, tick_ms = TICK_MS, connections = self.connections.len(), pending = self.pending.len(), "session_server: tick clock lagging");
+            warn!(
+                owed_ticks = owed as u64,
+                tick_ms = TICK_MS,
+                connections = self.connections.len(),
+                pending = self.pending.len(),
+                "session_server: tick clock lagging"
+            );
             self.tick_lag_reported = true;
         }
     }
