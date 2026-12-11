@@ -27,8 +27,15 @@ def instruction_count(path):
     events = summary = None
     for line in path.read_text().splitlines():
         if line.startswith('events:'):
+            # Callgrind writes one events and one summary line. A second
+            # of either is a malformed or mixed file, and last-wins reads
+            # an arbitrary count from it.
+            if events is not None:
+                raise RuntimeError('Callgrind file has more than one events line; refusing it')
             events = line.split()[1:]
         if line.startswith('summary:'):
+            if summary is not None:
+                raise RuntimeError('Callgrind file has more than one summary line; refusing it')
             try:
                 summary = [int(value) for value in line.split()[1:]]
             except ValueError:

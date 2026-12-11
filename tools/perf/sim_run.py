@@ -26,6 +26,14 @@ ASSETS = ['script-front-end load', 'script-front-end parse', 'script-front-end r
 # Reported fields that are counters of fixed work. Each must not exceed its budget.
 COUNTERS = ('allocations', 'reallocations', 'allocated_bytes', 'vision_cell_visits')
 INSTALL_EXE = 'Warcraft III.exe'
+# The workload name each mode prefix runs. Pairing is exact: a substring
+# match lets a name like 'sim-script-vm-v1-x' skip the variant checks
+# below, which branch on the exact name.
+WORKLOADS = {
+    'script-vm': 'sim-script-vm-v1',
+    'script-front-end': 'sim-script-front-end-v1',
+    'human03': 'sim-human03-v1',
+}
 
 
 def is_count(value) -> bool:
@@ -39,7 +47,9 @@ def is_count(value) -> bool:
         return False
     if isinstance(value, int):
         return value >= 0
-    return isinstance(value, float) and math.isfinite(value) and value >= 0
+    # A fractional value is not a count of anything; only an integral
+    # float (a JSON '6.0') reads as the count it names.
+    return isinstance(value, float) and math.isfinite(value) and value >= 0 and value.is_integer()
 
 
 def instruction_count(stat_csv: str) -> int:
@@ -50,40 +60,45 @@ def instruction_count(stat_csv: str) -> int:
     percent-running column): each reads like a fast result while deciding
     nothing. A zero window is an error, never a pass.
     """
-    for line in stat_csv.splitlines():
-        if line.startswith('#'):
-            continue
+    lines = [
+        line for line in stat_csv.splitlines()
+        if not line.startswith('#')
+        and len(line.split(',')) > 2
+        and line.split(',')[2].startswith('instructions:u')
+    ]
+    if len(lines) > 1:
+        raise RuntimeError(f'perf output has more than one instructions:u line: {stat_csv!r}')
+    for line in lines:
         fields = line.split(',')
-        if len(fields) > 2 and fields[2].startswith('instructions:u'):
-            if not fields[0].isdigit():
-                raise RuntimeError(f'perf did not count instructions: {line!r}')
-            count = int(fields[0])
-            # Column 4 is percent of time running; <100 means the counter was
-            # multiplexed and its count is scaled, not a measurement. A
-            # missing or unparsable column decides nothing either: never
-            # read it as 100% running.
-            if len(fields) <= 4:
-                raise RuntimeError(f'perf output has no percent-running column: {line!r}')
-            if fields[4].strip() not in ('100.00', '100.00%'):
-                try:
-                    running = float(fields[4].strip().rstrip('%'))
-                except ValueError:
-                    raise RuntimeError(f'perf percent-running is unparsable, count decides nothing: {line!r}') from None
-                # float('nan') < 100 is False and >100 always true, so a
-                # nan/inf column would pass the <100 test below as if it
-                # read 100% running. Only a finite value decides.
-                if not math.isfinite(running):
-                    raise RuntimeError(f'perf percent-running is not finite, count decides nothing: {line!r}')
-                # Percent-running cannot exceed 100, so >100 is as malformed
-                # as <100 (multiplexed or scaled): neither decides anything.
-                if running != 100.0:
-                    raise RuntimeError(
-                        f'perf instruction counter was multiplexed ({fields[4].strip()}% running), '
-                        f'count {count} decides nothing: {line!r}'
-                    )
-            if count == 0:
-                raise RuntimeError(f'perf counted zero instructions (window collected no work): {line!r}')
-            return count
+        if not fields[0].isdigit():
+            raise RuntimeError(f'perf did not count instructions: {line!r}')
+        count = int(fields[0])
+        # Column 4 is percent of time running; <100 means the counter was
+        # multiplexed and its count is scaled, not a measurement. A
+        # missing or unparsable column decides nothing either: never
+        # read it as 100% running.
+        if len(fields) <= 4:
+            raise RuntimeError(f'perf output has no percent-running column: {line!r}')
+        if fields[4].strip() not in ('100.00', '100.00%'):
+            try:
+                running = float(fields[4].strip().rstrip('%'))
+            except ValueError:
+                raise RuntimeError(f'perf percent-running is unparsable, count decides nothing: {line!r}') from None
+            # float('nan') < 100 is False and >100 always true, so a
+            # nan/inf column would pass the <100 test below as if it
+            # read 100% running. Only a finite value decides.
+            if not math.isfinite(running):
+                raise RuntimeError(f'perf percent-running is not finite, count decides nothing: {line!r}')
+            # Percent-running cannot exceed 100, so >100 is as malformed
+            # as <100 (multiplexed or scaled): neither decides anything.
+            if running != 100.0:
+                raise RuntimeError(
+                    f'perf instruction counter was multiplexed ({fields[4].strip()}% running), '
+                    f'count {count} decides nothing: {line!r}'
+                )
+        if count == 0:
+            raise RuntimeError(f'perf counted zero instructions (window collected no work): {line!r}')
+        return count
     raise RuntimeError(f'no instructions:u line in perf output: {stat_csv!r}')
 
 
@@ -117,6 +132,61 @@ def host_target_level() -> dict | None:
     }
 
 
+def paired_refusal(mode: str, report: dict, *, require_variant: bool = True) -> str | None:
+    """Why `report` cannot be judged as `mode`, or None when it can.
+
+    Pairing is by exact workload name (WORKLOADS, or the mode's own bare
+    name for an unlisted prefix): a substring match lets a name like
+    'sim-script-vm-v1-x' carry a mode's budget while skipping the variant
+    checks, which branch on the exact name. The bare name alone cannot
+    tell variants apart (human03 0 vs 4096, script-vm baseline vs run),
+    so the params the report carries must match the mode's arguments.
+
+    At measure time (instructions()) require_variant=False: a missing
+    variant discriminator refuses nothing there -- check() refuses it
+    where a verdict needs it -- but a discriminator that is present and
+    mismatches, like a wrong workload name, still refuses everywhere.
+    """
+    name = report.get('workload')
+    bare = mode.split()[0]
+    if name is None:
+        return f'mode {mode!r} paired with a report naming no workload: refusing a mispaired run'
+    if name != WORKLOADS.get(bare, bare):
+        return f'mode {mode!r} paired with report for workload {name!r}: refusing a mispaired run'
+    if name == 'sim-human03-v1':
+        ticks = mode.split()[1] if len(mode.split()) > 1 else None
+        if ticks is not None and require_variant and 'ticks' not in report:
+            return f'mode {mode!r} paired with a human03 report naming no ticks: refusing a mispaired run'
+        if ticks is not None and 'ticks' in report and report.get('ticks') != int(ticks):
+            return f'mode {mode!r} paired with human03 report for ticks {report.get("ticks")!r}: refusing a mispaired run'
+        if ticks is not None and require_variant and 'tick_reached' not in report:
+            return f'mode {mode!r} paired with a human03 report naming no tick_reached: refusing a mispaired run'
+        # The requested ticks are what the mode asked for; tick_reached is
+        # what the clock actually stepped. A report claiming the ticks
+        # while the clock never moved did not run the ticked work, and
+        # its counters would be judged as a ticked run's savings.
+        if ticks is not None and 'tick_reached' in report and (type(report.get('tick_reached')) is not int or report['tick_reached'] != int(ticks)):
+            return f'mode {mode!r} paired with human03 report reaching tick {report.get("tick_reached")!r} for {ticks} ticks: refusing a mispaired run'
+        # Each tick samples vision, so a ticked run with zero cell visits
+        # never reached the sampled work (or sampled nothing): only a
+        # zero-tick run may report zero visits.
+        if ticks is not None and int(ticks) > 0 and report.get('vision_cell_visits') == 0:
+            return f'mode {mode!r} paired with human03 report for {ticks} ticks but vision_cell_visits is zero: the ticked work was not sampled; refusing a mispaired run'
+    elif name == 'sim-script-vm-v1':
+        expected = mode.split()[1] if len(mode.split()) > 1 else None
+        if expected is not None and require_variant and 'executed' not in report:
+            return f'mode {mode!r} paired with a script-vm report naming no executed flag: refusing a mispaired run'
+        if expected is not None and 'executed' in report and report.get('executed') != ('run' == expected):
+            return f'mode {mode!r} paired with script-vm report executed={report.get("executed")!r}: refusing a mispaired run'
+    elif name == 'sim-script-front-end-v1':
+        expected = mode.split()[1] if len(mode.split()) > 1 else None
+        if expected is not None and require_variant and 'stage' not in report:
+            return f'mode {mode!r} paired with a script-front-end report naming no stage: refusing a mispaired run'
+        if expected is not None and 'stage' in report and report.get('stage') != expected:
+            return f'mode {mode!r} paired with script-front-end report stage={report.get("stage")!r}: refusing a mispaired run'
+    return None
+
+
 def instructions(binary: Path, mode: str) -> dict:
     stat = RESULTS / 'stat.txt'
     # A prior run's stat under this shared name would be read as this
@@ -129,6 +199,12 @@ def instructions(binary: Path, mode: str) -> dict:
     if not stat.exists():
         raise RuntimeError(f'{mode}: perf wrote no stat file; refusing a run that counted nothing')
     report['instructions_user'] = instruction_count(stat.read_text())
+    # A report for another workload must not be written down with this
+    # mode's count, as assets.py refuses in run_once: sim.json is read as
+    # verdicts even without --check.
+    refusal = paired_refusal(mode, report, require_variant=False)
+    if refusal is not None:
+        raise RuntimeError(refusal)
     report['host_target_level'] = host_target_level()
     report['profile'] = 'release-o3-thin-lto'
     return report
@@ -167,50 +243,12 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
         return ['no modes measured; refusing the run']
     paired = []
     for mode, report in zip(modes, reports):
-        name = report.get('workload')
-        bare = mode.split()[0]
-        # A report with no workload name decides nothing about which mode
-        # ran: pairing by position alone would let a missing or reordered
-        # mode pass under another mode's budget.
-        if name is None:
-            return [f'mode {mode!r} paired with a report naming no workload: refusing a mispaired run']
-        if name != bare and bare not in name:
-            return [f'mode {mode!r} paired with report for workload {name!r}: refusing a mispaired run']
-        # Bare workload name cannot tell variants apart (human03 0 vs 4096,
-        # script-vm baseline vs run): the params the report carries must
-        # match the mode's own arguments, or a variant's report is judged
-        # against another variant's budget.
-        if name == 'sim-human03-v1':
-            ticks = mode.split()[1] if len(mode.split()) > 1 else None
-            if ticks is not None and 'ticks' not in report:
-                return [f'mode {mode!r} paired with a human03 report naming no ticks: refusing a mispaired run']
-            if ticks is not None and report.get('ticks') != int(ticks):
-                return [f'mode {mode!r} paired with human03 report for ticks {report.get("ticks")!r}: refusing a mispaired run']
-            if ticks is not None and 'tick_reached' not in report:
-                return [f'mode {mode!r} paired with a human03 report naming no tick_reached: refusing a mispaired run']
-            # The requested ticks are what the mode asked for; tick_reached is
-            # what the clock actually stepped. A report claiming the ticks
-            # while the clock never moved did not run the ticked work, and
-            # its counters would be judged as a ticked run's savings.
-            if ticks is not None and (type(report.get('tick_reached')) is not int or report['tick_reached'] != int(ticks)):
-                return [f'mode {mode!r} paired with human03 report reaching tick {report.get("tick_reached")!r} for {ticks} ticks: refusing a mispaired run']
-            # Each tick samples vision, so a ticked run with zero cell visits
-            # never reached the sampled work (or sampled nothing): only a
-            # zero-tick run may report zero visits.
-            if ticks is not None and int(ticks) > 0 and report.get('vision_cell_visits') == 0:
-                return [f'mode {mode!r} paired with human03 report for {ticks} ticks but vision_cell_visits is zero: the ticked work was not sampled; refusing a mispaired run']
-        elif name == 'sim-script-vm-v1':
-            expected = mode.split()[1] if len(mode.split()) > 1 else None
-            if expected is not None and 'executed' not in report:
-                return [f'mode {mode!r} paired with a script-vm report naming no executed flag: refusing a mispaired run']
-            if expected is not None and report.get('executed') != ('run' == expected):
-                return [f'mode {mode!r} paired with script-vm report executed={report.get("executed")!r}: refusing a mispaired run']
-        elif name == 'sim-script-front-end-v1':
-            expected = mode.split()[1] if len(mode.split()) > 1 else None
-            if expected is not None and 'stage' not in report:
-                return [f'mode {mode!r} paired with a script-front-end report naming no stage: refusing a mispaired run']
-            if expected is not None and report.get('stage') != expected:
-                return [f'mode {mode!r} paired with script-front-end report stage={report.get("stage")!r}: refusing a mispaired run']
+        # A report naming another workload, or another variant of this
+        # one, decides nothing about which mode ran: pairing by position
+        # alone would let it pass under this mode's budget.
+        refusal = paired_refusal(mode, report)
+        if refusal is not None:
+            return [refusal]
         paired.append((mode, report))
     failures: list[str] = []
     if len(reports) != len(modes):
@@ -230,6 +268,12 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
     # refuse whole instead of KeyError.
     if not isinstance(budgets.get('workloads'), dict):
         return [f'budget {BUDGETS}: no workloads table; refusing the run']
+    if with_assets:
+        # A full run that dropped a budgeted mode passes vacuously for
+        # it: fewer cases than budgeted decides nothing for the missing
+        # ones. A subset run (--no-assets) is exempt by design.
+        for name in sorted(set(budgets['workloads']) - set(modes)):
+            failures.append(f'{name}: budgeted but not measured; refusing the run')
     # Every budgeted counter zero means the work never ran; it would
     # pass every bound while gating nothing.
     zero_modes = []

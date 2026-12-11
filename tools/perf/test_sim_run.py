@@ -87,7 +87,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_noncount_counters_refuse_instead_of_passing(self):
         budget = self.committed()['workloads']['script-vm baseline']
-        for bad in (float('nan'), float('-inf'), -1, True, '999999999'):
+        for bad in (float('nan'), float('-inf'), -1, True, '999999999', 1.5):
             failures = self.check([report(digest=budget['digest'], allocations=bad,
                                           reallocations=budget['reallocations'],
                                           allocated_bytes=budget['allocated_bytes'])],
@@ -210,8 +210,12 @@ class BudgetTests(unittest.TestCase):
         measured = {'install_exe_sha256': 'a' * 64, 'map_sha256': 'b' * 64}
         with patch.object(sim_run, 'input_identities', lambda: measured):
             failures = self.check([report()], ['script-vm baseline'], with_assets=True)
-        self.assertEqual(len(failures), 2, failures)
-        self.assertTrue(all('input' in failure for failure in failures), failures)
+        inputs = [failure for failure in failures if failure.startswith('input ')]
+        self.assertEqual(len(inputs), 2, failures)
+        # The remaining budgeted modes were not measured either: a full
+        # run dropping them must not pass vacuously for them.
+        self.assertTrue(all('budgeted but not measured' in failure
+                            for failure in failures if not failure.startswith('input ')), failures)
 
 
     def test_a_budgeted_counter_missing_from_the_report_is_a_failure(self):
@@ -226,6 +230,30 @@ class BudgetTests(unittest.TestCase):
         failures = self.check([report()], ['script-vm baseline', 'script-vm run'])
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('refusing a short run', failures[0])
+
+    def test_a_name_carrying_the_bare_name_is_refused_whole(self):
+        # A substring match on the bare workload name let a report named
+        # like 'sim-script-vm-v1-x' skip the executed-variant check and
+        # pass under the baseline budget.
+        budget = self.committed()['workloads']['script-vm baseline']
+        failures = self.check([report(workload='sim-script-vm-v1-x', digest=budget['digest'],
+                                      allocations=budget['allocations'],
+                                      reallocations=budget['reallocations'],
+                                      allocated_bytes=budget['allocated_bytes'],
+                                      executed=True)],
+                               ['script-vm baseline'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('mispaired', failures[0])
+
+    def test_a_budgeted_mode_not_measured_is_refused_on_a_full_run(self):
+        budgets = self.committed()
+        budgets['workloads'] = {'script-vm baseline': budgets['workloads']['script-vm baseline'],
+                                'script-vm run': budgets['workloads']['script-vm run']}
+        measured = {'install_exe_sha256': budgets['inputs']['install_exe_sha256'],
+                    'map_sha256': budgets['inputs']['map_sha256']}
+        with patch.object(sim_run, 'input_identities', lambda: measured):
+            failures = self.check([report()], ['script-vm baseline'], budgets=budgets, committed=budgets, with_assets=True)
+        self.assertTrue(any('script-vm run' in f and 'budgeted but not measured' in f for f in failures), failures)
 
     def test_a_report_for_another_workload_is_refused_whole(self):
         budget = self.committed()['workloads']['script-vm baseline']
@@ -275,6 +303,12 @@ class ReportBuildModeTests(unittest.TestCase):
 
 
 class InstructionCountTests(unittest.TestCase):
+    def test_more_than_one_instructions_line_is_refused(self):
+        # One count was asked for; a second line is a mixed file and
+        # the first count must not be read as this run's.
+        with self.assertRaisesRegex(RuntimeError, 'more than one'):
+            sim_run.instruction_count('289643,,instructions:u,410560,100.00,,\n289644,,instructions:u,410560,100.00,,\n')
+
     def test_a_counted_window_is_read(self):
         self.assertEqual(sim_run.instruction_count('289643,,instructions:u,410560,100.00,,\n'), 289643)
 
@@ -358,6 +392,23 @@ class StaleStatTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'perf wrote no stat'):
                     sim_run.instructions(Path('binary'), 'script-vm baseline')
             self.assertFalse(stat.exists())
+
+    def test_a_mispaired_report_is_not_counted_as_this_mode(self):
+        # Without --check the measured report lands in sim.json: a report
+        # for another workload (or variant) carrying this mode's perf
+        # count would read as this mode's verdict. Refuse it at measure
+        # time, as assets.py does.
+        with tempfile.TemporaryDirectory() as tmp:
+            done = type('Done', (), {'stdout': json.dumps(
+                {'workload': 'sim-script-vm-v1-x', 'executed': True})})()
+            def fake_run(*args, **kwargs):
+                Path(tmp, 'stat.txt').write_text('777777,,instructions:u,1,100.00,,\n')
+                return done
+            with mock.patch.object(sim_run, 'RESULTS', Path(tmp)), \
+                    mock.patch.object(sim_run.subprocess, 'run', side_effect=fake_run), \
+                    mock.patch.object(sim_run, 'host_target_level', lambda: None):
+                with self.assertRaisesRegex(RuntimeError, 'mispaired'):
+                    sim_run.instructions(Path('binary'), 'script-vm baseline')
 
     def test_run_clears_the_stat_before_perf(self):
         src = Path(sim_run.__file__).read_text()

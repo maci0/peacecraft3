@@ -240,6 +240,12 @@ class StaleStatTests(unittest.TestCase):
         self.assertIn('stat.unlink(missing_ok=True)', src.split('def run_once')[1].split('def run_workload')[0])
 
 class InstructionCountTests(unittest.TestCase):
+    def test_more_than_one_instructions_line_is_refused(self):
+        # One count was asked for; a second line is a mixed file and
+        # the first count must not be read as this run's.
+        with self.assertRaisesRegex(RuntimeError, 'more than one'):
+            assets.instructions_from('289643,,instructions:u,410560,100.00,,\n289644,,instructions:u,410560,100.00,,\n')
+
     def test_a_counted_window_is_read(self):
         self.assertEqual(assets.instructions_from('289643,,instructions:u,410560,100.00,,\n'), 289643)
 
@@ -372,7 +378,7 @@ class RefusalCompletenessTests(unittest.TestCase):
     def test_noncount_counters_decide_no_comparison_or_budget(self):
         # NaN never exceeds the tolerance, a negative reads as a saving,
         # and bool/string counts are not counts at all.
-        for bad in (float('nan'), float('-inf'), -1, True, '999'):
+        for bad in (float('nan'), float('-inf'), -1, True, '999', 1.5):
             found = assets.violations('demo', budget(), report(allocations=bad))
             self.assertTrue(any('is not a count' in f for f in found), (bad, found))
             with tempfile.TemporaryDirectory() as tmp:

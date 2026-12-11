@@ -44,6 +44,15 @@ class InstructionCountTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'negative'):
             self.callgrind('events: Ir\nsummary: -5\n')
 
+    def test_more_than_one_events_or_summary_line_is_refused(self):
+        # A duplicated line is a malformed or mixed file; last-wins would
+        # read an arbitrary count from it.
+        for text in ('events: Ir\nevents: Ir\nsummary: 5\n',
+                     'events: Ir\nsummary: 5\nsummary: 9\n'):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(RuntimeError, 'more than one'):
+                    self.callgrind(text)
+
     def test_an_empty_collection_is_not_presented_as_zero_work(self):
         with self.assertRaisesRegex(RuntimeError, 'No workload instructions collected'):
             self.callgrind('events: Ir\nsummary: 0\n')

@@ -78,45 +78,53 @@ def workload_names(binary: Path) -> list[str]:
 
 
 def instructions_from(stat_csv: str) -> int:
-    for line in stat_csv.splitlines():
-        if line.startswith("#"):
-            continue
+    # The run asks perf for exactly one instructions:u count. A second
+    # line is a mixed file, and returning the first reads an arbitrary
+    # count from it.
+    lines = [
+        line for line in stat_csv.splitlines()
+        if not line.startswith("#")
+        and len(line.split(",")) > 2
+        and line.split(",")[2].startswith(INSTRUCTION_EVENT)
+    ]
+    if len(lines) > 1:
+        raise RuntimeError(f"perf output has more than one {INSTRUCTION_EVENT} line: {stat_csv!r}")
+    for line in lines:
         fields = line.split(",")
-        if len(fields) > 2 and fields[2].startswith(INSTRUCTION_EVENT):
-            if not fields[0].isdigit():
-                raise RuntimeError(f"perf did not count instructions: {line!r}")
-            count = int(fields[0])
-            # Column 4 is percent of time running; below 100 the counter was
-            # multiplexed and its count is scaled, not a measurement. A
-            # missing or unparsable column decides nothing either: never
-            # read it as 100% running.
-            if len(fields) <= 4:
-                raise RuntimeError(f"perf output has no percent-running column: {line!r}")
-            if fields[4].strip() not in ("100.00", "100.00%"):
-                try:
-                    running = float(fields[4].strip().rstrip("%"))
-                except ValueError:
-                    raise RuntimeError(
-                        f"perf percent-running is unparsable, count decides nothing: {line!r}"
-                    ) from None
-                # float('nan') < 100 is False, so a nan/inf column would
-                # pass as if it read 100% running. Only a finite value decides.
-                if not math.isfinite(running):
-                    raise RuntimeError(
-                        f"perf percent-running is not finite, count decides nothing: {line!r}"
-                    )
-                # Percent-running cannot exceed 100, so >100 is as malformed
-                # as <100 (multiplexed or scaled): neither decides anything.
-                if running != 100.0:
-                    raise RuntimeError(
-                        f"perf instruction counter was multiplexed ({fields[4].strip()}% running), "
-                        f"count {count} decides nothing: {line!r}"
-                    )
-            if count == 0:
+        if not fields[0].isdigit():
+            raise RuntimeError(f"perf did not count instructions: {line!r}")
+        count = int(fields[0])
+        # Column 4 is percent of time running; below 100 the counter was
+        # multiplexed and its count is scaled, not a measurement. A
+        # missing or unparsable column decides nothing either: never
+        # read it as 100% running.
+        if len(fields) <= 4:
+            raise RuntimeError(f"perf output has no percent-running column: {line!r}")
+        if fields[4].strip() not in ("100.00", "100.00%"):
+            try:
+                running = float(fields[4].strip().rstrip("%"))
+            except ValueError:
                 raise RuntimeError(
-                    f"perf counted zero instructions (window collected no work): {line!r}"
+                    f"perf percent-running is unparsable, count decides nothing: {line!r}"
+                ) from None
+            # float('nan') < 100 is False, so a nan/inf column would
+            # pass as if it read 100% running. Only a finite value decides.
+            if not math.isfinite(running):
+                raise RuntimeError(
+                    f"perf percent-running is not finite, count decides nothing: {line!r}"
                 )
-            return count
+            # Percent-running cannot exceed 100, so >100 is as malformed
+            # as <100 (multiplexed or scaled): neither decides anything.
+            if running != 100.0:
+                raise RuntimeError(
+                    f"perf instruction counter was multiplexed ({fields[4].strip()}% running), "
+                    f"count {count} decides nothing: {line!r}"
+                )
+        if count == 0:
+            raise RuntimeError(
+                f"perf counted zero instructions (window collected no work): {line!r}"
+            )
+        return count
     raise RuntimeError(f"no {INSTRUCTION_EVENT} line in perf output: {stat_csv!r}")
 
 
@@ -361,7 +369,9 @@ def is_count(value: Any) -> bool:
         return False
     if isinstance(value, int):
         return value >= 0
-    return isinstance(value, float) and math.isfinite(value) and value >= 0
+    # A fractional value is not a count of anything; only an integral
+    # float (a JSON '6.0') reads as the count it names.
+    return isinstance(value, float) and math.isfinite(value) and value >= 0 and value.is_integer()
 
 
 def is_work_count(work: Any) -> bool:
