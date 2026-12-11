@@ -1,7 +1,11 @@
 //! Native peer for the local session host. It speaks the binary protocol that
 //! `web/network.js` speaks, so both clients observe the same authority.
 
-use std::{io, net::TcpStream, time::Duration};
+use std::{
+    io,
+    net::{SocketAddr, TcpStream},
+    time::Duration,
+};
 
 use pcx_sim::{Command, World};
 use tungstenite::{Message, WebSocket, client::client, handshake::HandshakeError};
@@ -69,16 +73,19 @@ impl SessionClient {
         if token.len() != TOKEN_HEX_LEN || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(ClientError::Token);
         }
-        let address: std::net::SocketAddr = address.parse().map_err(|_| {
+        // Bound the connect itself with a timeout; a plain TcpStream::connect
+        // to an unresponsive host can hang until the OS TCP timeout
+        // (minutes), long past the 5-second read/write deadlines below.
+        let addr: SocketAddr = address.parse().map_err(|_| {
             ClientError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("bad session address {address:?}"),
             ))
         })?;
-        let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|e| {
+        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| {
             ClientError::Io(io::Error::new(
                 e.kind(),
-                format!("connecting to session server {address}: {e}"),
+                format!("connecting to session server {addr}: {e}"),
             ))
         })?;
         stream.set_nodelay(true)?;

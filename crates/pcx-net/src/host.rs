@@ -51,7 +51,12 @@ fn send(connection: &mut Connection, message: Message) -> bool {
     match connection.socket.send(message) {
         Ok(()) => true,
         Err(e) if blocked(&e) => true, // tungstenite retains the unfinished frame for flush().
-        Err(_) => false,
+        Err(e) => {
+            // The caller treats false as "drop this connection"; without
+            // the cause that teardown is undebuggable.
+            error!(player = ?connection.player, "session send failed, closing connection: {e}");
+            false
+        }
     }
 }
 

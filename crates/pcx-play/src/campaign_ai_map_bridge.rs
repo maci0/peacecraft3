@@ -54,7 +54,14 @@ impl<W: AiWorld> Runtime<W> {
         let borrowed = world.take().ok_or("campaign AI world is already lent")?;
         let mut vm = self.active.remove(&player).expect("checked AI player");
         vm.host().world = Some(borrowed);
-        let _ = vm.resume_checkpoint(Err(why.to_owned()));
+        // The resume outcome is not disposable: aborting is the cleanup path
+        // for an already-failed primary operation, so a resume that itself
+        // fails -- or a deactivate that fails -- must be reported, not
+        // swallowed, or the caller proceeds believing the player retired.
+        let resume = vm
+            .resume_checkpoint(Err(why.to_owned()))
+            .map(|_| ())
+            .map_err(|error| script_error(&mut vm, &error));
         *world = vm.host().world.take();
         if let Err(error) = world
             .as_mut()
@@ -63,8 +70,11 @@ impl<W: AiWorld> Runtime<W> {
         {
             self.active.insert(player, vm);
             self.pending_retirement.insert(player);
-            return Err(error);
+            return Err(match resume {
+                Err(resume_error) => format!("{resume_error}; retirement: {error}"),
+                Ok(()) => error,
+            });
         }
-        Ok(())
+        resume.map_err(|error| format!("campaign AI abort for player {player}: {error}"))
     }
 }

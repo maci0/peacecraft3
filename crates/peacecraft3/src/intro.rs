@@ -313,7 +313,12 @@ mod native {
                     if stop.load(Ordering::Acquire) {
                         return Ok(());
                     }
-                    let _ = sender.try_send(Message::Audio(audio));
+                    // The decoded audio is the whole point of this pass.
+                    // A full channel here would silently drop it while the
+                    // video pass continues, so surface the loss instead.
+                    sender
+                        .try_send(Message::Audio(audio))
+                        .map_err(|e| format!("intro audio hand-off failed: {e}"))?;
                     // stop() may race here: it stores the flag, then locks
                     // `child` to kill. `spawn` checks the flag under that
                     // lock before inserting, so a spawn that wins the lock
@@ -326,7 +331,21 @@ mod native {
                             let mut frame = vec![0; FRAME_BYTES];
                             match video.read_exact(&mut frame) {
                                 Ok(()) => {
-                                    let _ = sender.try_send(Message::Frame(frame));
+                                    // Only a full channel is a skip: the
+                                    // consumer is alive but behind, so this
+                                    // frame is dropped and decoding continues.
+                                    // A disconnected receiver means the
+                                    // consumer is gone; keep decoding would
+                                    // just fill the pipe, so stop with error.
+                                    match sender.try_send(Message::Frame(frame)) {
+                                        Ok(()) => {}
+                                        Err(mpsc::TrySendError::Full(_)) => {}
+                                        Err(mpsc::TrySendError::Disconnected(_)) => {
+                                            return Err(
+                                                "intro consumer disconnected".into()
+                                            );
+                                        }
+                                    }
                                 }
                                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
                                 Err(e) => return Err(e.to_string()),

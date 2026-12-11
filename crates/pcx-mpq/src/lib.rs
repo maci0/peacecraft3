@@ -939,10 +939,13 @@ impl MpqSet {
     pub fn open_named(install_dir: impl AsRef<Path>, names: &[&str]) -> Result<Self, Error> {
         let dir = install_dir.as_ref();
         // One directory listing for every wanted archive, not one per name.
-        let listing: Vec<PathBuf> = match std::fs::read_dir(dir) {
-            Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
-            Err(_) => Vec::new(),
-        };
+        // A listing failure (missing dir, permission denied) must surface
+        // here, not collapse into the generic "no MPQ archives" below.
+        let listing: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| Error::NotFound(format!("cannot list {}: {e}", dir.display())))?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
         let mut members = Vec::new();
         let mut opened = std::collections::HashSet::new();
         for &name in names {

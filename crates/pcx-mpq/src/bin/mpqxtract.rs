@@ -130,10 +130,17 @@ fn main() -> ExitCode {
             eprintln!("mpqxtract verify <pathfile> <archive…>");
             return ExitCode::from(2);
         };
-        let Ok(text) = std::fs::read_to_string(list) else {
-            eprintln!("mpqxtract: cannot read {list}");
-            return ExitCode::from(1);
+        let text = match std::fs::read_to_string(list) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("mpqxtract: cannot read {list}: {e}");
+                return ExitCode::from(1);
+            }
         };
+        if args.len() < 3 {
+            eprintln!("mpqxtract verify: at least one archive is required");
+            return ExitCode::from(2);
+        }
         let mut arcs = match open(&args[2..]) {
             Ok(v) => v,
             Err(e) => {
@@ -143,33 +150,62 @@ fn main() -> ExitCode {
         };
         let out = std::io::stdout();
         let mut w = std::io::BufWriter::new(out.lock());
+        // A path counts as verified only when extraction actually succeeded.
+        // A contains-hit whose extract fails (corrupt member, unsupported
+        // compression) must not fall through to the next archive silently:
+        // it is reported as ERR with the cause in stderr and a failing exit.
+        let mut failed = false;
         for p in text.lines().filter(|l| !l.is_empty()) {
             let key = p.to_lowercase();
             let mut done = false;
+            let mut last_err: Option<String> = None;
             for a in arcs.iter_mut() {
                 if !a.contains(p) {
                     continue;
                 }
                 eprintln!("TRY\t{key}");
-                if let Ok(b) = a.extract(p) {
-                    if writeln!(w, "{}\t{}\t{:016x}", key, b.len(), fnv1a(&b)).is_err()
-                        || w.flush().is_err()
-                    {
-                        eprintln!("mpqxtract: failed writing verify output");
-                        return ExitCode::from(1);
+                match a.extract(p) {
+                    Ok(b) => {
+                        if let Err(e) = writeln!(w, "{}\t{}\t{:016x}", key, b.len(), fnv1a(&b)) {
+                            eprintln!("mpqxtract verify {p}: cannot write result: {e}");
+                            return ExitCode::from(1);
+                        }
+                        if let Err(e) = w.flush() {
+                            eprintln!("mpqxtract verify {p}: cannot flush result: {e}");
+                            return ExitCode::from(1);
+                        }
+                        done = true;
+                        break;
                     }
-                    done = true;
-                    break;
+                    Err(e) => {
+                        last_err = Some(format!("{e}"));
+                    }
                 }
             }
             if !done {
-                if writeln!(w, "{key}\tERR\t-").is_err() || w.flush().is_err() {
-                    eprintln!("mpqxtract: failed writing verify output");
+                failed = true;
+                if let Some(cause) = &last_err {
+                    eprintln!("mpqxtract verify {p}: present but extraction failed: {cause}");
+                }
+                if let Err(e) = writeln!(w, "{key}\tERR\t-") {
+                    eprintln!("mpqxtract verify {p}: cannot write result: {e}");
+                    return ExitCode::from(1);
+                }
+                if let Err(e) = w.flush() {
+                    eprintln!("mpqxtract verify {p}: cannot flush result: {e}");
                     return ExitCode::from(1);
                 }
             }
         }
-        return ExitCode::SUCCESS;
+        if let Err(e) = w.flush() {
+            eprintln!("mpqxtract verify: cannot flush output: {e}");
+            return ExitCode::from(1);
+        }
+        return if failed {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        };
     }
 
     let mut arcs = match open(archives) {
