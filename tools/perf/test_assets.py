@@ -239,6 +239,23 @@ class StaleStatTests(unittest.TestCase):
         src = Path(assets.__file__).read_text()
         self.assertIn('stat.unlink(missing_ok=True)', src.split('def run_once')[1].split('def run_workload')[0])
 
+    def test_the_median_count_is_ceiled_not_truncated(self):
+        # Two runs counting 10 and 11 must not report 10: int(median)
+        # truncates 10.5 to 10 and passes a 10-count budget while one
+        # run exceeded it. Ceiling never reports less than truncating.
+        def fake_run(**overrides):
+            base = report()
+            base['elapsed_ns_report_only'] = None
+            base.update(overrides)
+            return base
+
+        runs = iter([fake_run(instructions_user=10), fake_run(instructions_user=11)])
+        with patch.object(assets, 'run_once', side_effect=lambda *a: next(runs)):
+            measured = assets.run_workload(Path('unused'), 'demo', Path('unused'), 2, 1)
+        self.assertEqual(measured['instructions_user'], 11)
+        self.assertEqual(measured['instructions_user_min'], 10)
+        self.assertEqual(measured['instructions_user_max'], 11)
+
 class InstructionCountTests(unittest.TestCase):
     def test_more_than_one_instructions_line_is_refused(self):
         # One count was asked for; a second line is a mixed file and

@@ -397,7 +397,15 @@ impl Phase {
     /// The counters a budget bounds, keyed `<phase>.<counter>`.
     fn budget_counters(&self) -> impl Iterator<Item = (String, u64)> + '_ {
         let t = &self.totals;
-        let asset = |name: &str| t.assets.get(name).copied().unwrap_or_default();
+        // A missing probe reads as a passing zero in `check`: refuse the
+        // run instead of synthesizing gated counters from nothing. The
+        // probes are fixed in `Probe::new`, so this fires only when a
+        // probe was renamed or dropped without updating this list.
+        let asset = |name: &str| {
+            t.assets.get(name).copied().unwrap_or_else(|| {
+                panic!("budgeted asset probe {name:?} never ran; refusing a run that counted no {name} work")
+            })
+        };
         let (mesh, image, menu_material) = (asset("mesh"), asset("image"), asset("menu_material"));
         [
             (

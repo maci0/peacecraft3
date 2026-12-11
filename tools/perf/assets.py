@@ -220,12 +220,15 @@ def run_workload(
     counts = [run["instructions_user"] for run in runs]
     elapsed = [run["elapsed_ns_report_only"] for run in runs if run["elapsed_ns_report_only"] is not None]
     report = {field: runs[0][field] for field in STABLE_FIELDS}
+    # Ceil, never truncate: int(median([10, 11])) == 10 would pass a
+    # 10-count budget while one run exceeded it. Rounding up decides
+    # the same or stricter than truncating on every input.
     report.update(
         workload=name,
-        instructions_user=int(statistics.median(counts)),
+        instructions_user=math.ceil(statistics.median(counts)),
         instructions_user_min=min(counts),
         instructions_user_max=max(counts),
-        elapsed_ns_report_only=int(statistics.median(elapsed)) if elapsed else None,
+        elapsed_ns_report_only=math.ceil(statistics.median(elapsed)) if elapsed else None,
     )
     return report
 
