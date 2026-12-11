@@ -162,6 +162,8 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
     # Pairing by position alone would let a missing mode pass silently.
     if len(reports) != len(modes):
         return [f'results {len(reports)} != modes {len(modes)}: refusing a short run; refusing the run']
+    if not modes:
+        return ['no modes measured; refusing the run']
     paired = []
     for mode, report in zip(modes, reports):
         name = report.get('workload')
@@ -183,6 +185,19 @@ def check(reports: list[dict], modes: list[str], with_assets: bool) -> list[str]
                 return [f'mode {mode!r} paired with a human03 report naming no ticks: refusing a mispaired run']
             if ticks is not None and report.get('ticks') != int(ticks):
                 return [f'mode {mode!r} paired with human03 report for ticks {report.get("ticks")!r}: refusing a mispaired run']
+            if ticks is not None and 'tick_reached' not in report:
+                return [f'mode {mode!r} paired with a human03 report naming no tick_reached: refusing a mispaired run']
+            # The requested ticks are what the mode asked for; tick_reached is
+            # what the clock actually stepped. A report claiming the ticks
+            # while the clock never moved did not run the ticked work, and
+            # its counters would be judged as a ticked run's savings.
+            if ticks is not None and (type(report.get('tick_reached')) is not int or report['tick_reached'] != int(ticks)):
+                return [f'mode {mode!r} paired with human03 report reaching tick {report.get("tick_reached")!r} for {ticks} ticks: refusing a mispaired run']
+            # Each tick samples vision, so a ticked run with zero cell visits
+            # never reached the sampled work (or sampled nothing): only a
+            # zero-tick run may report zero visits.
+            if ticks is not None and int(ticks) > 0 and report.get('vision_cell_visits') == 0:
+                return [f'mode {mode!r} paired with human03 report for {ticks} ticks but vision_cell_visits is zero: the ticked work was not sampled; refusing a mispaired run']
         elif name == 'sim-script-vm-v1':
             expected = mode.split()[1] if len(mode.split()) > 1 else None
             if expected is not None and 'executed' not in report:

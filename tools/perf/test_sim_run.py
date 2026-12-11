@@ -112,6 +112,49 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('no budget', failures[0])
 
+    def human03(self, mode, **overrides):
+        budget = self.committed()['workloads'][mode]
+        base = {
+            'workload': 'sim-human03-v1',
+            'ticks': int(mode.split()[1]),
+            'tick_reached': int(mode.split()[1]),
+            'vision_cell_visits': budget['vision_cell_visits'],
+            'digest': budget['digest'],
+            'allocations': budget['allocations'],
+            'reallocations': budget['reallocations'],
+            'allocated_bytes': budget['allocated_bytes'],
+        }
+        base.update(overrides)
+        return base
+
+    def test_a_ticked_report_that_never_moved_the_clock_is_refused(self):
+        # Claiming 4096 ticks while tick_reached stays at the startup tick
+        # means the clock never stepped: the counters are startup counters
+        # judged against a ticked budget.
+        for reached in (0, 4095, '4096', None):
+            with self.subTest(reached=reached):
+                failures = self.check([self.human03('human03 4096', tick_reached=reached)], ['human03 4096'])
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn('mispaired', failures[0])
+        failures = self.check([self.human03('human03 0', tick_reached=4096)], ['human03 0'])
+        self.assertTrue(any('mispaired' in failure for failure in failures), failures)
+
+    def test_a_human03_report_without_tick_reached_is_refused(self):
+        bare = self.human03('human03 4096')
+        del bare['tick_reached']
+        failures = self.check([bare], ['human03 4096'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('naming no tick_reached', failures[0])
+
+    def test_a_ticked_run_reporting_no_vision_work_is_refused(self):
+        # Each tick samples vision, so zero cell visits on a ticked run
+        # means the sampled work never ran; a zero-tick run legitimately
+        # reports zero.
+        failures = self.check([self.human03('human03 4096', vision_cell_visits=0)], ['human03 4096'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('vision_cell_visits is zero', failures[0])
+        self.assertEqual(self.check([self.human03('human03 0')], ['human03 0']), [])
+
     def test_an_all_zero_run_did_no_counted_work(self):
         budget = self.committed()['workloads']['script-vm baseline']
         failures = self.check([report(digest=budget['digest'], allocations=0, reallocations=0, allocated_bytes=0)], ['script-vm baseline'])
@@ -122,9 +165,19 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('refusing the run', failures[0])
 
+    def test_an_empty_run_is_refused(self):
+        # Zero reports for zero modes measures nothing: an empty run must
+        # not read as a pass that gated no work.
+        failures = self.check([], [])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('no modes measured', failures[0])
+
     def test_a_budgeted_counter_missing_from_a_report_is_refused(self):
-        budget = self.committed()['workloads']['human03 4096']
-        failures = self.check([report(workload='sim-human03-v1', ticks=4096, digest=budget['digest'])], ['human03 4096'])
+        failures = self.check([self.human03('human03 4096')], ['human03 4096'])
+        self.assertEqual(failures, [])
+        bare = self.human03('human03 4096')
+        del bare['vision_cell_visits']
+        failures = self.check([bare], ['human03 4096'])
         self.assertEqual(len(failures), 1, failures)
         self.assertIn('vision_cell_visits not reported', failures[0])
 
@@ -163,8 +216,9 @@ class BudgetTests(unittest.TestCase):
     def test_a_budgeted_counter_missing_from_the_report_is_a_failure(self):
         # A report without a budgeted counter cannot clear it: the work that
         # would charge it may not have run.
-        budget = self.committed()['workloads']['human03 4096']
-        failures = self.check([report(workload='sim-human03-v1', ticks=4096, digest=budget['digest'])], ['human03 4096'])
+        bare = self.human03('human03 4096')
+        del bare['vision_cell_visits']
+        failures = self.check([bare], ['human03 4096'])
         self.assertTrue(any('vision_cell_visits' in f and 'not reported' in f for f in failures), failures)
 
     def test_fewer_results_than_modes_is_refused_whole(self):
