@@ -14,7 +14,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jev_harness import Action, PeaceCraftBrowserBackend, BackendError
-from jev_harness.backend import OriginalReferenceBackend, _verify_original_geometry, _png_dimensions
+from jev_harness.backend import (
+    OriginalReferenceBackend, _verify_original_geometry, _png_dimensions, _child_env,
+)
 
 
 def _fake_driver(tmp_path: Path, mode: str = "ok") -> Path:
@@ -58,6 +60,20 @@ for await (const line of createInterface({input: process.stdin, crlfDelay: Infin
   } else if (req.op === 'input') {
     respond({id: req.id, ok: true, data: {applied: true}});
   } else respond({id: req.id, ok: true, data: {}});
+}
+"""
+    elif mode == "env_echo":
+        body = """
+import {readFile} from 'node:fs/promises';
+import {createInterface} from 'node:readline';
+const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
+const names = ['TYPESAFE_API_KEY', 'JEV_API_KEY', 'DISPLAY'];
+const envEcho = {pathPresent: 'PATH' in process.env};
+for (const n of names) envEcho[n] = n in process.env;
+process.stdout.write(JSON.stringify({ok: true, data: {state: {screen: 'Main'}, extent: config.extent, envEcho}}) + '\\n');
+for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
+  const req = JSON.parse(line);
+  process.stdout.write(JSON.stringify({id: req.id, ok: true, data: {applied: true}}) + '\\n');
 }
 """
     else:  # ok
@@ -107,6 +123,56 @@ def _backend(tmp_path: Path, mode: str = "ok", **kw):
     args.update(kw)
     return PeaceCraftBrowserBackend(**args), out, playwright, chromium
 
+
+
+def test_child_env_strips_credentials_and_display():
+    env = {
+        "PATH": "/usr/bin", "HOME": "/home/dev",
+        "DISPLAY": ":99", "WAYLAND_DISPLAY": "wayland-1",
+        "TYPESAFE_API_KEY": "sekrit1", "JEV_API_KEY": "sekrit2",
+        "OPENROUTER_API_KEY": "sekrit3", "KEY_PATH": "/repo/keys",
+        "SOME_TOKEN": "sekrit4", "MY_SECRET": "sekrit5",
+        "lower_api_key": "sekrit6", "EDITOR": "vim",
+    }
+    child = _child_env(env)
+    assert child == {"PATH": "/usr/bin", "HOME": "/home/dev", "EDITOR": "vim"}, child
+    assert env["TYPESAFE_API_KEY"] == "sekrit1"
+
+
+def test_backend_child_env_excludes_parent_credentials(tmp_path=None):
+    """Spawned driver must not inherit credential-shaped env vars.
+
+    Fake driver echoes booleans only (never values) in startup payload.
+    """
+    import os as _os
+    secrets = {"TYPESAFE_API_KEY": "sekrit-child", "JEV_API_KEY": "sekrit-child2"}
+    saved = {k: _os.environ.get(k) for k in secrets}
+    for k, v in secrets.items():
+        _os.environ[k] = v
+    try:
+        driver, playwright, chromium = _fake_driver(tmp_path, mode="env_echo")
+        out = tmp_path / "out"; out.mkdir(exist_ok=True)
+        backend = PeaceCraftBrowserBackend(
+            url="http://127.0.0.1:8765/index.html",
+            playwright_module=str(playwright), chromium=str(chromium),
+            width=80, height=60, out_dir=str(out), driver=str(driver),
+            startup_timeout_s=10,
+        )
+        try:
+            echoed = backend._start_state.get("envEcho", {})
+            assert echoed.get("pathPresent") is True, echoed
+            for name in secrets:
+                assert echoed.get(name) is False, (name, echoed)
+            assert "DISPLAY" not in backend._stripped_env
+            assert "TYPESAFE_API_KEY" not in backend._stripped_env
+        finally:
+            backend.close()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                _os.environ.pop(k, None)
+            else:
+                _os.environ[k] = v
 
 def test_backend_rejects_non_loopback_url(tmp_path=None):
     import tempfile

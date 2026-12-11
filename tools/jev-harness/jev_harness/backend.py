@@ -28,6 +28,28 @@ from .actions import Action
 class BackendError(RuntimeError):
     pass
 
+
+# Env vars never forwarded to a spawned driver subprocess: display vars
+# (isolation) plus any credential-shaped name. Deny-list by name/suffix,
+# not an allowlist: node/chromium need PATH/HOME/etc., while a future
+# *_API_KEY must not leak by default. Known names are those this repo's
+# tools actually read (secrets.py, campaign_agent.py).
+_DISPLAY_ENV = ("DISPLAY", "WAYLAND_DISPLAY")
+_CREDENTIAL_ENV_EXACT = frozenset({"KEY_PATH"})
+_CREDENTIAL_ENV_SUFFIXES = ("_API_KEY", "_APIKEY", "_SECRET", "_TOKEN", "_PASSWORD", "_PASSWD")
+
+
+def _child_env(environ=None):
+    """Parent env minus display vars and credential-shaped variables."""
+    source = os.environ if environ is None else environ
+    return {
+        k: v for k, v in source.items()
+        if k not in _DISPLAY_ENV
+        and k not in _CREDENTIAL_ENV_EXACT
+        and not k.upper().endswith(_CREDENTIAL_ENV_SUFFIXES)
+    }
+
+
 @runtime_checkable
 class GameBackend(Protocol):
     label: str
@@ -327,8 +349,7 @@ class PeaceCraftBrowserBackend:
         self._proc = None
         self._buf = b""
         self._start_state = None
-        self._stripped_env = {k: v for k, v in os.environ.items()
-                              if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        self._stripped_env = _child_env()
         from urllib.parse import urlparse
         parsed = urlparse(url)
         if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):

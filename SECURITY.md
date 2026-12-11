@@ -36,13 +36,15 @@ cinematic, `innoextract` for ISO staging), and the LAN discovery protocols
 - The session host has no accounts, TLS, Origin restrictions, or token
   enrolment/expiry; it is local-development only (`docs/browser-online.md`).
 - Release artifacts carry SHA-256 checksums, not signatures; nothing here
-  proves an artifact's provenance beyond its checksum.
+  proves an artifact's provenance beyond its checksum. Shipped builds are
+  locked/offline, symbol-stripped and checkout-path-remapped, which bounds
+  drift but is not signing.
 - Developer tools under `tools/` that call third-party LLM APIs are not
   part of shipped game builds and hold contributor API keys; they are not
-  covered by any game-side guarantee. Known gap (threat model T8): the Jev
-  harness browser backend strips only display variables before spawning its
-  Node subprocess, so API keys present in the parent environment are
-  forwarded to that subprocess.
+  covered by any game-side guarantee. The Jev harness browser backend
+  strips display variables and credential-shaped env vars before spawning
+  its Node subprocess (threat model T8); the original-game-reference tool
+  does not scrub its subprocess environment.
 
 Security fixes land through the normal gates in `CONTRIBUTING.md`
 (`make verify`, affected builds). There is no separate security-release
