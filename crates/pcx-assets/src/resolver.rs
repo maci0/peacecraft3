@@ -498,6 +498,12 @@ impl Resolver {
             temporary
         };
         fs::rename(&temporary.0, &destination).map_err(|source| io_error(&destination, source))?;
+        // File sync alone does not make the rename durable; sync the
+        // override directory so the published index survives power loss.
+        #[cfg(unix)]
+        fs::File::open(&overrides.root)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|source| io_error(&overrides.root, source))?;
         Ok(destination)
     }
 }

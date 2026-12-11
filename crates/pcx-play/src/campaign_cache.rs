@@ -135,10 +135,53 @@ fn path() -> Result<std::path::PathBuf, String> {
 #[cfg(not(target_arch = "wasm32"))]
 impl Storage for LocalStorage {
     fn load(&self, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        read(&path()?, limit)
+        let path = path()?;
+        match read(&path, limit) {
+            Ok(bytes) => Ok(bytes),
+            // The primary file is unreadable/corrupt (e.g. torn write).
+            // Fall back to the previous generation retained beside it
+            // instead of reporting a refused profile; the next successful
+            // save rotates the live bytes again.
+            Err(primary) => match read(&backup_path(&path), limit) {
+                Ok(Some(bytes)) if profile::validate(&bytes).is_ok() => Ok(Some(bytes)),
+                _ => Err(primary),
+            },
+        }
     }
     fn save(&self, bytes: &[u8]) -> Result<(), String> {
         write(&path()?, bytes)
+    }
+}
+
+/// Previous-generation copy of [`path`]: `campaign-cache.bin` becomes
+/// `campaign-cache.bak`. Retained so a corrupt or torn primary write
+/// still leaves one restorable profile on disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("bak")
+}
+
+/// Sync a directory so a rename inside it survives power loss. The file
+/// sync alone does not make the rename durable: without this, crash
+/// recovery can resurrect the old directory entry (or lose the new one)
+/// after the save was already acknowledged. Best-effort on platforms
+/// where directory sync is unsupported.
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_parent(path: &std::path::Path) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or("campaign cache directory is unavailable")?;
+    #[cfg(unix)]
+    {
+        let dir = std::fs::File::open(parent)
+            .map_err(|e| format!("{}: {e}", parent.display()))?;
+        dir.sync_all()
+            .map_err(|e| format!("{}: {e}", parent.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+        Ok(())
     }
 }
 
@@ -181,6 +224,45 @@ fn read(path: &std::path::Path, limit: usize) -> Result<Option<Vec<u8>>, String>
     Ok(Some(bytes))
 }
 
+/// Publish `bytes` at `path` via temp file + rename, syncing the file
+/// and then the parent directory. Does not rotate a backup; used for
+/// the backup copy itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .ok_or("campaign cache directory is unavailable")?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    // Distinct suffix from `write`'s temp names: both replace the
+    // extension, so an identical pattern would collide with a primary
+    // temp file already created for this save.
+    let temporary = path.with_extension(format!(
+        "bak-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|e| format!("{}: {e}", temporary.display()))?;
+    let result = file
+        .write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| {
+            drop(file);
+            std::fs::rename(&temporary, path)
+        });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{}: {result:?}", path.display()));
+    }
+    sync_parent(path)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
@@ -200,6 +282,16 @@ fn write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
         .create_new(true)
         .open(&temporary)
         .map_err(|e| format!("{}: {e}", temporary.display()))?;
+    // One generation of history: rotate the current primary to
+    // `<name>.bak` before publishing, so a corrupt or logical-bug write
+    // that replaces it still leaves the previous, validated profile
+    // restorable. Only a payload this build accepted as a profile is
+    // retained; rotation is best-effort and never blocks the save.
+    if let Ok(Some(previous)) = read(path, BUDGET.storage_bytes)
+        && profile::validate(&previous).is_ok()
+    {
+        let _ = write_file(&backup_path(path), &previous);
+    }
     let result = file
         .write_all(bytes)
         .and_then(|_| file.sync_all())
@@ -209,8 +301,9 @@ fn write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
         });
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{}: {result:?}", path.display()));
     }
-    result.map_err(|e| format!("{}: {e}", path.display()))
+    sync_parent(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -291,7 +384,22 @@ mod tests {
         assert!(read(&directory, 8).is_err());
         write(&filename, b"").unwrap();
         assert_eq!(read(&filename, 8).unwrap(), Some(vec![]));
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        // `b""` is not a valid profile, so no backup was rotated for it;
+        // the earlier valid saves left exactly one `.bak` generation.
+        assert_eq!(
+            std::fs::read(&backup_path(&filename)).unwrap(),
+            b"replaced"
+        );
+        // A corrupt primary leaves the retained generation intact: it is
+        // not rotated over, and is the fallback `LocalStorage::load`
+        // returns once the primary fails profile validation.
+        std::fs::write(&filename, b"corrupt-primary").unwrap();
+        assert_eq!(read(&filename, 64).unwrap(), Some(b"corrupt-primary".to_vec()));
+        assert_eq!(
+            std::fs::read(&backup_path(&filename)).unwrap(),
+            b"replaced"
+        );
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

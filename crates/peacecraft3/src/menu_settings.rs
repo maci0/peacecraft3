@@ -1782,30 +1782,24 @@ fn preference_path() -> Result<std::path::PathBuf, String> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn load_preferences() -> Result<Option<String>, String> {
-    use std::io::Read;
     let path = preference_path()?;
-    let mut file = match std::fs::File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_PREFERENCE_BYTES as u64 {
-        return Err("Saved settings exceed the preference byte limit".into());
+    match read_preferences_at(&path) {
+        Ok(Some(text)) if decode_preferences(&text).is_ok() => return Ok(Some(text)),
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(None),
+        Err(_) => {}
     }
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(MAX_PREFERENCE_BYTES + 1)
-        .map_err(|e| e.to_string())?;
-    file.by_ref()
-        .take((MAX_PREFERENCE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_PREFERENCE_BYTES {
-        return Err("Saved settings grew beyond the preference byte limit".into());
+    // Primary is unreadable or failed validation (torn write, corrupt
+    // file): fall back to the previous generation retained beside it
+    // instead of refusing to load any settings. A corrupt backup
+    // surfaces the primary failure rather than inventing settings.
+    let backup = path.with_extension("bak");
+    match read_preferences_at(&backup) {
+        Ok(Some(text)) if decode_preferences(&text).is_ok() => return Ok(Some(text)),
+        Ok(_) => {}
+        Err(_) => {}
     }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|e| format!("Saved settings are not UTF-8: {e}"))
+    read_preferences_at(&path)
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn save_preferences(text: &str) -> Result<(), String> {
@@ -1836,11 +1830,102 @@ fn save_preferences(text: &str) -> Result<(), String> {
         file.write_all(text.as_bytes())?;
         file.sync_all()
     };
+    // One generation of history beside the primary file: keep the
+    // previous valid settings as `settings.bak` before publishing, so a
+    // corrupt primary still has a restorable copy. Best-effort rotation
+    // never blocks the save; a corrupt previous primary is not retained.
+    let backup = path.with_extension("bak");
+    if let Ok(Some(previous)) = read_preferences_at(&path)
+        && decode_preferences(&previous).is_ok()
+    {
+        let _ = write_preferences_at(&backup, &previous);
+    }
     let result = write_temporary().and_then(|_| std::fs::rename(&temporary, &path));
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{}: {result:?}", path.display()));
     }
-    result.map_err(|e| format!("{}: {e}", path.display()))
+    sync_settings_parent(&path)
+}
+
+/// Publish `text` at `path` via temp file + rename + parent-dir sync.
+/// Used for the settings backup copy; does not rotate a backup itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_preferences_at(path: &std::path::Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temporary = path.with_extension(format!(
+        "bak-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let write_temporary = || -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    };
+    let result = write_temporary().and_then(|_| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{}: {result:?}", path.display()));
+    }
+    sync_settings_parent(path)
+}
+
+/// Read settings bytes at an explicit path (primary or backup).
+#[cfg(not(target_arch = "wasm32"))]
+fn read_preferences_at(path: &std::path::Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_PREFERENCE_BYTES as u64 {
+        return Err("Saved settings exceed the preference byte limit".into());
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(MAX_PREFERENCE_BYTES + 1)
+        .map_err(|e| e.to_string())?;
+    file.by_ref()
+        .take((MAX_PREFERENCE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_PREFERENCE_BYTES {
+        return Err("Saved settings grew beyond the preference byte limit".into());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|e| format!("Saved settings are not UTF-8: {e}"))
+}
+
+/// Sync the directory holding `path` so the rename that published it
+/// survives power loss. File sync alone does not make a rename durable.
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_settings_parent(path: &std::path::Path) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or("User settings directory is unavailable")?;
+    #[cfg(unix)]
+    {
+        let dir = std::fs::File::open(parent)
+            .map_err(|e| format!("{}: {e}", parent.display()))?;
+        dir.sync_all()
+            .map_err(|e| format!("{}: {e}", parent.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+        Ok(())
+    }
 }
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]

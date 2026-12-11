@@ -25,5 +25,10 @@ failRead = false;
 storage.save(new Uint8Array());
 assert.deepEqual(storage.load(0), new Uint8Array());
 saved.set('peacecraft3.campaign-cache.v1', '!!invalid-base64');
-assert.throws(() => storage.load(256));
+// Previous generation: a corrupt primary falls back to the retained
+// backup (the save before the current one) instead of losing the profile.
+assert.deepEqual(storage.load(256), bytes);
+storage.save(new Uint8Array([7]));
+saved.set('peacecraft3.campaign-cache.v1', '!!invalid-base64');
+assert.deepEqual(storage.load(256), bytes);
 console.log('campaign cache browser storage: roundtrip, absence, limits and failure preservation pass');

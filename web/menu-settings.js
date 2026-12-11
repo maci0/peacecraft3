@@ -1,5 +1,9 @@
 // Browser display observations and local user preferences; no remote storage.
 const key = 'peacecraft3.menu-settings.v1';
+// Previous generation retained beside the primary key, mirroring the
+// native `settings.bak` rotation: a failed or corrupt primary save
+// still leaves one restorable copy.
+const backupKey = 'peacecraft3.menu-settings.v1.bak';
 function bounded(text, limit) {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new TypeError('Settings limit must be a nonnegative integer');
   if (typeof text !== 'string' || text.length > limit || new TextEncoder().encode(text).byteLength > limit)
@@ -50,12 +54,24 @@ globalThis.peacecraft3Settings = {
   },
   load(limit) {
     const text = localStorage.getItem(key);
-    return text === null ? undefined : bounded(text, limit);
+    if (text === null) return undefined;
+    try {
+      return bounded(text, limit);
+    } catch (error) {
+      const backup = localStorage.getItem(backupKey);
+      if (backup !== null) return bounded(backup, limit);
+      throw error;
+    }
   },
   save(text, limit) {
     bounded(text, limit);
     if (typeof globalThis.peacecraft3Audio?.setUserGains !== 'function')
       throw new Error('Menu audio settings are unavailable');
+    const previous = localStorage.getItem(key);
+    if (previous !== null) {
+      try { bounded(previous, limit); localStorage.setItem(backupKey, previous); }
+      catch { /* corrupt previous primary is not retained */ }
+    }
     localStorage.setItem(key, text);
   },
 };

@@ -192,6 +192,22 @@ fn bounded(mut obs: Observation) -> Observation {
     obs
 }
 
+/// Sync the fixture directory so a rename/remove inside it survives a
+/// crash. The journal records which requests were already answered;
+/// losing that rename would replay an answered request.
+fn sync_fixture_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let handle = std::fs::File::open(dir).map_err(|e| e.to_string())?;
+        handle.sync_all().map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 fn write_response(dir: &Path, resp: &FixtureResponse) -> Result<(), String> {
     let json = serde_json::to_string_pretty(resp).map_err(|e| e.to_string())?;
     if json.len() > MAX_RESPONSE_BYTES {
@@ -200,7 +216,7 @@ fn write_response(dir: &Path, resp: &FixtureResponse) -> Result<(), String> {
     let tmp = dir.join("fixture-response.tmp");
     std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dir.join(RESPONSE_FILE)).map_err(|e| e.to_string())?;
-    Ok(())
+    sync_fixture_dir(dir)
 }
 
 fn append_journal(dir: &Path, id: u64) -> Result<(), String> {
@@ -216,8 +232,10 @@ fn append_journal(dir: &Path, id: u64) -> Result<(), String> {
         return Err("journal exceeds request cap".into());
     }
     let json = serde_json::to_string(&ids).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(())
+    let tmp = dir.join("fixture-journal.tmp");
+    std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    sync_fixture_dir(dir)
 }
 
 /// Read + validate one request file (bounded size, strict JSON).
@@ -238,7 +256,8 @@ fn read_request(dir: &Path) -> Result<Option<FixtureRequest>, String> {
 }
 
 fn consume_request(dir: &Path) -> Result<(), String> {
-    std::fs::remove_file(dir.join(REQUEST_FILE)).map_err(|e| e.to_string())
+    std::fs::remove_file(dir.join(REQUEST_FILE)).map_err(|e| e.to_string())?;
+    sync_fixture_dir(dir)
 }
 
 fn seconds_to_ticks(seconds: f32) -> u32 {
