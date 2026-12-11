@@ -170,6 +170,17 @@ def run_once(binary: Path, name: str, install: Path, threads: int) -> Report:
                 f"{name} exited {completed.returncode}: {completed.stderr.strip()}"
             )
         report: Report = json.loads(completed.stdout)
+        # The binary must name the workload it was asked to run: a report
+        # for another workload relabelled as this one (run_workload stamps
+        # the requested name) would judge the wrong work against this
+        # workload's budget, and two such runs would compare equal while
+        # the asked workload never ran.
+        if report.get("workload") != name:
+            raise RuntimeError(
+                f"{name}: binary reported workload {report.get('workload')!r}; refusing a mispaired run"
+            )
+        if not stat.exists():
+            raise RuntimeError(f"{name}: perf wrote no stat file; refusing a run that counted nothing")
         report["instructions_user"] = instructions_from(stat.read_text())
         return report
     finally:
@@ -409,6 +420,11 @@ def command_check(args: argparse.Namespace) -> int:
     budgets = load_budgets()["workloads"]
     document = measure(args, "check")
     failures: list[str] = []
+    # Duplicated workloads (e.g. `--workload X --workload X`) must not
+    # collapse into one measured entry: fewer distinct results than cases
+    # checked decides nothing about the cases that vanished.
+    if len(document["results"]) != len({r["workload"] for r in document["results"]}):
+        failures.append("duplicate workload in measured results; refusing a short run")
     measured = {report["workload"]: report for report in document["results"]}
     for name, report in measured.items():
         if name not in budgets:

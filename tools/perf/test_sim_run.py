@@ -14,6 +14,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+import unittest.mock as mock
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -273,6 +274,22 @@ class MispairedVariantTests(unittest.TestCase):
         del budgets['inputs']
         failures = self.check([report()], ['script-vm baseline'], budgets=budgets, committed=budgets, with_assets=True)
         self.assertTrue(any('no inputs identities' in f for f in failures), failures)
+
+
+class StaleStatTests(unittest.TestCase):
+    def test_a_stale_stat_is_not_read_as_this_runs_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stat = Path(tmp) / 'stat.txt'
+            stat.write_text('777777,,instructions:u,1,100.00,,\n')
+            done = type('Done', (), {'stdout': json.dumps({'workload': 'script-vm baseline'})})()
+            with mock.patch.object(sim_run, 'RESULTS', Path(tmp)), mock.patch.object(sim_run.subprocess, 'run', return_value=done):
+                with self.assertRaisesRegex(RuntimeError, 'perf wrote no stat'):
+                    sim_run.instructions(Path('binary'), 'script-vm baseline')
+            self.assertFalse(stat.exists())
+
+    def test_run_clears_the_stat_before_perf(self):
+        src = Path(sim_run.__file__).read_text()
+        self.assertIn('stat.unlink(missing_ok=True)', src.split('def instructions')[1].split('def sha256_of')[0])
 
 
 if __name__ == '__main__':

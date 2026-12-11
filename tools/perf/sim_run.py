@@ -119,9 +119,15 @@ def host_target_level() -> dict | None:
 
 def instructions(binary: Path, mode: str) -> dict:
     stat = RESULTS / 'stat.txt'
+    # A prior run's stat under this shared name would be read as this
+    # run's count if perf exits 0 without writing: refuse it whole, as
+    # assets.py does (mirrored in its StaleStatTests).
+    stat.unlink(missing_ok=True)
     run = subprocess.run(['perf', 'stat', '-e', 'instructions:u', '-x,', '-o', str(stat), str(binary), *mode.split()],
                          cwd=ROOT, check=True, text=True, capture_output=True)
     report = json.loads(run.stdout)
+    if not stat.exists():
+        raise RuntimeError(f'{mode}: perf wrote no stat file; refusing a run that counted nothing')
     report['instructions_user'] = instruction_count(stat.read_text())
     report['host_target_level'] = host_target_level()
     return report

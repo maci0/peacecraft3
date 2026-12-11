@@ -207,6 +207,31 @@ class CommandLineTests(unittest.TestCase):
                 self.assertIn('usage:', result.stderr)
 
 
+class MispairedRunTests(unittest.TestCase):
+    def run_once(self, stdout):
+        completed = type('Done', (), {'returncode': 0, 'stdout': stdout, 'stderr': ''})()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(assets, 'SCRATCH', Path(tmp)), patch.object(assets, 'RESULTS', Path(tmp) / 'results'), patch.object(assets.subprocess, 'run', return_value=completed):
+                return assets.run_once(Path('binary'), 'demo', Path('install'), 1)
+
+    def test_a_report_for_another_workload_is_refused(self):
+        wrong = json.dumps(report(workload='other'))
+        with self.assertRaisesRegex(RuntimeError, 'mispaired'):
+            self.run_once(wrong)
+
+    def test_a_run_with_no_stat_file_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, 'perf wrote no stat'):
+            self.run_once(json.dumps(report()))
+
+    def test_duplicate_workloads_are_not_a_check(self):
+        document = {'results': [report(), report()]}
+        with patch.object(assets, 'load_budgets', return_value={'workloads': {'demo': budget()}}), patch.object(assets, 'measure', return_value=document):
+            args = type('Args', (), {'workload': ['demo', 'demo']})()
+            code, _, err = capture(assets.command_check, args)
+        self.assertEqual(code, 1)
+        self.assertIn('duplicate workload', err)
+
+
 class StaleStatTests(unittest.TestCase):
     def test_run_once_clears_a_stale_stat_before_measuring(self):
         # A prior run's csv under the same name must not survive into the
