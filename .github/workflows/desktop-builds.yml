@@ -11,9 +11,10 @@ on:
       - '.cargo/**'
       - 'crates/**'
       - 'vendor/**'
+      # tools/build-desktop.py's workspace tests read fixtures outside
+      # crates/ (pcx-play chapter scenarios, generator and RPL fixtures).
+      - 'tests/play/**'
       - 'tools/build-desktop.py'
-      - 'vendor/bevy_render/LICENSE-*'
-      - 'crates/peacecraft3/art/FONT-LICENSE.txt'
       - '.github/workflows/desktop-builds.yml'
   pull_request:
     paths:
@@ -24,10 +25,13 @@ on:
       - '.cargo/**'
       - 'crates/**'
       - 'vendor/**'
+      # tools/build-desktop.py's workspace tests read fixtures outside
+      # crates/ (pcx-play chapter scenarios, generator and RPL fixtures).
+      - 'tests/play/**'
       - 'tools/build-desktop.py'
-      - 'vendor/bevy_render/LICENSE-*'
-      - 'crates/peacecraft3/art/FONT-LICENSE.txt'
       - '.github/workflows/desktop-builds.yml'
+
+# Path filter note: the push/pull_request paths lists above are allow-lists, so a change touching only paths outside them creates no run at all and prints nothing here. This workflow only builds, tests and packages the desktop binary, whose inputs are the listed paths; the wider checks (make verify) are local/pre-push.
 
 permissions:
   contents: read

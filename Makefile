@@ -106,6 +106,7 @@ test-full: ## Full workspace gate (PLAN.md): features + all tests, local-input g
 test-py: ## Python tool tests: profile helpers + rea driver (stdlib only)
 	python3 -m unittest discover -s tools -p 'test_profile*.py'
 	python3 -m unittest discover -s tests/tools -p 'test_*.py'
+	@printf 'test-py: not running tools/test_wasm_gate.py here (32-bit WASM gate guard; run manually: python3 -m unittest discover -s tools -t tools -p test_wasm_gate.py; see docs/re-notes/wasm-test-gate.md)\n'
 # Pinned venv per tools/original-game-reference/README.md; plain
 # python3 without jsonschema skips/fails those suites with a bare
 # ImportError instead of naming the venv. Refuse loudly here.

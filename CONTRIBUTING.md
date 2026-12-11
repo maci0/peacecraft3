@@ -74,9 +74,9 @@ separate lint/test workflow to diverge from.
 - Branches/PRs: open against the default branch; CI is the
   `Desktop builds` workflow (`.github/workflows/desktop-builds.yml`),
   triggered on changes to `Cargo.toml`/`Cargo.lock`/`rust-toolchain.toml`/
-  `Makefile`/`.cargo/**`/`crates/**`/`vendor/**`/
-  `vendor/bevy_render/LICENSE-*`/`crates/peacecraft3/art/FONT-LICENSE.txt`/
-  `tools/build-desktop.py`/the workflow itself.
+  `Makefile`/`.cargo/**`/`crates/**`/`vendor/**`/`tests/play/**`/
+  `tools/build-desktop.py`/the workflow itself. A change outside that
+  list creates no CI run; `make verify` is the gate for it.
 - Generated files: `Cargo.lock` is committed — refresh only via
   `cargo update`, never hand-edit. `web/pkg/` is generated (gitignored)
   by the wasm-bindgen commands in `docs/pages-demo.md`.
