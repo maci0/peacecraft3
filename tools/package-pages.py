@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Package only demo code and compiled WASM; never copy game asset directories."""
+"""Package only demo code and compiled WASM; never copy game asset directories.
+
+Licence files ride in `licenses/`: the project `MIT OR Apache-2.0` texts
+(`peacecraft3-mit.txt`, `peacecraft3-apache.txt` — canonical spellings
+copied verbatim from the vendored Bevy crate, the project's own licence
+holder being the workspace manifest) and the Bevy notices for the shader
+copied into the build (`bevy-particle-shader.txt` = its MIT text,
+`bevy-apache.txt` = its Apache text).
+"""
 
 import argparse
 import gzip
@@ -38,6 +46,9 @@ FILES = (
     ("pkg/peacecraft3.js", "pkg/peacecraft3.js"),
     ("pkg/peacecraft3_bg.wasm", "pkg/peacecraft3_bg.wasm"),
     ("licenses/bevy-particle-shader.txt", "licenses/bevy-particle-shader.txt"),
+    ("licenses/bevy-apache.txt", "licenses/bevy-apache.txt"),
+    ("licenses/peacecraft3-mit.txt", "licenses/peacecraft3-mit.txt"),
+    ("licenses/peacecraft3-apache.txt", "licenses/peacecraft3-apache.txt"),
 )
 IMPORT = re.compile(r"\b(?:import|export)\s+(?:[^;\n]*?\s+from\s+)?['\"]([^'\"]+)['\"]|\bimport\s*\(\s*['\"]([^'\"]+)['\"]")
 CODEC_LOCAL = ("README.md", "build.sh", "upstream.sha256", "upstream-exe.json", ".gitignore",
@@ -186,7 +197,12 @@ def self_test() -> None:
         for original, _ in FILES:
             path = source / original
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"\0asm\x01\0\0\0" if path.suffix == ".wasm" else b"synthetic fixture\n")
+            if original.startswith("licenses/"):
+                # Licence fixtures must carry the text they purport to be.
+                path.write_text("MIT License\n" if original.endswith("-mit.txt")
+                                else "Apache License\n")
+            else:
+                path.write_bytes(b"\0asm\x01\0\0\0" if path.suffix == ".wasm" else b"synthetic fixture\n")
         forbidden = source / "assets" / "original.mpq"
         forbidden.parent.mkdir()
         forbidden.write_bytes(b"MPQ\x1aoriginal must stay local")
@@ -204,6 +220,11 @@ def self_test() -> None:
         assert (root / "dist/iso/arc-worker.js").read_text() == "import { planEngineMembers } from './engine-member.js';\n"
         assert not (root / "dist/assets").exists()
         assert not (root / "dist/pkg/snippets/fixture/unreferenced.js").exists()
+        for shipped in ("licenses/peacecraft3-mit.txt", "licenses/peacecraft3-apache.txt",
+                        "licenses/bevy-particle-shader.txt", "licenses/bevy-apache.txt"):
+            assert (root / "dist" / shipped).is_file(), shipped
+        assert (root / "dist/licenses/peacecraft3-mit.txt").read_text().startswith("MIT License")
+        assert (root / "dist/licenses/peacecraft3-apache.txt").read_text().startswith("Apache License")
 
         def refuses(output: str) -> None:
             try:

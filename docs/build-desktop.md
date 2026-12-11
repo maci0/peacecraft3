@@ -52,8 +52,9 @@ python tools/build-desktop.py aarch64-pc-windows-msvc
 ```
 
 The helper rejects a different compiler host, builds release binaries, runs unit
-tests in that same release profile, checks PE / Mach-O OS and CPU headers, and
-packages into `dist/`. Tests reuse the built dependencies instead of compiling
+tests in that same release profile, checks PE / Mach-O OS and CPU headers, reads
+the version and licence from the workspace manifest, and packages into `dist/`.
+Tests reuse the built dependencies instead of compiling
 Bevy again in a second profile.
 macOS tar archives preserve executable permissions during artifact download.
 The workflow `.github/workflows/desktop-builds.yml` runs this same helper on
@@ -64,8 +65,12 @@ one target does not cancel the others.
 
 ## Run the packaged game
 
-Archives contain only the executable; players supply their own Warcraft III
-assets. Point `PEACECRAFT3_INSTALL` at a directory containing the original MPQs:
+Archives are named `peacecraft3-<version>-<target>` (the version is read
+from the workspace `Cargo.toml`) and contain the executable, `README.txt`
+(run notes), `LICENSE-MIT.txt` / `LICENSE-APACHE.txt` (the workspace
+`MIT OR Apache-2.0` licence) and `FONT-LICENSE.txt` (the embedded DejaVu
+font). Players supply their own Warcraft III assets. Point
+`PEACECRAFT3_INSTALL` at a directory containing the original MPQs:
 
 ```powershell
 $env:PEACECRAFT3_INSTALL = 'C:\Games\Warcraft III'

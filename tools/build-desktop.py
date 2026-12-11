@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
-"""Compile and test on the target OS, then package only the game executable."""
+"""Compile and test on the target OS, then package the game executable.
+
+The archive ships the executable plus the licence texts and run notes its
+recipients need: the workspace licence (`MIT OR Apache-2.0`), the embedded
+DejaVu font licence, and a README naming the project version, the target,
+and the `PEACECRAFT3_INSTALL` / `ffmpeg` runtime requirements. Version and
+licence are read from the workspace `Cargo.toml`, never restated here.
+"""
 
 import argparse
 import hashlib
+import io
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tarfile
@@ -244,7 +253,70 @@ def self_test():
             pass
         else:
             raise AssertionError("accepted a non-generic shipped target-cpu: " + repr(hostile))
+    # Shipped sidecars: version/licence derived from the workspace manifest,
+    # licence texts copied verbatim from their in-tree sources.
+    root = Path(__file__).resolve().parent.parent
+    version, license_expr = workspace_metadata(root)
+    assert version and license_expr == "MIT OR Apache-2.0", (version, license_expr)
+    sidecars = license_files(root)
+    assert [name for name, _ in sidecars] == [
+        "LICENSE-MIT.txt", "LICENSE-APACHE.txt", "FONT-LICENSE.txt"]
+    assert all(data for _, data in sidecars)
+    assert b"MIT License" in sidecars[0][1]
+    assert b"Apache License" in sidecars[1][1]
+    readme = archive_readme(version, license_expr, TARGETS[0]).decode("utf-8")
+    assert readme.startswith(f"PeaceCraft III {version} ({TARGETS[0]})")
+    assert "PEACECRAFT3_INSTALL" in readme and "ffmpeg" in readme
     print("All four executable formats checked; wrong architecture and truncated inputs rejected.")
+
+
+def workspace_metadata(root):
+    """(version, licence) from the workspace Cargo.toml `[workspace.package]`."""
+    text = (root / "Cargo.toml").read_text(encoding="utf-8")
+    section = re.search(r"\[workspace\.package\](.*?)(?:\n\[|\Z)", text, re.S)
+    if section is None:
+        raise RuntimeError("Cargo.toml has no [workspace.package] section")
+    values = {}
+    for key in ("version", "license"):
+        match = re.search(rf'^{key}\s*=\s*"([^"]+)"', section.group(1), re.M)
+        if match is None:
+            raise RuntimeError(f"[workspace.package] sets no {key}")
+        values[key] = match.group(1)
+    return values["version"], values["license"]
+
+
+def license_files(root):
+    """Licence texts shipped beside the executable, as (arcname, bytes).
+
+    The project licences are the canonical MIT / Apache-2.0 texts in
+    `vendor/bevy_render/` (identical files ride with every vendored Bevy
+    crate); the font text is copied verbatim from the embedded font's own
+    licence file, so no licence wording is authored here.
+    """
+    vendor = root / "vendor" / "bevy_render"
+    font_license = root / "crates" / "peacecraft3" / "art" / "FONT-LICENSE.txt"
+    return (
+        ("LICENSE-MIT.txt", (vendor / "LICENSE-MIT").read_bytes()),
+        ("LICENSE-APACHE.txt", (vendor / "LICENSE-APACHE").read_bytes()),
+        ("FONT-LICENSE.txt", font_license.read_bytes()),
+    )
+
+
+def archive_readme(version, license_expr, target):
+    return (
+        f"PeaceCraft III {version} ({target})\n"
+        f"{license_expr}\n"
+        "\n"
+        "Run the executable with PEACECRAFT3_INSTALL pointing at a directory\n"
+        "containing your own Warcraft III MPQ archives (no game assets are\n"
+        "included in this archive):\n"
+        "\n"
+        "  PEACECRAFT3_INSTALL='/path/to/Warcraft III' ./peacecraft3\n"
+        "\n"
+        "The startup cinematic uses ffmpeg on PATH when available; the game\n"
+        "menu opens without it. See LICENSE-MIT.txt, LICENSE-APACHE.txt and\n"
+        "FONT-LICENSE.txt for the licences covering this build.\n"
+    ).encode("utf-8")
 
 
 def build(target):
@@ -271,8 +343,12 @@ def build(target):
     verify_header(binary.read_bytes(), target)
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
-    basename = "peacecraft3-" + target
+    version, license_expr = workspace_metadata(root)
+    basename = f"peacecraft3-{version}-" + target
     suffix = ".zip" if "windows" in target else ".tar.gz"
+    sidecars = license_files(root) + (
+        ("README.txt", archive_readme(version, license_expr, target)),
+    )
     # Stage next to the destination and rename over it: writing the archive
     # in place truncates the previous good archive, so a crash mid-packaging
     # (or a rerun killed there) destroys it and its checksum pair diverges.
@@ -281,9 +357,16 @@ def build(target):
         if "windows" in target:
             with zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as bundle:
                 bundle.write(binary, binary_name)
+                for arcname, data in sidecars:
+                    bundle.writestr(arcname, data)
         else:
             with tarfile.open(staging, "w:gz") as bundle:
                 bundle.add(binary, arcname=binary_name)
+                for arcname, data in sidecars:
+                    member = tarfile.TarInfo(arcname)
+                    member.size = len(data)
+                    member.mode = 0o644
+                    bundle.addfile(member, io.BytesIO(data))
         archive = dist / (basename + suffix)
         os.replace(staging, archive)
     except BaseException:

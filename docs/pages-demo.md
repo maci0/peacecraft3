@@ -122,6 +122,10 @@ python3 tools/package-pages.py --output .scratch/pages-release
 
 The package helper requires absent/empty output and uses an explicit allowlist.
 It never copies `web/assets`, local fixtures, scratch data or credentials.
+It ships the project licence texts (`licenses/peacecraft3-mit.txt`,
+`licenses/peacecraft3-apache.txt`, the workspace `MIT OR Apache-2.0`) and
+the Bevy notices (`licenses/bevy-particle-shader.txt`,
+`licenses/bevy-apache.txt`) beside the code; the demo footer links them.
 Generated JS snippets are included only when referenced by the bindings.
 The codec's complete corresponding source archive is generated from an explicit
 source list and its hash-checked upstream manifest, including its GPL-2.0 license,

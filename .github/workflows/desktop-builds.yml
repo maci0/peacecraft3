@@ -10,6 +10,8 @@ on:
       - 'crates/**'
       - 'vendor/**'
       - 'tools/build-desktop.py'
+      - 'vendor/bevy_render/LICENSE-*'
+      - 'crates/peacecraft3/art/FONT-LICENSE.txt'
       - '.github/workflows/desktop-builds.yml'
   pull_request:
     paths:
@@ -19,6 +21,8 @@ on:
       - 'crates/**'
       - 'vendor/**'
       - 'tools/build-desktop.py'
+      - 'vendor/bevy_render/LICENSE-*'
+      - 'crates/peacecraft3/art/FONT-LICENSE.txt'
       - '.github/workflows/desktop-builds.yml'
 
 permissions:
@@ -73,7 +77,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: peacecraft3-${{ matrix.target }}
-          path: dist/peacecraft3-${{ matrix.target }}.*
+          path: dist/peacecraft3-*-${{ matrix.target }}.*
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
