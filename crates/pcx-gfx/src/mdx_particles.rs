@@ -1079,10 +1079,17 @@ impl Plan {
                 > 0.;
             let translation = vector([translation[0], translation[1], translation[2]])?;
             let rotation = rotation.map(|v| v as f32);
-            let ancestors = profile.ancestors.clone();
             let pivot = profile.pivot;
-            let basis =
-                phase.parent_basis(&ancestors, pivot, frame, translation, rotation, elapsed_ms)?;
+            // Borrows the profile's own ancestor list; no clone is needed
+            // because `parent_basis` only reads it.
+            let basis = phase.parent_basis(
+                &profile.ancestors,
+                pivot,
+                frame,
+                translation,
+                rotation,
+                elapsed_ms,
+            )?;
             Ok(EmitterSample {
                 translation,
                 rotation,

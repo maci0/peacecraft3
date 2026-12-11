@@ -714,20 +714,29 @@ impl ParticleScene {
 
 // Each emitter keeps its own material/submission slot; its flagged quads sort back to front.
 fn sort_pieces(pieces: &mut [(usize, draw::Quad)], profiles: &[cpu::Profile], toward_eye: Vec3) {
-    let depth = |q: &draw::Quad| {
-        q.positions
-            .iter()
-            .map(|p| Vec3::from_array(*p).dot(toward_eye))
-            .sum::<f32>()
-    };
-    pieces.sort_by(|(a, qa), (b, qb)| {
-        a.cmp(b).then_with(|| {
-            if profiles[*a].flags & cpu::SORT_FAR_Z != 0 {
-                depth(qa).total_cmp(&depth(qb))
+    // Depth is a pure function of the quad; `sort_by_cached_key` computes it
+    // once per piece instead of once per comparison. Same four-dot sum in
+    // the same order, `total_cmp` ordering, and stable tie handling, so the
+    // result order is unchanged. Unflagged emitters get a constant key,
+    // which compares equal (stability then preserves their input order).
+    pieces.sort_by_cached_key(|(emitter, q)| {
+        // `f32` has no `Ord`; map its bits to a `u32` preserving `total_cmp`.
+        let depth_key = if profiles[*emitter].flags & cpu::SORT_FAR_Z != 0 {
+            let depth: f32 = q
+                .positions
+                .iter()
+                .map(|p| Vec3::from_array(*p).dot(toward_eye))
+                .sum();
+            let bits = depth.to_bits();
+            if bits & 0x8000_0000 != 0 {
+                !bits
             } else {
-                std::cmp::Ordering::Equal
+                bits | 0x8000_0000
             }
-        })
+        } else {
+            0
+        };
+        (*emitter, depth_key)
     });
 }
 

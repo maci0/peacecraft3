@@ -748,13 +748,13 @@ impl OcclusionInput<'_> {
             }
             // Segment from the eye to the cell against the tree disc.
             let (fx, fy) = (eye_x - tree.x, eye_y - tree.y);
-            if fx * fx + fy * fy < tree.radius * tree.radius {
+            let inside = fx * fx + fy * fy;
+            if inside < tree.radius * tree.radius {
                 // The eye stands inside the canopy: no self-shadow.
                 continue;
             }
             let along = fx * dx + fy * dy;
-            let discriminant =
-                along * along - along2 * (fx * fx + fy * fy - tree.radius * tree.radius);
+            let discriminant = along * along - along2 * (inside - tree.radius * tree.radius);
             if discriminant < 0.0 || !discriminant.is_finite() {
                 continue;
             }
