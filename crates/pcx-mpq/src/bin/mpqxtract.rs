@@ -152,14 +152,21 @@ fn main() -> ExitCode {
                 }
                 eprintln!("TRY\t{key}");
                 if let Ok(b) = a.extract(p) {
-                    let _ = writeln!(w, "{}\t{}\t{:016x}", key, b.len(), fnv1a(&b));
-                    let _ = w.flush();
+                    if writeln!(w, "{}\t{}\t{:016x}", key, b.len(), fnv1a(&b)).is_err()
+                        || w.flush().is_err()
+                    {
+                        eprintln!("mpqxtract: failed writing verify output");
+                        return ExitCode::from(1);
+                    }
                     done = true;
                     break;
                 }
             }
             if !done {
-                let _ = writeln!(w, "{key}\tERR\t-");
+                if writeln!(w, "{key}\tERR\t-").is_err() || w.flush().is_err() {
+                    eprintln!("mpqxtract: failed writing verify output");
+                    return ExitCode::from(1);
+                }
             }
         }
         return ExitCode::SUCCESS;

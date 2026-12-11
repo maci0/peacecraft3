@@ -72,7 +72,7 @@ def build() -> None:
 
 def workload_names(binary: Path) -> list[str]:
     listing = subprocess.run(
-        [str(binary), "list"], check=True, capture_output=True, text=True
+        [str(binary), "list"], check=True, capture_output=True, text=True, timeout=30
     )
     return [entry["name"] for entry in json.loads(listing.stdout)["workloads"]]
 
@@ -256,17 +256,20 @@ def host_target_level() -> dict[str, Any] | None:
     is rustc's host default for the host target — named here so a result
     file never reads as shipped-level evidence when it is not.
     """
-    machine = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-unknown-linux-gnu"}.get(
-        subprocess.run(["uname", "-m"], capture_output=True, text=True, check=False).stdout.strip()
-    )
+    try:
+        machine = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-unknown-linux-gnu"}.get(
+            subprocess.run(["uname", "-m"], capture_output=True, text=True, check=False, timeout=10).stdout.strip()
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if machine is None or sys.platform != "linux":
         return None
     try:
         cfg = subprocess.run(
             ["rustc", "--print", "cfg", "--target", machine],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, check=False, timeout=30,
         ).stdout
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     features = sorted(
         line.split("=", 1)[1].strip('"')
@@ -282,10 +285,10 @@ def host_target_level() -> dict[str, Any] | None:
 
 def toolchain() -> dict[str, Any]:
     version = subprocess.run(
-        ["rustc", "--version"], check=True, capture_output=True, text=True
+        ["rustc", "--version"], check=True, capture_output=True, text=True, timeout=30
     )
     perf = subprocess.run(
-        ["perf", "--version"], check=True, capture_output=True, text=True
+        ["perf", "--version"], check=True, capture_output=True, text=True, timeout=30
     )
     return {
         "rustc": version.stdout.strip(),

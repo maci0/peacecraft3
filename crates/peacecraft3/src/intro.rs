@@ -235,7 +235,9 @@ mod native {
                 let run = || -> Result<(), String> {
                     let copy_audio = copy_original_mp3(&path);
                     let spawn = |arguments: &[&str]| -> Result<std::process::ChildStdout, String> {
-                        let mut slot = shared_child.lock().unwrap();
+                        let mut slot = shared_child
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         if stop.load(Ordering::Acquire) {
                             return Err("skipped".into());
                         }
@@ -276,7 +278,12 @@ mod native {
                         // waiting: stop() needs the same lock to kill, and
                         // a child blocked on a full stdout pipe would
                         // otherwise deadlock both threads.
-                        let process = { shared_child.lock().unwrap().take() };
+                        let process = {
+                            shared_child
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .take()
+                        };
                         if let Some(mut process) = process {
                             if stop.load(Ordering::Acquire) {
                                 let _ = process.kill();
@@ -337,7 +344,9 @@ mod native {
                     result?;
                     reap()
                 };
-                *completion.lock().unwrap() = Some(run());
+                *completion
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(run());
             });
             Self {
                 frames: Mutex::new(receiver),
@@ -352,7 +361,12 @@ mod native {
         }
         fn stop(&mut self) {
             self.stopped.store(true, Ordering::Release);
-            if let Some(mut child) = self.child.lock().unwrap().take() {
+            if let Some(mut child) = self
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+            {
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -479,7 +493,12 @@ mod native {
         let mut ended = false;
         if let Some(decoder) = &mut intro.decoder {
             let mut failed = false;
-            if let Some(result) = decoder.result.lock().unwrap().take() {
+            if let Some(result) = decoder
+                .result
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+            {
                 if let Err(error) = result {
                     warn!("Original movie playback failed: {error}; continuing to menu");
                     failed = true;
@@ -489,7 +508,12 @@ mod native {
             }
             let mut started_audio = false;
             if !skip && !failed {
-                for message in decoder.frames.lock().unwrap().try_iter() {
+                for message in decoder
+                    .frames
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .try_iter()
+                {
                     match message {
                         Message::Frame(bytes) => {
                             if let Some(bytes) =

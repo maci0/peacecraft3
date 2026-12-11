@@ -15,6 +15,7 @@ use crate::{
 // `web/network.js` does, so a host that has moved on by a tick or two still accepts them.
 const INPUT_LEAD_TICKS: u64 = 4;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TOKEN_HEX_LEN: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
@@ -68,7 +69,18 @@ impl SessionClient {
         if token.len() != TOKEN_HEX_LEN || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(ClientError::Token);
         }
-        let stream = TcpStream::connect(address)?;
+        let address: std::net::SocketAddr = address.parse().map_err(|_| {
+            ClientError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("bad session address {address:?}"),
+            ))
+        })?;
+        let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|e| {
+            ClientError::Io(io::Error::new(
+                e.kind(),
+                format!("connecting to session server {address}: {e}"),
+            ))
+        })?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(READ_TIMEOUT))?;
         stream.set_write_timeout(Some(READ_TIMEOUT))?;

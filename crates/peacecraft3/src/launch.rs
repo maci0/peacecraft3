@@ -329,8 +329,9 @@ pub fn stage(mode: &GameMode, source: &Source, dest: impl AsRef<Path>) -> Result
             from.file_name()
                 .ok_or_else(|| Error::Stage(format!("{from:?} has no file name")))?,
         );
-        std::fs::copy(&from, &to).map_err(|e| Error::Stage(format!("{}: {e}", from.display())))?;
-        bytes += std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0);
+        let copied_bytes = std::fs::copy(&from, &to)
+            .map_err(|e| Error::Stage(format!("{}: {e}", from.display())))?;
+        bytes += copied_bytes;
         copied.push(to.file_name().unwrap().to_string_lossy().into_owned());
     }
     if copied.is_empty() {
@@ -350,11 +351,17 @@ pub fn stage(mode: &GameMode, source: &Source, dest: impl AsRef<Path>) -> Result
     }
 
     // Verify by opening what we just wrote rather than trusting the copy.
-    let mut install = Install::open(dest).ok();
-    let (detected_build, file_count) = match install.as_mut() {
-        Some(i) => (Some(i.version), i.file_list().map(|f| f.len()).unwrap_or(0)),
-        None => (None, 0),
-    };
+    // A failed open after a successful copy means the staged tree is
+    // unusable: surface it instead of reporting a silent empty stage.
+    let mut install = Install::open(dest).map_err(|e| {
+        Error::Stage(format!(
+            "staging copied {} to {} but verification failed: {e}",
+            copied.join(", "),
+            dest.display()
+        ))
+    })?;
+    let detected_build = Some(install.version);
+    let file_count = install.file_list().map(|f| f.len()).unwrap_or(0);
 
     Ok(Staged {
         mode: *mode,

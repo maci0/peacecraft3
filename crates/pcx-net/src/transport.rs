@@ -1143,7 +1143,9 @@ pub mod classic {
                     })
                     .map_err(|e| ClassicLanError::Protocol(e.to_string()))?;
                     let frames = decoder.push(&buf[..n]);
-                    let _ = decoder.finish();
+                    if decoder.finish().is_err() {
+                        continue;
+                    }
                     let Ok(frames) = frames else { continue };
                     let Some(frame) = frames.into_iter().next() else {
                         continue;
@@ -1331,7 +1333,9 @@ pub mod classic {
                         })
                         .map_err(|e| ClassicLanError::Protocol(e.to_string()))?;
                         let frames = decoder.push(&buf[..n]);
-                        let _ = decoder.finish();
+                        if decoder.finish().is_err() {
+                            continue;
+                        }
                         let Ok(frames) = frames else { continue };
                         let Some(frame) = frames.into_iter().next() else {
                             continue;
@@ -1456,7 +1460,10 @@ pub mod classic {
     pub fn graceful_leave(pending: &mut PendingJoin, reason: u32) -> Result<(), ClassicLanError> {
         let frame =
             lobby::encode_leave(reason).map_err(|e| ClassicLanError::Protocol(e.to_string()))?;
-        let _ = pending.connection.send(&frame);
+        pending
+            .connection
+            .send(&frame)
+            .map_err(|e| ClassicLanError::Protocol(e.to_string()))?;
         Ok(())
     }
 }

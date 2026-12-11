@@ -297,7 +297,21 @@ fn write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     if let Ok(Some(previous)) = read(path, BUDGET.storage_bytes)
         && profile::validate(&previous).is_ok()
     {
-        let _ = write_file(&backup_path(path), &previous);
+        // Best-effort rotation: a failed backup must not block the save,
+        // but the error is reported so a permanently broken backup is
+        // visible instead of silently losing the restore point.
+        if let Err(e) = write_file(&backup_path(path), &previous) {
+            #[cfg(feature = "profile-cpu")]
+            tracing::warn!(
+                backup = %backup_path(path).display(),
+                "campaign cache backup rotation failed: {e}"
+            );
+            #[cfg(not(feature = "profile-cpu"))]
+            eprintln!(
+                "campaign cache backup {} rotation failed: {e}",
+                backup_path(path).display()
+            );
+        }
     }
     let result = file
         .write_all(bytes)

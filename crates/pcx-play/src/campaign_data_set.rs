@@ -1227,8 +1227,15 @@ fn copy_snapshots(sources: &[(PathBuf, u64)], directory: &Path) -> Vec<Result<Sn
         pending
             .into_iter()
             .map(|started| match started {
-                Ok(thread) => thread.join().unwrap_or_else(|_| {
-                    Err(Error::Message("snapshot copy thread panicked".into()))
+                Ok(thread) => thread.join().unwrap_or_else(|panic| {
+                    let detail = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown panic".into());
+                    Err(Error::Message(format!(
+                        "snapshot copy thread panicked: {detail}"
+                    )))
                 }),
                 Err((path, len)) => copy_snapshot(path, len, directory),
             })

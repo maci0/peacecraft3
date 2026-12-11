@@ -110,15 +110,18 @@ def host_target_level() -> dict | None:
     count measured with host-default lanes never reads as a generic-level
     or shipped-level count.
     """
-    machine = {'x86_64': 'x86_64-unknown-linux-gnu', 'aarch64': 'aarch64-unknown-linux-gnu'}.get(
-        subprocess.run(['uname', '-m'], capture_output=True, text=True, check=False).stdout.strip()
-    )
+    try:
+        machine = {'x86_64': 'x86_64-unknown-linux-gnu', 'aarch64': 'aarch64-unknown-linux-gnu'}.get(
+            subprocess.run(['uname', '-m'], capture_output=True, text=True, check=False, timeout=10).stdout.strip()
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if machine is None or sys.platform != 'linux':
         return None
     try:
         cfg = subprocess.run(['rustc', '--print', 'cfg', '--target', machine],
-                             capture_output=True, text=True, check=False).stdout
-    except OSError:
+                             capture_output=True, text=True, check=False, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
         return None
     features = sorted(
         line.split('=', 1)[1].strip('"')
@@ -194,7 +197,7 @@ def instructions(binary: Path, mode: str) -> dict:
     # assets.py does (mirrored in its StaleStatTests).
     stat.unlink(missing_ok=True)
     run = subprocess.run(['perf', 'stat', '-e', 'instructions:u', '-x,', '-o', str(stat), str(binary), *mode.split()],
-                         cwd=ROOT, check=True, text=True, capture_output=True)
+                         cwd=ROOT, check=True, text=True, capture_output=True, timeout=600)
     report = json.loads(run.stdout)
     if not stat.exists():
         raise RuntimeError(f'{mode}: perf wrote no stat file; refusing a run that counted nothing')
