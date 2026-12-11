@@ -3,15 +3,15 @@
 ## Derive data from the original assets
 
 Never hard-code a value that can be read or derived from the supplied asset files,
-whether the derivation can happen at compile time or at runtime. Parse the source
-assets at runtime, or generate the necessary data from those assets during the
-build. Copying a measured asset value into a constant is still hard-coding it.
+whether at compile time or runtime. Parse assets at runtime, or generate data from
+them during the build. Copying a measured asset value into a constant is still
+hard-coding it.
 
 This includes UI frame definitions and anchor chains, dimensions, insets, colors,
 fonts, text, texture paths and sampler flags, edition mappings, animation tracks,
 sequence durations, material properties, sound settings and game rules.
 
-Keep the provenance and edition/version of the input explicit. Preserve authored
+Keep provenance and edition/version of the input explicit. Preserve authored
 relationships and behavior when scaling or translating data into Bevy components.
 Do not replace authored data with screenshot fits or assumed defaults. If an asset
 is missing, malformed or unsupported, report that state instead of inventing its
@@ -29,7 +29,7 @@ or uploaded. Runtime imports, including browser ISO imports, stay local.
 ## Collaboration and fidelity
 
 PeaceCraft III is a recreation, not a full decompilation or recompilation.
-The target is 100% fidelity to the source material's appearance, sound, feel and
+Target: 100% fidelity to the source material's appearance, sound, feel and
 observable behavior. Internal architecture, algorithms, data structures and
 engine conventions may differ when they preserve that experience. Do not require
 proof of identical native internals before implementing a faithful recreation;
@@ -77,8 +77,9 @@ tests for parsing, stream separation, failure, retries, and output limits.
 The original-reference CLI is the worked example: schema pin
 `tools/original-game-reference/schema/clispec-v0.3.json`, checksum manifest
 `tools/original-game-reference/schema/CHECKSUMS.txt` (v0.3 is `candidate` there;
-`make checksums` / `checksums-update` named in that file have no Makefile in this
-repo — verify by hand with `sha256sum` against the manifest line). Validated offline
+that file names `make checksums` / `checksums-update`, but no such target exists
+in the root `Makefile` — verify by hand with `sha256sum` against the manifest
+line). Validated offline
 by `tools/original-game-reference/test_reference.py` and `test_campaign_agent.py`
 (venv with `jsonschema` per that CLI's README; plain `python3` fails on the import).
 Do not claim conformance before those checks pass. Existing CLI gaps are tracked
@@ -86,11 +87,15 @@ debt, not permission to copy incompatible behavior.
 
 ## Rust and build policy
 
-Use current stable Rust (workspace `rust-version = "1.99"`, `edition = "2024"` in
-`Cargo.toml`; no `rust-toolchain` pin — CI installs `stable`). Keep direct
-dependencies at their latest stable releases and refresh compatible transitive
-dependencies in the lockfiles; verify API changes with the affected targets and
-features.
+Toolchain is pinned, not floating `stable`: `rust-toolchain.toml` pins Rust
+`1.99.0` (rustfmt + clippy, wasm32 targets), matching workspace
+`rust-version = "1.99"` / `edition = "2024"` in `Cargo.toml` and
+`PCX_RUST_TOOLCHAIN` in `.github/workflows/desktop-builds.yml` and
+`SHIPPED_RUST_TOOLCHAIN` in `tools/build-desktop.py` — bump the three pins together.
+Keep direct dependencies at their latest stable releases and refresh compatible
+transitive dependencies in the lockfiles (`Cargo.lock` is committed; refresh only
+via `cargo update`, never hand-edit); verify API changes with the affected
+targets and features.
 
 Compiler warnings are build errors: `[workspace.lints.rust] warnings = "deny"` in
 `Cargo.toml`, applied via `[lints] workspace = true` in each crate. Fix the
@@ -104,17 +109,20 @@ the precedent, not a loophole). Validate asset sizes and offsets before allocati
 or indexing, and propagate errors with asset/source context.
 
 Before recording a change complete, run targeted tests and strict compile checks,
-plus affected native/WASM builds. Full-workspace gate (PLAN.md §3.5):
-`cargo test --workspace --locked --features pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server`.
+plus affected native/WASM builds. Entry points: `make doctor` (preflight),
+`make test` (common loop), `make verify` (fmt-check + strict clippy +
+desktop-packaging self-test + full gate). Full-workspace gate
+(PLAN.md §3.5 closing block; `make test-full`):
+`cargo test --workspace --locked --offline --features pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server`.
 Shipped builds pin `-C target-cpu=generic` via `tools/build-desktop.py`
 (`shipped_rustflags()` refuses ambient `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` that
-raise the level). Never copy the `cargo … -C target-cpu=generic` form from
-`docs/pages-demo.md` verbatim — cargo rejects `-C`; use
-`RUSTFLAGS="-C target-cpu=generic" cargo build …` (see `docs/build-desktop.md`,
-`docs/pages-demo.md`). Evaluate newly stabilized Rust features against the actual
-code; apply relevant improvements without unnecessary `unsafe` or semantic change.
+raise the level). Pass it via `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`, never as a
+`cargo -C …` argument (cargo rejects `-C`); `docs/build-desktop.md` and
+`docs/pages-demo.md` show the correct form. Evaluate newly stabilized Rust
+features against the actual code; apply relevant improvements without
+unnecessary `unsafe` or semantic change.
 
-Use a dedicated Cargo target directory for each checkout/worktree. Serialized
+Use a dedicated `CARGO_TARGET_DIR` per checkout/worktree. Serialized
 cross-worktree reuse can still link stale path dependencies through mtime-based
 freshness checks. Acceptance receipts must identify the linked local dependency
 sources and artifacts, toolchain, features and Rust flags; a root executable hash
