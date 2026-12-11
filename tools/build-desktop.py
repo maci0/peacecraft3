@@ -3,9 +3,11 @@
 
 The archive ships the executable plus the licence texts and run notes its
 recipients need: the workspace licence (`MIT OR Apache-2.0`), the embedded
-DejaVu font licence, and a README naming the project version, the target,
-and the `PEACECRAFT3_INSTALL` / `ffmpeg` runtime requirements. Version and
-licence are read from the workspace `Cargo.toml`, never restated here.
+DejaVu font licence, the MPL-2.0 text covering the Symphonia MP3 decoder
+linked into the binary, and a README naming the project version, the
+target, and the `PEACECRAFT3_INSTALL` / `ffmpeg` runtime requirements.
+Version and licence are read from the workspace `Cargo.toml`, never
+restated here.
 """
 
 import argparse
@@ -353,10 +355,12 @@ def self_test():
     assert version and license_expr == "MIT OR Apache-2.0", (version, license_expr)
     sidecars = license_files(root)
     assert [name for name, _ in sidecars] == [
-        "LICENSE-MIT.txt", "LICENSE-APACHE.txt", "FONT-LICENSE.txt"]
+        "LICENSE-MIT.txt", "LICENSE-APACHE.txt", "FONT-LICENSE.txt",
+        "LICENSE-MPL-2.0.txt"]
     assert all(data for _, data in sidecars)
     assert b"MIT License" in sidecars[0][1]
     assert b"Apache License" in sidecars[1][1]
+    assert b"Mozilla Public License Version 2.0" in sidecars[3][1]
     readme = archive_readme(version, license_expr, TARGETS[0]).decode("utf-8")
     assert readme.startswith(f"PeaceCraft III {version} ({TARGETS[0]})")
     assert "PEACECRAFT3_INSTALL" in readme and "ffmpeg" in readme
@@ -398,14 +402,17 @@ def license_files(root):
     The project licences are the canonical MIT / Apache-2.0 texts in
     `vendor/bevy_render/` (identical files ride with every vendored Bevy
     crate); the font text is copied verbatim from the embedded font's own
-    licence file, so no licence wording is authored here.
+    licence file, and the MPL-2.0 text verbatim from the vendored Symphonia
+    MP3 decoder, so no licence wording is authored here.
     """
     vendor = root / "vendor" / "bevy_render"
     font_license = root / "crates" / "peacecraft3" / "art" / "FONT-LICENSE.txt"
+    mpl_license = root / "vendor" / "symphonia-bundle-mp3" / "LICENSE"
     return (
         ("LICENSE-MIT.txt", (vendor / "LICENSE-MIT").read_bytes()),
         ("LICENSE-APACHE.txt", (vendor / "LICENSE-APACHE").read_bytes()),
         ("FONT-LICENSE.txt", font_license.read_bytes()),
+        ("LICENSE-MPL-2.0.txt", mpl_license.read_bytes()),
     )
 
 
@@ -421,8 +428,9 @@ def archive_readme(version, license_expr, target):
         "  PEACECRAFT3_INSTALL='/path/to/Warcraft III' ./peacecraft3\n"
         "\n"
         "The startup cinematic uses ffmpeg on PATH when available; the game\n"
-        "menu opens without it. See LICENSE-MIT.txt, LICENSE-APACHE.txt and\n"
-        "FONT-LICENSE.txt for the licences covering this build.\n"
+        "menu opens without it. See LICENSE-MIT.txt, LICENSE-APACHE.txt,\n"
+        "FONT-LICENSE.txt and LICENSE-MPL-2.0.txt for the licences covering\n"
+        "this build.\n"
     ).encode("utf-8")
 
 

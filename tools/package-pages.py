@@ -4,9 +4,11 @@
 Licence files ride in `licenses/`: the project `MIT OR Apache-2.0` texts
 (`peacecraft3-mit.txt`, `peacecraft3-apache.txt` — canonical spellings
 copied verbatim from the vendored Bevy crate, the project's own licence
-holder being the workspace manifest) and the Bevy notices for the shader
+holder being the workspace manifest), the Bevy notices for the shader
 copied into the build (`bevy-particle-shader.txt` = its MIT text,
-`bevy-apache.txt` = its Apache text).
+`bevy-apache.txt` = its Apache text), and the MPL-2.0 text covering the
+Symphonia MP3 decoder linked into the WASM build
+(`symphonia-mpl-2.0.txt`, copied verbatim from the vendored crate).
 """
 
 import argparse
@@ -53,6 +55,7 @@ FILES = (
     ("licenses/bevy-apache.txt", "licenses/bevy-apache.txt"),
     ("licenses/peacecraft3-mit.txt", "licenses/peacecraft3-mit.txt"),
     ("licenses/peacecraft3-apache.txt", "licenses/peacecraft3-apache.txt"),
+    ("licenses/symphonia-mpl-2.0.txt", "licenses/symphonia-mpl-2.0.txt"),
 )
 IMPORT = re.compile(r"\b(?:import|export)\s+(?:[^;\n]*?\s+from\s+)?['\"]([^'\"]+)['\"]|\bimport\s*\(\s*['\"]([^'\"]+)['\"]")
 CODEC_LOCAL = ("README.md", "build.sh", "upstream.sha256", "upstream-exe.json", ".gitignore",
@@ -213,6 +216,7 @@ def self_test() -> None:
             if original.startswith("licenses/"):
                 # Licence fixtures must carry the text they purport to be.
                 path.write_text("MIT License\n" if original.endswith("-mit.txt")
+                                else "Mozilla Public License Version 2.0\n" if original.endswith("-mpl-2.0.txt")
                                 else "Apache License\n")
             else:
                 path.write_bytes(b"\0asm\x01\0\0\0" if path.suffix == ".wasm"
@@ -236,10 +240,12 @@ def self_test() -> None:
         assert not (root / "dist/assets").exists()
         assert not (root / "dist/pkg/snippets/fixture/unreferenced.js").exists()
         for shipped in ("licenses/peacecraft3-mit.txt", "licenses/peacecraft3-apache.txt",
-                        "licenses/bevy-particle-shader.txt", "licenses/bevy-apache.txt"):
+                        "licenses/bevy-particle-shader.txt", "licenses/bevy-apache.txt",
+                        "licenses/symphonia-mpl-2.0.txt"):
             assert (root / "dist" / shipped).is_file(), shipped
         assert (root / "dist/licenses/peacecraft3-mit.txt").read_text().startswith("MIT License")
         assert (root / "dist/licenses/peacecraft3-apache.txt").read_text().startswith("Apache License")
+        assert (root / "dist/licenses/symphonia-mpl-2.0.txt").read_text().startswith("Mozilla Public License Version 2.0")
         # Brand derivatives ship allowlisted and header-checked.
         for shipped in ("brand/favicon-32.png", "brand/favicon-180.png", "brand/logo-720.png", "brand/social.png"):
             assert (root / "dist" / shipped).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), shipped

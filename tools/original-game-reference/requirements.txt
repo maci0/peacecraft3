@@ -1,0 +1,12 @@
+# Pinned Python dependencies for the original-game-reference tool and its
+# tests (the venv recipe in README.md). Exact versions only: no floating
+# ranges, so a fresh venv installs the same code the lockfile-checked
+# test run used. Transitive pins are the resolved closure of jsonschema
+# 4.26.0 / Pillow 13.0.0 on the CPython 3.12 test environment.
+attrs==26.1.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+pillow==13.0.0
+referencing==0.37.0
+rpds-py==2026.9.1
+typing-extensions==4.16.0

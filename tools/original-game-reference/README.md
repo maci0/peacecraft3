@@ -490,7 +490,7 @@ the implementation.
 
 ```sh
 python -m venv .scratch/reference-test-env
-.scratch/reference-test-env/bin/pip install jsonschema pillow
+.scratch/reference-test-env/bin/pip install -r tools/original-game-reference/requirements.txt
 .scratch/reference-test-env/bin/python -m unittest discover \
   -s tools/original-game-reference -p 'test_*.py' -v
 node --test tools/original-game-reference/test-browser-adapter.mjs
