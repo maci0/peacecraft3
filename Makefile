@@ -14,6 +14,22 @@ LOCKED := --locked --offline
 # `test` target below covers the common edit loop; `test-full` is the
 # pre-push check.
 FULL_FEATURES := pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server
+# Feature each feature-gated package needs for its own tests, so
+# `make test PKG=...` runs the same tests `test-full` runs for that
+# package instead of silently compiling them out (`#[cfg(feature =
+# "test-fixtures")]` / `required-features = ["session-server"]`).
+# Leaf crates define none of these features, so passing FULL_FEATURES
+# with PKG=<crate> errors (`does not contain this feature`); a caller
+# `FEATURES=` still wins over this default.
+PKG_FEATURES_pcx_play := test-fixtures
+PKG_FEATURES_peacecraft3 := test-fixtures
+PKG_FEATURES_pcx_net := session-server
+# `make test` with no PKG/FEATURES is the workspace loop: use the full
+# gate features so a plain run cannot pass while skipping gated tests.
+# Empty result (leaf crate) omits `--features` entirely: cargo rejects
+# a bare `--features` with no value.
+DEFAULT_FEATURES := $(if $(PKG),$(PKG_FEATURES_$(subst -,_,$(PKG))),$(FULL_FEATURES))
+EFFECTIVE_FEATURES := $(if $(FEATURES),$(FEATURES),$(DEFAULT_FEATURES))
 
 # Deterministic local builds: pin locale/timezone; shipped builds set
 # SOURCE_DATE_EPOCH from the commit time (tools/build-desktop.py clamps
@@ -30,7 +46,7 @@ export RUSTFLAGS ?= -Dwarnings $(REMAP)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full verify build-desktop-selftest build-wasm build-pages test-shipped-level
+.PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full test-py test-py-ref verify build-desktop-selftest build-wasm build-pages test-shipped-level
 
 help: ## List these targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-22s %s\n", $$1, $$2}'
@@ -43,8 +59,11 @@ doctor: ## Preflight: toolchain channel, components, sysdeps, ffmpeg (names the 
 	@rustup component list --installed 2>/dev/null | grep -qx 'clippy-.*' || echo 'MISSING component clippy: run `rustup component add rustfmt clippy`'
 	@command -v ffmpeg >/dev/null 2>&1 || echo 'MISSING ffmpeg on PATH: the startup cinematic needs it (game menu opens without it); install ffmpeg to enable playback'
 	@command -v wasmtime >/dev/null 2>&1 || echo 'MISSING wasmtime on PATH: needed only for `cargo test --target wasm32-wasip1` (see .cargo/config.toml); native tests do not need it'
+	@ver=$$(wasm-bindgen --version 2>/dev/null | awk '{print $$2}'); lock=$$(awk '/^name = "wasm-bindgen"/{getline; sub(/version = "/,""); sub(/"/,""); print; exit}' Cargo.lock 2>/dev/null); [ -n "$$ver" ] && [ -n "$$lock" ] && [ "$$ver" != "$$lock" ] && echo "MISMATCH wasm-bindgen CLI $$ver vs Cargo.lock $$lock: install the CLI matching Cargo.lock (a mismatch emits incompatible glue)" || true
 	@command -v wasm-bindgen >/dev/null 2>&1 || echo 'MISSING wasm-bindgen on PATH: needed only for `make build-wasm`/`build-pages`; install the CLI version matching Cargo.lock (wasm-bindgen crate) — a version mismatch emits incompatible glue'
 	@command -v wasm-opt >/dev/null 2>&1 || echo 'MISSING wasm-opt on PATH: needed only for `make build-wasm`/`build-pages` (binaryen); install it to enable the shipped size optimization'
+	@python3 -c 'import jsonschema' 2>/dev/null || echo 'MISSING python jsonschema: needed only for `make test-py-ref` (original-game-reference); create the pinned venv: python3 -m venv .scratch/reference-test-env && .scratch/reference-test-env/bin/pip install -r tools/original-game-reference/requirements.txt'
+	@command -v pkg-config >/dev/null 2>&1 || echo 'MISSING pkg-config on PATH: the Linux sysdep checks below cannot run; sudo apt install pkg-config (plus libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)'
 	@for p in alsa wayland-client xkbcommon libudev x11; do pkg-config --exists $$p 2>/dev/null || echo "MISSING pkg-config $$p: see README 'Quick start' for the Linux packages (libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)"; done
 	@echo 'doctor: done (lines above name missing pieces; silence means preflight passed)'
 
@@ -66,14 +85,25 @@ check: ## Fast native type-check of the workspace
 check-wasm: ## WASM library check (browser target)
 	$(CARGO) check -p pcx-play -p pcx-sim --lib --target wasm32-unknown-unknown $(LOCKED)
 
-test: ## Common loop: test one package, e.g. `make test PKG=pcx-mpq TEST=header`
-	$(CARGO) test $(if $(PKG),-p $(PKG),--workspace) $(LOCKED) $(if $(FEATURES),--features $(FEATURES),) $(if $(TEST),-- $(TEST),)
+test: ## Common loop: test one package (gated features auto-on), e.g. `make test PKG=pcx-mpq TEST=header`
+	$(CARGO) test $(if $(PKG),-p $(PKG),--workspace) $(LOCKED) $(if $(EFFECTIVE_FEATURES),--features $(EFFECTIVE_FEATURES),) $(if $(TEST),-- $(TEST),)
 # For an integration-test file, use cargo directly so the file is selected:
 #   cargo test -p pcx-mdl --test pose_sampling --locked --offline
 # TEST above is a name filter for lib/bin/integration harnesses alike.
 
 test-full: ## Full workspace gate (PLAN.md): features + all tests, local-input gates ignored
 	$(CARGO) test --workspace $(LOCKED) --features $(FULL_FEATURES)
+
+test-py: ## Python tool tests: profile helpers + rea driver (stdlib only)
+	python3 -m unittest discover -s tools -p 'test_profile*.py'
+	python3 -m unittest discover -s tests/tools -p 'test_*.py'
+# Pinned venv per tools/original-game-reference/README.md; plain
+# python3 without jsonschema skips/fails those suites with a bare
+# ImportError instead of naming the venv. Refuse loudly here.
+test-py-ref: ## Original-reference Python tests (needs pinned venv, see doctor)
+	@PY=$$( [ -x .scratch/reference-test-env/bin/python ] && echo .scratch/reference-test-env/bin/python || command -v python3 ); \
+	$$PY -c 'import jsonschema' 2>/dev/null || { echo "test-py-ref: jsonschema missing for $$PY; run: python3 -m venv .scratch/reference-test-env && .scratch/reference-test-env/bin/pip install -r tools/original-game-reference/requirements.txt"; exit 1; }; \
+	$$PY -m unittest discover -s tools/original-game-reference -p 'test_*.py'
 
 verify: ## Everything CI/gates check, in one step (pre-push)
 	@start=$$(date +%s); $(MAKE) --no-print-directory fmt-check || exit 1; \
@@ -84,6 +114,8 @@ verify: ## Everything CI/gates check, in one step (pre-push)
 	end=$$(date +%s); printf 'verify: build-desktop-selftest %ss\n' "$$((end - start))"
 	@start=$$(date +%s); $(MAKE) --no-print-directory test-full || exit 1; \
 	end=$$(date +%s); printf 'verify: test-full %ss\n' "$$((end - start))"
+	@start=$$(date +%s); $(MAKE) --no-print-directory test-py || exit 1; \
+	end=$$(date +%s); printf 'verify: test-py %ss\n' "$$((end - start))"
 
 build-desktop-selftest: ## Packaging-helper self-test (the CI desktop job runs this first)
 	python3 tools/build-desktop.py --self-test

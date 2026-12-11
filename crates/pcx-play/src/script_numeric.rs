@@ -507,9 +507,7 @@ impl RealOps for NumericPolicy {
             s.bytes().try_fold(0i32, |n, b| {
                 n.checked_mul(10)
                     .and_then(|n| n.checked_add(i32::from(b - b'0')))
-                    .ok_or_else(|| {
-                        self.runtime_error("over-budget real literal integer range")
-                    })
+                    .ok_or_else(|| self.runtime_error("over-budget real literal integer range"))
             })
         };
         let fractional_value = accumulate(fractional)?;

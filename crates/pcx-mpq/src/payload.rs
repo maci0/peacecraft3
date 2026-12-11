@@ -815,7 +815,13 @@ mod tests {
                     && limit == crate::MAX_UNBOUNDED_DECODED_BYTES as usize
         ));
         assert!(matches!(
-            decode_block(b"x", 0, u32::MAX, flags::SINGLE_UNIT | flags::COMPRESS, 4096),
+            decode_block(
+                b"x",
+                0,
+                u32::MAX,
+                flags::SINGLE_UNIT | flags::COMPRESS,
+                4096
+            ),
             Err(PayloadError::DecodedTooLarge { .. })
         ));
     }

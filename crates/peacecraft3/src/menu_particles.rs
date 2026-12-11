@@ -5,8 +5,8 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     math::DVec3,
-    mesh::{MeshVertexAttributeId, MeshVertexBufferLayoutRef},
     mesh::{Indices, PrimitiveTopology},
+    mesh::{MeshVertexAttributeId, MeshVertexBufferLayoutRef},
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
     render::render_resource::{

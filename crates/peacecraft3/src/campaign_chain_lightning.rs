@@ -99,12 +99,8 @@ pub(super) fn queue(
                     let texture = reader
                         .resolve_bounded(&style.path, 8 << 20)
                         .map_err(|error| error.to_string())?;
-                    let decoded = pcx_gfx::load_image_bounded(
-                        &texture.bytes,
-                        &style.path,
-                        8 << 20,
-                    )
-                    .map_err(|error| error.to_string())?;
+                    let decoded = pcx_gfx::load_image_bounded(&texture.bytes, &style.path, 8 << 20)
+                        .map_err(|error| error.to_string())?;
                     bolts.textures.insert(
                         style.path.clone(),
                         (UVec2::new(decoded.width, decoded.height), decoded.rgba),
@@ -147,7 +143,8 @@ pub(super) fn release(bolts: &mut Bolts) {
     bolts.gap = None;
     bolts.clock = 0.;
     bolts.textures.clear();
-    bolts.gone_uploads
+    bolts
+        .gone_uploads
         .extend(bolts.uploads.drain().map(|(_, handle)| handle));
 }
 
@@ -550,10 +547,9 @@ mod tests {
             .add_systems(Update, super::draw);
         {
             let mut bolts = app.world_mut().resource_mut::<super::Bolts>();
-            bolts.textures.insert(
-                "bolt.blp".to_owned(),
-                (UVec2::new(2, 2), vec![255u8; 16]),
-            );
+            bolts
+                .textures
+                .insert("bolt.blp".to_owned(), (UVec2::new(2, 2), vec![255u8; 16]));
             for at in 0..3 {
                 bolts.live.push(super::Live {
                     from: [at as f32, 0., 0.],

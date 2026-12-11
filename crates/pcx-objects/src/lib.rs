@@ -1012,7 +1012,11 @@ mod tests {
             if dir.to_string_lossy().contains("Legacy") {
                 assert_eq!(here, [44, 0, 0, 0, 0, 0, 0], "1.29b object census");
             } else {
-                assert_eq!(here, [47, 1, 0, 0, 0, 0, 0], "compatibility-tree object census");
+                assert_eq!(
+                    here,
+                    [47, 1, 0, 0, 0, 0, 0],
+                    "compatibility-tree object census"
+                );
             }
             for i in 0..7 {
                 totals[i] += here[i];

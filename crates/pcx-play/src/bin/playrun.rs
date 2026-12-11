@@ -41,7 +41,10 @@ fn execute() -> Result<(), (u8, String)> {
     let usage = "usage: playrun <scenario.rpl> <output.trace> [--runs <count>] [--baseline <baseline.trace>] [--max-work <count>]";
     let mut args = std::env::args().skip(1);
     let first = args.next();
-    if first.as_deref().is_some_and(|a| matches!(a, "-h" | "--help" | "help")) {
+    if first
+        .as_deref()
+        .is_some_and(|a| matches!(a, "-h" | "--help" | "help"))
+    {
         println!("{usage}");
         return Ok(());
     }
@@ -90,8 +93,7 @@ fn execute() -> Result<(), (u8, String)> {
     {
         return Err((2, "output must differ from scenario and baseline".into()));
     }
-    let source =
-        read_bounded_text(&path).map_err(|e| (2, format!("{path}: {e}")))?;
+    let source = read_bounded_text(&path).map_err(|e| (2, format!("{path}: {e}")))?;
     let rpl = Rpl::parse(&source).map_err(|e| (2, format!("{path}:{e}")))?;
     // A conservative, reproducible harness work estimate; never a timing gate.
     // The model is the generator's, so this gate and the generator's own

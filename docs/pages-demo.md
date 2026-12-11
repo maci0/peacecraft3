@@ -118,7 +118,7 @@ make build-pages
 # Manual equivalent — refuse ambient target-cpu/target-feature raises
 # via shipped_rustflags() first:
 python3 tools/build-desktop.py --self-test
-RUSTFLAGS="-Dwarnings -C target-cpu=generic --remap-path-prefix="$PWD"=." cargo build --locked --offline --release -p peacecraft3 --target wasm32-unknown-unknown
+RUSTFLAGS="-Dwarnings -C target-cpu=generic --remap-path-prefix=$PWD=." cargo build --locked --offline --release -p peacecraft3 --target wasm32-unknown-unknown
 wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir web/pkg \
   target/wasm32-unknown-unknown/release/peacecraft3.wasm
 wasm-opt web/pkg/peacecraft3_bg.wasm -Oz -o web/pkg/peacecraft3_bg.optimized.wasm

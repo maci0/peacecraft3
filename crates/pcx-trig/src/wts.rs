@@ -492,7 +492,10 @@ impl Table {
         for e in &self.entries {
             out.extend_from_slice(HEADER);
             let id_text = e.id.to_string();
-            out.extend(std::iter::repeat_n(b'0', e.digits.saturating_sub(id_text.len())));
+            out.extend(std::iter::repeat_n(
+                b'0',
+                e.digits.saturating_sub(id_text.len()),
+            ));
             out.extend_from_slice(id_text.as_bytes());
             out.extend_from_slice(b"\r\n");
             if let Some(c) = &e.comment {

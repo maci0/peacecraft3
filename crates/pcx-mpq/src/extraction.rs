@@ -140,7 +140,9 @@ impl MpqArchive {
         let sector_size = checked::sector_size(h)
             .ok_or_else(|| unsupported("sector size is not a nonzero u32"))?;
         if !block.exists() {
-            return Err(unsupported("matching member block is not a readable existing file"));
+            return Err(unsupported(
+                "matching member block is not a readable existing file",
+            ));
         }
         let source = archive.to_string_lossy();
         let packed = checked::check_bytes(

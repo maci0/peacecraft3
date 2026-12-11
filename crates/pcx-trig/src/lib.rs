@@ -1393,7 +1393,12 @@ fn arity_of(arity: &TriggerArity, name: &[u8]) -> Result<usize, Error> {
     })
 }
 
-fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity, depth: usize) -> Result<Param, Error> {
+fn read_param(
+    data: &[u8],
+    p: &mut usize,
+    arity: &TriggerArity,
+    depth: usize,
+) -> Result<Param, Error> {
     let at = *p;
     if depth > MAX_WTG_NESTING {
         return Err(Error::WtgNestingTooDeep { at });
@@ -2279,10 +2284,7 @@ mod tests {
         v.extend_from_slice(&0u32.to_le_bytes());
         v.extend_from_slice(&0u32.to_le_bytes());
         let err = Wtg::parse(&v, &tiny_arity()).unwrap_err();
-        assert!(
-            matches!(err, Error::WtgNestingTooDeep { .. }),
-            "{err}"
-        );
+        assert!(matches!(err, Error::WtgNestingTooDeep { .. }), "{err}");
     }
 
     #[test]

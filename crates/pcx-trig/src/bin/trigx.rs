@@ -96,7 +96,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("census");
     if matches!(cmd, "-h" | "--help" | "help") {
-        println!("usage: trigx <census|info|dump|hash> <install_dir> [map.w3m] [war3map.wts|war3map.wtg|war3map.wct]");
+        println!(
+            "usage: trigx <census|info|dump|hash> <install_dir> [map.w3m] [war3map.wts|war3map.wtg|war3map.wct]"
+        );
         return ExitCode::SUCCESS;
     }
     if !matches!(cmd, "census" | "info" | "dump" | "hash") {

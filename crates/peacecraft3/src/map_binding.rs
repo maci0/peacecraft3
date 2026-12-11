@@ -146,11 +146,7 @@ fn account(
     *total = sum;
     Ok(())
 }
-fn resolve(
-    resolver: &Resolver,
-    member: &str,
-    limit: usize,
-) -> Result<ResolvedAsset, BindingError> {
+fn resolve(resolver: &Resolver, member: &str, limit: usize) -> Result<ResolvedAsset, BindingError> {
     resolver
         .resolve_bounded(member, limit as u64)
         .map_err(|source| match &source {
@@ -385,7 +381,7 @@ fn bind_retained(
         resolver,
         input.common.path,
         b.max_prelude_bytes
-                .min(limits.max_resolver_input_bytes.saturating_sub(total)),
+            .min(limits.max_resolver_input_bytes.saturating_sub(total)),
     )?;
     source(&common, std::slice::from_ref(input.common.source))?;
     if common.bytes.len() > b.max_prelude_bytes {
@@ -405,8 +401,8 @@ fn bind_retained(
         resolver,
         input.blizzard.path,
         b.max_prelude_bytes
-                .saturating_sub(common.bytes.len())
-                .min(limits.max_resolver_input_bytes.saturating_sub(total)),
+            .saturating_sub(common.bytes.len())
+            .min(limits.max_resolver_input_bytes.saturating_sub(total)),
     )?;
     source(&blizzard, std::slice::from_ref(input.blizzard.source))?;
     let prelude_bytes = common

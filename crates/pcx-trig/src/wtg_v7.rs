@@ -392,7 +392,13 @@ impl<'a> WtgV7<'a> {
     }
 }
 
-fn read_eca(data: &[u8], p: &mut usize, arity: &TriggerArity, child: bool, depth: usize) -> Result<Eca, Error> {
+fn read_eca(
+    data: &[u8],
+    p: &mut usize,
+    arity: &TriggerArity,
+    child: bool,
+    depth: usize,
+) -> Result<Eca, Error> {
     let at = *p;
     if depth > MAX_WTG_V7_NESTING {
         return Err(Error::NestingTooDeep { at });
@@ -444,7 +450,12 @@ fn read_params(
     Ok(out)
 }
 
-fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity, depth: usize) -> Result<Param, Error> {
+fn read_param(
+    data: &[u8],
+    p: &mut usize,
+    arity: &TriggerArity,
+    depth: usize,
+) -> Result<Param, Error> {
     let at = *p;
     if depth > MAX_WTG_V7_NESTING {
         return Err(Error::NestingTooDeep { at });

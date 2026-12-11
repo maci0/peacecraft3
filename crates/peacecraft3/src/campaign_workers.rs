@@ -44,7 +44,11 @@ fn pool_counts(options: &bevy::app::TaskPoolOptions, total: usize) -> (usize, us
     let remaining = total.saturating_sub(io);
     let async_compute = assigned(&options.async_compute, remaining, total);
     let remaining = remaining.saturating_sub(async_compute);
-    (io, async_compute, assigned(&options.compute, remaining, total))
+    (
+        io,
+        async_compute,
+        assigned(&options.compute, remaining, total),
+    )
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

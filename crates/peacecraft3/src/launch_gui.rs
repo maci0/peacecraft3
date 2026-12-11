@@ -3378,83 +3378,77 @@ fn source_card(root: &mut ChildSpawnerCommands, l: &Launcher) {
 
 fn mode_card(root: &mut ChildSpawnerCommands, mode: GameMode) {
     root.spawn(card()).with_children(|c| {
-        section(
-            c,
-            "Game mode",
-            None,
-        );
+        section(c, "Game mode", None);
         for (title, options, blurb) in [
-                (
-                    "Build",
-                    vec![
-                        (
-                            Pick::Build(pcx_mpq::Version::V1_29),
-                            "1.29b".into(),
-                            "The classic target release.".into(),
-                        ),
-                    ],
-                    "",
-                ),
-                (
-                    "Edition",
-                    vec![
-                        (
-                            Pick::Addon(Addon::Roc),
-                            "Reign of Chaos".into(),
-                            "The base game.".into(),
-                        ),
-                        (
-                            Pick::Addon(Addon::Tft),
-                            "The Frozen Throne".into(),
-                            "The expansion. Selected by default.".into(),
-                        ),
-                    ],
-                    "",
-                ),
-                (
-                    "Assets",
-                    vec![
-                        (
-                            Pick::Assets(AssetMode::Vanilla),
-                            "Vanilla".into(),
-                            "Classic art exactly as shipped.".into(),
-                        ),
-                        (
-                            Pick::Assets(AssetMode::VanillaReforgedHd),
-                            "Classic + HD".into(),
-                            "Classic models, Reforged HD textures where they exist.".into(),
-                        ),
-                        (
-                            Pick::Assets(AssetMode::Reforged),
-                            "Reforged".into(),
-                            "Reforged art throughout. Needs CASC staging, unimplemented.".into(),
-                        ),
-                    ],
-                    "",
-                ),
-                (
-                    "Behaviour",
-                    vec![
-                        (
-                            Pick::Behaviour(Behaviour::Vanilla),
-                            "Vanilla".into(),
-                            "The classic game's behaviour, bugs included. The baseline.".into(),
-                        ),
-                        (
-                            Pick::Behaviour(Behaviour::Reforged),
-                            "Reforged".into(),
-                            "Reforged's changed behaviour wholesale. An opt-in difference.".into(),
-                        ),
-                        (
-                            Pick::Behaviour(Behaviour::ReforgedFixes),
-                            "Fixes".into(),
-                            "Selective Reforged fixes. No fix is adopted yet, so nothing changes.".into(),
-                        ),
-                    ],
-                    "",
-                ),
-            ]
-        {
+            (
+                "Build",
+                vec![(
+                    Pick::Build(pcx_mpq::Version::V1_29),
+                    "1.29b".into(),
+                    "The classic target release.".into(),
+                )],
+                "",
+            ),
+            (
+                "Edition",
+                vec![
+                    (
+                        Pick::Addon(Addon::Roc),
+                        "Reign of Chaos".into(),
+                        "The base game.".into(),
+                    ),
+                    (
+                        Pick::Addon(Addon::Tft),
+                        "The Frozen Throne".into(),
+                        "The expansion. Selected by default.".into(),
+                    ),
+                ],
+                "",
+            ),
+            (
+                "Assets",
+                vec![
+                    (
+                        Pick::Assets(AssetMode::Vanilla),
+                        "Vanilla".into(),
+                        "Classic art exactly as shipped.".into(),
+                    ),
+                    (
+                        Pick::Assets(AssetMode::VanillaReforgedHd),
+                        "Classic + HD".into(),
+                        "Classic models, Reforged HD textures where they exist.".into(),
+                    ),
+                    (
+                        Pick::Assets(AssetMode::Reforged),
+                        "Reforged".into(),
+                        "Reforged art throughout. Needs CASC staging, unimplemented.".into(),
+                    ),
+                ],
+                "",
+            ),
+            (
+                "Behaviour",
+                vec![
+                    (
+                        Pick::Behaviour(Behaviour::Vanilla),
+                        "Vanilla".into(),
+                        "The classic game's behaviour, bugs included. The baseline.".into(),
+                    ),
+                    (
+                        Pick::Behaviour(Behaviour::Reforged),
+                        "Reforged".into(),
+                        "Reforged's changed behaviour wholesale. An opt-in difference.".into(),
+                    ),
+                    (
+                        Pick::Behaviour(Behaviour::ReforgedFixes),
+                        "Fixes".into(),
+                        "Selective Reforged fixes. No fix is adopted yet, so nothing changes."
+                            .into(),
+                    ),
+                ],
+                "",
+            ),
+        ] {
             row_axis(c, title, blurb, options);
         }
 

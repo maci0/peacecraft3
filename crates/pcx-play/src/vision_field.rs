@@ -1598,12 +1598,7 @@ impl VisionSampler<'_> {
         })
     }
 
-    pub fn presented(
-        &self,
-        point: [f32; 2],
-        fog: bool,
-        mask: bool,
-    ) -> Option<VisionState> {
+    pub fn presented(&self, point: [f32; 2], fog: bool, mask: bool) -> Option<VisionState> {
         self.cell(point).map(|cell| present_vision(cell, fog, mask))
     }
 }

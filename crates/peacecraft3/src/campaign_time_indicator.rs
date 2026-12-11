@@ -449,8 +449,7 @@ fn pose_key(
     elapsed_ms: u64,
     global_sequences: &[u32],
 ) -> Result<(u32, Vec<u32>), String> {
-    let elapsed = u32::try_from(elapsed_ms)
-        .map_err(|_| "time indicator: global clock overflow")?;
+    let elapsed = u32::try_from(elapsed_ms).map_err(|_| "time indicator: global clock overflow")?;
     Ok((
         frame,
         global_sequences

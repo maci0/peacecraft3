@@ -167,11 +167,26 @@ fn stray_and_missing_records_report_the_record_after_the_id() {
     let mut input = b"ID;PWXL;N;E\r\n".to_vec();
     input.extend_from_slice(b"C;X1;Y1;K\"a\"\r\nE\r\nC;X2;Y1;K\"b\"\r\n");
     let table = Table::parse(&input).unwrap();
-    let stray: Vec<_> = table.anomalies().iter().filter(|a| a.kind == AnomalyKind::StrayDataAfterEnd).map(|a| a.record).collect();
+    let stray: Vec<_> = table
+        .anomalies()
+        .iter()
+        .filter(|a| a.kind == AnomalyKind::StrayDataAfterEnd)
+        .map(|a| a.record)
+        .collect();
     assert_eq!(stray, [3]);
 
     let mut limited = b"ID;PWXL;N;E\r\n".to_vec();
     limited.extend_from_slice(b"C;X9;Y1;K\"a\"\r\nE\r\n");
-    let err = Table::parse_bounded(&limited, pcx_slq::CoordinateLimits { max_column: 4, max_row: 4 }).unwrap_err();
-    assert!(matches!(err, Error::CoordinateLimit { index: 1, .. }), "{err:?}");
+    let err = Table::parse_bounded(
+        &limited,
+        pcx_slq::CoordinateLimits {
+            max_column: 4,
+            max_row: 4,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, Error::CoordinateLimit { index: 1, .. }),
+        "{err:?}"
+    );
 }

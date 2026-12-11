@@ -173,8 +173,7 @@ fn sync_parent(path: &std::path::Path) -> Result<(), String> {
         .ok_or("campaign cache directory is unavailable")?;
     #[cfg(unix)]
     {
-        let dir = std::fs::File::open(parent)
-            .map_err(|e| format!("{}: {e}", parent.display()))?;
+        let dir = std::fs::File::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         dir.sync_all()
             .map_err(|e| format!("{}: {e}", parent.display()))
     }
@@ -386,19 +385,16 @@ mod tests {
         assert_eq!(read(&filename, 8).unwrap(), Some(vec![]));
         // `b""` is not a valid profile, so no backup was rotated for it;
         // the earlier valid saves left exactly one `.bak` generation.
-        assert_eq!(
-            std::fs::read(&backup_path(&filename)).unwrap(),
-            b"replaced"
-        );
+        assert_eq!(std::fs::read(&backup_path(&filename)).unwrap(), b"replaced");
         // A corrupt primary leaves the retained generation intact: it is
         // not rotated over, and is the fallback `LocalStorage::load`
         // returns once the primary fails profile validation.
         std::fs::write(&filename, b"corrupt-primary").unwrap();
-        assert_eq!(read(&filename, 64).unwrap(), Some(b"corrupt-primary".to_vec()));
         assert_eq!(
-            std::fs::read(&backup_path(&filename)).unwrap(),
-            b"replaced"
+            read(&filename, 64).unwrap(),
+            Some(b"corrupt-primary".to_vec())
         );
+        assert_eq!(std::fs::read(&backup_path(&filename)).unwrap(), b"replaced");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
         std::fs::remove_dir_all(directory).unwrap();
     }

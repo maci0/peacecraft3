@@ -654,8 +654,8 @@ fn build(
         });
     // Zero-size drawable: refuse to build viewports from a 1×1 invention;
     // `sync_view` retries once the window has a real extent.
-    let frame_box = crate::launch_gui::frame_viewport(window)
-        .ok_or("loading screen: zero-size window")?;
+    let frame_box =
+        crate::launch_gui::frame_viewport(window).ok_or("loading screen: zero-size window")?;
     let models = commands
         .spawn((
             Transform::default(),

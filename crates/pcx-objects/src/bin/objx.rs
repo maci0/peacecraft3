@@ -322,7 +322,10 @@ fn show_value(v: &Value) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
         println!(
             "usage: objx <census|editor|unit|diff|info|dump|hash> <install_dir> [map.w3m] [war3map.w3u]"
         );

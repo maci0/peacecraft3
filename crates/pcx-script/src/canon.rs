@@ -468,4 +468,3 @@ fn binop_code(op: BinOp) -> u8 {
         BinOp::Or => 13,
     }
 }
-

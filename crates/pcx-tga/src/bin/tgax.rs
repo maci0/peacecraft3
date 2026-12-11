@@ -46,7 +46,10 @@ fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut b)
         .map_err(|e| e.to_string())?;
     if b.len() as u64 > pcx_tga::MAX_LOAD_BYTES {
-        return Err(format!("file exceeds the {} byte limit", pcx_tga::MAX_LOAD_BYTES));
+        return Err(format!(
+            "file exceeds the {} byte limit",
+            pcx_tga::MAX_LOAD_BYTES
+        ));
     }
     Ok(b)
 }
@@ -55,7 +58,10 @@ const USAGE: &str = "usage: tgax info|dump|pixels|hash|export <file.tga> [arg] [
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }

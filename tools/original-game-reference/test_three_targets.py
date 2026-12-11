@@ -72,7 +72,9 @@ class ThreeTargetTests(unittest.TestCase):
             report = (root / 'report/index.html').read_text()
             positions = [report.index(label) for label in ['Original WC3 / Wine', 'PC3 native app', 'PC3 WASM app']]
             self.assertEqual(positions, sorted(positions))
-            self.assertEqual(report.count('<figure>'), 3)
+            # Three target columns plus the four derived panels (side-by-side,
+            # overlay, RGB difference, binary mask) reference.report adds.
+            self.assertEqual(report.count('<figure>'), 7)
             for source, name in zip(images, ['reference.png', 'native.png', 'recreation.png'], strict=True):
                 self.assertEqual(source.read_bytes(), (root / 'report' / name).read_bytes())
             receipt = json.loads((root / 'report/receipt.json').read_text())

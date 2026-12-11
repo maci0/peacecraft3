@@ -532,7 +532,11 @@ impl Editor {
         }
         let start = self.fields.partition_point(|f| order(f.from) < lo);
         let end = self.fields.partition_point(|f| order(f.from) <= lo);
-        if start >= end { &[] } else { &self.fields[start..end] }
+        if start >= end {
+            &[]
+        } else {
+            &self.fields[start..end]
+        }
     }
 
     /// One field fourcc's definition.

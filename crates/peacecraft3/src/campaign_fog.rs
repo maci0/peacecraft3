@@ -119,21 +119,25 @@ fn project(
 
 fn fog_falloff_eq(a: &FogFalloff, b: &FogFalloff) -> bool {
     match (a, b) {
-        (
-            FogFalloff::Linear { start: s1, end: e1 },
-            FogFalloff::Linear { start: s2, end: e2 },
-        ) => s1 == s2 && e1 == e2,
-        (
-            FogFalloff::Exponential { density: d1 },
-            FogFalloff::Exponential { density: d2 },
-        ) => d1 == d2,
+        (FogFalloff::Linear { start: s1, end: e1 }, FogFalloff::Linear { start: s2, end: e2 }) => {
+            s1 == s2 && e1 == e2
+        }
+        (FogFalloff::Exponential { density: d1 }, FogFalloff::Exponential { density: d2 }) => {
+            d1 == d2
+        }
         (
             FogFalloff::ExponentialSquared { density: d1 },
             FogFalloff::ExponentialSquared { density: d2 },
         ) => d1 == d2,
         (
-            FogFalloff::Atmospheric { extinction: x1, inscattering: i1 },
-            FogFalloff::Atmospheric { extinction: x2, inscattering: i2 },
+            FogFalloff::Atmospheric {
+                extinction: x1,
+                inscattering: i1,
+            },
+            FogFalloff::Atmospheric {
+                extinction: x2,
+                inscattering: i2,
+            },
         ) => x1 == x2 && i1 == i2,
         _ => false,
     }

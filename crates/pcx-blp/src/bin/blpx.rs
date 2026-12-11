@@ -94,7 +94,9 @@ fn usage(cmd: &str) -> ExitCode {
 
 /// Print the command summary to stdout; `--help` is a successful request.
 fn help() -> ExitCode {
-    println!("usage: blpx <info|dump|pixels|hash|export> <file.blp | install_dir> [relpath] [mip] [n]");
+    println!(
+        "usage: blpx <info|dump|pixels|hash|export> <file.blp | install_dir> [relpath] [mip] [n]"
+    );
     ExitCode::SUCCESS
 }
 
@@ -222,7 +224,10 @@ fn info(label: &str, d: &[u8]) -> Result<(), pcx_blp::Error> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
         return help();
     }
     let Some(cmd) = args.first().map(String::as_str) else {

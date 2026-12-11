@@ -265,10 +265,7 @@ pub(super) fn sync_scene_camera(
                 let clear_eq = match (&live.clear_color, &wanted.0.clear_color) {
                     (ClearColorConfig::Default, ClearColorConfig::Default) => true,
                     (ClearColorConfig::None, ClearColorConfig::None) => true,
-                    (
-                        ClearColorConfig::Custom(a),
-                        ClearColorConfig::Custom(b),
-                    ) => a == b,
+                    (ClearColorConfig::Custom(a), ClearColorConfig::Custom(b)) => a == b,
                     _ => false,
                 };
                 let target_eq = match (live_target, target) {

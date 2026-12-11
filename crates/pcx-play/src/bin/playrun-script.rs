@@ -22,7 +22,10 @@ fn read_bounded(path: &str) -> Result<Vec<u8>, String> {
 fn main() -> std::process::ExitCode {
     use pcx_play::scripts::{AssetIdentity, MapScripts, ScriptAsset};
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
         println!(
             "usage: playrun-script <edition> <version> <asset-source> <common.j> <Blizzard.j> <war3map.j> [war3map.wts]"
         );

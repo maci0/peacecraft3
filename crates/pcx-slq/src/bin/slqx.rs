@@ -16,7 +16,10 @@ use pcx_slq::{Severity, Table};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: slqx info|dump|hash <file.slk> [args]";
-    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
         println!("{usage}");
         return ExitCode::SUCCESS;
     }
@@ -36,10 +39,29 @@ fn main() -> ExitCode {
     let path = &args[1];
     let data = {
         use std::io::Read;
-        let mut f = match std::fs::File::open(path) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return ExitCode::from(1); } };
+        let mut f = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                return ExitCode::from(1);
+            }
+        };
         let mut b = Vec::new();
-        if let Err(e) = f.by_ref().take(pcx_slq::MAX_LOAD_BYTES + 1).read_to_end(&mut b) { eprintln!("{path}: {e}"); return ExitCode::from(1); }
-        if b.len() as u64 > pcx_slq::MAX_LOAD_BYTES { eprintln!("{path}: file exceeds the {} byte limit", pcx_slq::MAX_LOAD_BYTES); return ExitCode::from(1); }
+        if let Err(e) = f
+            .by_ref()
+            .take(pcx_slq::MAX_LOAD_BYTES + 1)
+            .read_to_end(&mut b)
+        {
+            eprintln!("{path}: {e}");
+            return ExitCode::from(1);
+        }
+        if b.len() as u64 > pcx_slq::MAX_LOAD_BYTES {
+            eprintln!(
+                "{path}: file exceeds the {} byte limit",
+                pcx_slq::MAX_LOAD_BYTES
+            );
+            return ExitCode::from(1);
+        }
         b
     };
 

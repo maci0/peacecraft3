@@ -111,30 +111,30 @@ fn main() -> ExitCode {
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
-            // A headless capture must not require a window.
-            primary_window: None,
-            // `exit_on_all_closed` (WindowPlugin's default) ends the run on
-            // the very first frame, because there is never a window to keep
-            // open. This capture ends itself instead, once the pixels have
-            // been read back.
-            exit_condition: ExitCondition::DontExit,
-            ..default()
-        }))
-        .insert_resource(Shot {
-            image: Handle::default(),
-            requested: false,
-            saved: false,
-            failed: false,
-        })
-        .insert_resource(Scene {
-            model,
-            bones,
-            pivots,
-            tile,
-            textures,
-        })
-        .add_systems(Startup, spawn)
-        .add_systems(Update, save_when_ready);
+        // A headless capture must not require a window.
+        primary_window: None,
+        // `exit_on_all_closed` (WindowPlugin's default) ends the run on
+        // the very first frame, because there is never a window to keep
+        // open. This capture ends itself instead, once the pixels have
+        // been read back.
+        exit_condition: ExitCondition::DontExit,
+        ..default()
+    }))
+    .insert_resource(Shot {
+        image: Handle::default(),
+        requested: false,
+        saved: false,
+        failed: false,
+    })
+    .insert_resource(Scene {
+        model,
+        bones,
+        pivots,
+        tile,
+        textures,
+    })
+    .add_systems(Startup, spawn)
+    .add_systems(Update, save_when_ready);
     app.run();
 
     if app.world().get_resource::<Shot>().is_some_and(|s| s.failed) {
@@ -336,9 +336,7 @@ fn save_when_ready(
             // instead of running forever or, worse, exiting 0 blank.
             *pending += 1;
             if *pending >= READBACK_TIMEOUT_FRAMES {
-                eprintln!(
-                    "capture: no readback after {READBACK_TIMEOUT_FRAMES} frames"
-                );
+                eprintln!("capture: no readback after {READBACK_TIMEOUT_FRAMES} frames");
                 shot.failed = true;
                 shot.saved = true;
             }
@@ -363,7 +361,11 @@ fn captured(screenshot: On<ScreenshotCaptured>, mut shot: ResMut<Shot>) {
         .checked_mul(image.height() as usize)
         .and_then(|pixels| pixels.checked_mul(4));
     if data.len() < expected.unwrap_or(usize::MAX) {
-        eprintln!("capture: readback {} bytes, expected at least {:?}", data.len(), expected);
+        eprintln!(
+            "capture: readback {} bytes, expected at least {:?}",
+            data.len(),
+            expected
+        );
         shot.failed = true;
         shot.saved = true;
         return;

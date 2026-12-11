@@ -29,8 +29,13 @@ fn execute() -> Result<String, String> {
         generator::{ActionKind, Limits, MovementSpec, generate},
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
-        println!("usage: playgen SEED TICKS UNITS ACTIONS MIN_X MAX_X MIN_Y MAX_Y MAX_WORK MAX_BYTES OWNER [OWNER ...]");
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
+        println!(
+            "usage: playgen SEED TICKS UNITS ACTIONS MIN_X MAX_X MIN_Y MAX_Y MAX_WORK MAX_BYTES OWNER [OWNER ...]"
+        );
         return Ok(String::new());
     }
     if args.len() < 11 {

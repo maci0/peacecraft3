@@ -1916,8 +1916,7 @@ fn sync_settings_parent(path: &std::path::Path) -> Result<(), String> {
         .ok_or("User settings directory is unavailable")?;
     #[cfg(unix)]
     {
-        let dir = std::fs::File::open(parent)
-            .map_err(|e| format!("{}: {e}", parent.display()))?;
+        let dir = std::fs::File::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         dir.sync_all()
             .map_err(|e| format!("{}: {e}", parent.display()))
     }

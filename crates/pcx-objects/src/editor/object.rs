@@ -303,11 +303,7 @@ impl<'a> Unit<'a> {
     }
 
     /// [`Self::stat`] with the def already resolved by the caller.
-    pub fn stat_from_def(
-        &self,
-        fourcc: Fourcc,
-        def: &'a FieldDef,
-    ) -> Option<StatValue<'_>> {
+    pub fn stat_from_def(&self, fourcc: Fourcc, def: &'a FieldDef) -> Option<StatValue<'_>> {
         match self.record.overrides.get(&fourcc) {
             Some(v) => Some(StatValue::Override(v)),
             None => self.record.base_value_from_def(fourcc, def),
@@ -498,11 +494,7 @@ impl<'a> Item<'a> {
     }
 
     /// [`Self::stat`] with the def already resolved by the caller.
-    pub fn stat_from_def(
-        &self,
-        fourcc: Fourcc,
-        def: &'a FieldDef,
-    ) -> Option<StatValue<'_>> {
+    pub fn stat_from_def(&self, fourcc: Fourcc, def: &'a FieldDef) -> Option<StatValue<'_>> {
         match self.record.overrides.get(&fourcc) {
             Some(v) => Some(StatValue::Override(v)),
             None => self.record.base_value_from_def(fourcc, def),

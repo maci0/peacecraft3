@@ -221,7 +221,10 @@ fn normalized_paths_reject_traversal_and_preserve_non_ascii() {
         AssetPath::new("cafe\u{301}/FOO").unwrap(),
         AssetPath::new("caf\u{e9}/foo").unwrap()
     );
-    assert_eq!(AssetPath::new("cafe\u{301}/FOO").unwrap().as_str(), "caf\u{e9}/foo");
+    assert_eq!(
+        AssetPath::new("cafe\u{301}/FOO").unwrap().as_str(),
+        "caf\u{e9}/foo"
+    );
     for path in [
         "",
         "/root/file",

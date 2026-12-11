@@ -1125,11 +1125,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Table, Error> {
     if bytes.len() as u64 > MAX_LOAD_BYTES {
         return Err(Error::Unsupported {
             what: "file exceeds the load byte limit",
-            detail: Some(format!(
-                "{}: over {} bytes",
-                path.display(),
-                MAX_LOAD_BYTES
-            )),
+            detail: Some(format!("{}: over {} bytes", path.display(), MAX_LOAD_BYTES)),
         });
     }
     Table::parse(&bytes)
@@ -1602,8 +1598,9 @@ mod tests {
     /// anomalies, one per empty column below 4,294,967,295.
     #[test]
     fn a_far_column_does_not_flood_the_unnamed_pass() {
-        let t = Table::parse(b"ID;PWXL;N;E\r\nC;X1;Y1;K\"name\"\r\nC;X4294967295;Y2;K\"a\"\r\nE\r\n")
-            .expect("parses promptly");
+        let t =
+            Table::parse(b"ID;PWXL;N;E\r\nC;X1;Y1;K\"name\"\r\nC;X4294967295;Y2;K\"a\"\r\nE\r\n")
+                .expect("parses promptly");
         assert_eq!(t.column_count(), u32::MAX);
         let unnamed: Vec<u32> = t
             .anomalies()

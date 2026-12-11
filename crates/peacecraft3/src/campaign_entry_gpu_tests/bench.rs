@@ -90,10 +90,7 @@ impl std::ops::AddAssign for AssetCounts {
 /// Counts for one frame and the ids of the assets modified in it.
 type AssetProbe = Box<dyn FnMut(&World) -> (AssetCounts, Vec<UntypedAssetId>)>;
 
-fn probe_asset<A: Asset>(
-    world: &World,
-    payload: impl Fn(&A) -> [u64; 2] + 'static,
-) -> AssetProbe {
+fn probe_asset<A: Asset>(world: &World, payload: impl Fn(&A) -> [u64; 2] + 'static) -> AssetProbe {
     // A missing Messages resource means the probe would see nothing and a
     // budgeted counter would read a passing zero: refuse the run instead.
     let messages = world

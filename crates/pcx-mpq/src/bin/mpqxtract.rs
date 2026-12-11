@@ -99,7 +99,10 @@ fn trailing_operands(cmd: &str, args: &[String]) -> usize {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     const USAGE: &str = "usage: mpqxtract <list|show|get|dump|verify> <archive...> [args]";
-    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }

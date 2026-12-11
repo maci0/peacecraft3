@@ -841,12 +841,9 @@ Frame "TEXT" "TestText" {
     #[test]
     fn unequal_background_insets_follow_right_top_bottom_left_order() {
         let size = Vec2::new(0.8, 0.14);
-        let bottom_border = background_inner_rect(
-            size,
-            Some(&[0.0, 0.01, 0.0, 0.0]),
-            "CinematicBottomBorder",
-        )
-        .unwrap();
+        let bottom_border =
+            background_inner_rect(size, Some(&[0.0, 0.01, 0.0, 0.0]), "CinematicBottomBorder")
+                .unwrap();
         assert_eq!(bottom_border.left, 0.0);
         assert_eq!(bottom_border.bottom, 0.0);
         assert!((bottom_border.width - 0.8).abs() < 1e-6);

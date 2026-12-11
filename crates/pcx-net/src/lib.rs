@@ -1172,14 +1172,7 @@ mod tests {
         world.spawn(0, 0, 0);
         let mut server = Server::new(world, 0);
         server
-            .accept(order(
-                0,
-                vec![Command::Move {
-                    x: FX_ONE,
-                    y: 0,
-                }],
-                0,
-            ))
+            .accept(order(0, vec![Command::Move { x: FX_ONE, y: 0 }], 0))
             .unwrap();
         assert!(
             server.accept(order(0, vec![Command::Stop], 0)).is_err(),
@@ -1197,24 +1190,14 @@ mod tests {
         let mut world = World::empty();
         world.spawn(0, 0, 0);
         let mut client = Client::from_world(world, 1);
-        client.predict(order(
-            0,
-            vec![Command::Move {
-                x: FX_ONE,
-                y: 0,
-            }],
-            5,
-        ));
+        client.predict(order(0, vec![Command::Move { x: FX_ONE, y: 0 }], 5));
         assert_eq!(client.predicted().tick, 0, "future input must not advance");
-        assert_eq!(client.pending_inputs(), 0, "future input must not be retained");
-        client.predict(order(
+        assert_eq!(
+            client.pending_inputs(),
             0,
-            vec![Command::Move {
-                x: FX_ONE,
-                y: 0,
-            }],
-            0,
-        ));
+            "future input must not be retained"
+        );
+        client.predict(order(0, vec![Command::Move { x: FX_ONE, y: 0 }], 0));
         assert_eq!(client.predicted().tick, 1, "matching input must predict");
     }
 
@@ -1292,9 +1275,7 @@ mod tests {
             let mut w = World::empty();
             w.spawn(0, 0, 0);
             let mut server = Server::new(w, 42);
-            let inputs: Vec<Input> = (0..5)
-                .map(|t| order(0, vec![Command::Nop], t))
-                .collect();
+            let inputs: Vec<Input> = (0..5).map(|t| order(0, vec![Command::Nop], t)).collect();
             for input in &inputs {
                 server.accept(input.clone()).unwrap();
                 assert!(server.advance());

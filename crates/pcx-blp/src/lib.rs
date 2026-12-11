@@ -821,8 +821,7 @@ impl Framing {
             // Saturating: sixteen `u32` sizes cannot overflow `usize` on
             // 64-bit, but on 32-bit a hand-built header could; saturation
             // keeps `sums()` false instead of wrapping into a match.
-            mip_bytes: h
-                .mip_sizes[..n]
+            mip_bytes: h.mip_sizes[..n]
                 .iter()
                 .fold(0usize, |acc, s| acc.saturating_add(*s as usize)),
             bytes_per_pixel: bytes_per_pixel(d, h, 0).unwrap_or(None),
@@ -879,10 +878,7 @@ impl Framing {
         let Some(start) = JPEG_HEADER_AT.checked_add(len) else {
             return false;
         };
-        let Some(tail) = start
-            .checked_add(gap)
-            .and_then(|end| d.get(start..end))
-        else {
+        let Some(tail) = start.checked_add(gap).and_then(|end| d.get(start..end)) else {
             return false;
         };
         let has_eoi = match tail.first() {

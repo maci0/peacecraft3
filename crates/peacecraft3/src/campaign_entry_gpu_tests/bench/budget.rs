@@ -111,7 +111,10 @@ mod tests {
     fn an_all_zero_run_did_no_work_and_fails() {
         let observed = counters(&[("a", 0), ("b", 0)]);
         let failures = check("w", &observed, &render("w", &observed)).unwrap_err();
-        assert_eq!(failures, ["every counter is zero; the run did no counted work"]);
+        assert_eq!(
+            failures,
+            ["every counter is zero; the run did no counted work"]
+        );
     }
 
     #[test]

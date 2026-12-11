@@ -120,7 +120,10 @@ fn case(index: u32) -> u32 {
                 && encode_world_payload(world) == bytes
         }
         Ok(world) if index == 6 => world.units.is_empty() && world.next_unit_id == u32::MAX,
-        Err(CodecError::BadMoveTargetFlag { record: 0, flag: 128 }) if index == 7 => true,
+        Err(CodecError::BadMoveTargetFlag {
+            record: 0,
+            flag: 128,
+        }) if index == 7 => true,
         _ => false,
     };
     failure |= u32::from(!correct) << 1;

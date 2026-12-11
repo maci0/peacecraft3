@@ -129,11 +129,21 @@ make doctor                              # preflight: toolchain, sysdeps, ffmpeg
 make test PKG=pcx-mpq TEST=header        # one package, one name filter
 cargo test -p pcx-mdl --test pose_sampling --locked --offline  # one integration-test file
 make test-full                           # workspace gate (PLAN.md features)
-make verify                              # fmt --check + strict clippy + test-full
+make verify                              # fmt --check + strict clippy + test-full + test-py
 ```
 
 Run tests headless and muted (AGENTS.md). `--locked --offline` avoids
 network fetches; no display or audio server is needed for the Rust harness.
+On a fresh clone with an empty Cargo cache the first `--offline` run fails
+`failed to download` — run `cargo fetch --locked` once (network) to populate
+the shared cache (the `vendor/` patches are local; everything else comes
+from the registry cache), then `--offline` works. `make test` with no
+`PKG=` runs the workspace with the full gate features, and `PKG=pcx-play` /
+`PKG=peacecraft3` / `PKG=pcx-net` auto-enable that package's gated tests
+(`TEST=…` is a name filter; pass `FEATURES=…` to override). `make test-py`
+runs the stdlib-only Python tool tests; `make test-py-ref` runs the
+original-reference suites and refuses with the pinned-venv recipe when
+`jsonschema` is missing (see `make doctor`).
 Tests that need your own install are `#[ignore]`d by default and name their
 env var in the ignore message (`PEACECRAFT3_INSTALL`,
 `PEACECRAFT3_LEGACY_DIR`, `PCX_WC3_INSTALL`, …); run one with

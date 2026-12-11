@@ -353,8 +353,7 @@ fn main() -> ExitCode {
     }
     if !matches!(
         cmd,
-        "census" | "info" | "dump" | "hash" | "hashall" | "doo" | "shd" | "map" | "ter"
-            | "w3i"
+        "census" | "info" | "dump" | "hash" | "hashall" | "doo" | "shd" | "map" | "ter" | "w3i"
     ) {
         eprintln!("unknown command {cmd}");
         eprintln!("usage: mapx <census|info|dump|hash|hashall|doo|shd|map|ter|w3i> ...");

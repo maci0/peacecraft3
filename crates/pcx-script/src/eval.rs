@@ -1098,10 +1098,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         }
         // The activation needs its own source/return/name for error reports
         // and implicit-return handling while the body runs.
-        let found = self
-            .program
-            .function(name)
-            .expect("checked above");
+        let found = self.program.function(name).expect("checked above");
         self.stack.push(Activation {
             name: name.to_string(),
             source: found.source.clone(),
@@ -2290,11 +2287,8 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                         self.finish_zip(outer, value, frame)
                     }
                     Err(why) => {
-                        let signature = crate::natives::signature_of(
-                            &native.name,
-                            &native.params,
-                            &native.ret,
-                        );
+                        let signature =
+                            crate::natives::signature_of(&native.name, &native.params, &native.ret);
                         Err(crate::Error::run(
                             span,
                             format!(

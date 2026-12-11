@@ -36,7 +36,15 @@ skip behaviour is documented in README “Contributor notes”.
 make test PKG=pcx-mpq TEST=header        # one package, name filter
 cargo test -p pcx-mdl --test pose_sampling --locked --offline
 make fmt                                  # cargo fmt --all
+make test-py                              # Python tool tests (stdlib only)
 ```
+
+`make test` with no `PKG=` runs the workspace at the full gate features;
+`PKG=pcx-play` / `PKG=peacecraft3` / `PKG=pcx-net` auto-enable that
+package's feature-gated tests (pass `FEATURES=…` to override). On a fresh
+clone the first `--offline` run needs `cargo fetch --locked` once to fill
+the Cargo cache. `make test-py-ref` additionally needs the pinned venv
+`make doctor` names.
 
 Run tests headless and muted (AGENTS.md “Test isolation”); use a
 dedicated `CARGO_TARGET_DIR` per checkout/worktree (AGENTS.md “Rust and
@@ -51,7 +59,8 @@ make build-desktop-selftest              # what CI runs before packaging
 
 `make verify` is the single step that reproduces the gates CI and the
 release notes check: `cargo fmt --check`, strict clippy
-(`-D warnings`, workspace, all targets, full features), the desktop
+(`-D warnings`, workspace, all targets, full features), the stdlib Python
+tool tests (`make test-py`), the desktop
 packaging self-test CI runs before packaging
 (`tools/build-desktop.py --self-test`), and the workspace
 test gate

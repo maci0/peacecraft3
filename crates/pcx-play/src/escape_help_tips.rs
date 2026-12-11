@@ -579,7 +579,9 @@ impl TextAreaView {
     /// The `[start, end)` line range to paint (clipped to the area).
     pub fn visible_range(&self) -> (usize, usize) {
         let start = self.offset_lines.min(self.total_lines);
-        let end = start.saturating_add(self.visible_lines).min(self.total_lines);
+        let end = start
+            .saturating_add(self.visible_lines)
+            .min(self.total_lines);
         (start, end)
     }
 

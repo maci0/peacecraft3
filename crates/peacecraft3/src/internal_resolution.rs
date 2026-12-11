@@ -195,53 +195,57 @@ fn sync(
                 .map_or(target.as_ref(), |p| &p.output)
                 .clone();
             'viewport: {
-            if let Some((size, _)) = targets
-                .size(&output)
-                .filter(|(size, _)| size.min_element() > 0)
-            {
-                let viewport = if normal {
-                    match world_viewport(frame, size) {
-                        Some(v) => Some(v),
-                        None => {
-                            warn!("Internal resolution: invalid world frame {frame:?}. Keeping prior viewport.");
-                            break 'viewport;
+                if let Some((size, _)) = targets
+                    .size(&output)
+                    .filter(|(size, _)| size.min_element() > 0)
+                {
+                    let viewport = if normal {
+                        match world_viewport(frame, size) {
+                            Some(v) => Some(v),
+                            None => {
+                                warn!(
+                                    "Internal resolution: invalid world frame {frame:?}. Keeping prior viewport."
+                                );
+                                break 'viewport;
+                            }
                         }
+                    } else {
+                        None
+                    };
+                    camera.clear_color = bevy::camera::ClearColorConfig::None;
+                    if let Some(pass) = state.pass.as_mut().filter(|p| p.scene == entity) {
+                        pass.viewport = viewport.clone();
+                        camera.viewport = viewport.map(|mut v| {
+                            v.physical_position *= pass.factor;
+                            v.physical_size *= pass.factor;
+                            v
+                        });
+                    } else {
+                        camera.viewport = viewport;
                     }
-                } else {
-                    None
-                };
-                camera.clear_color = bevy::camera::ClearColorConfig::None;
-                if let Some(pass) = state.pass.as_mut().filter(|p| p.scene == entity) {
-                    pass.viewport = viewport.clone();
-                    camera.viewport = viewport.map(|mut v| {
-                        v.physical_position *= pass.factor;
-                        v.physical_size *= pass.factor;
-                        v
+                    let clear = *state.clear.get_or_insert_with(|| {
+                        commands
+                            .spawn((
+                                Camera2d,
+                                crate::menu_composition::MenuColourCamera,
+                                RenderLayers::none(),
+                                Camera {
+                                    order: -3,
+                                    clear_color: bevy::camera::ClearColorConfig::Custom(
+                                        Color::BLACK,
+                                    ),
+                                    ..default()
+                                },
+                                output.clone(),
+                            ))
+                            .id()
                     });
-                } else {
-                    camera.viewport = viewport;
+                    // Clear the render target outside the source world frame, below every scene pass.
+                    if let Ok((mut camera, mut target)) = companions.clears.get_mut(clear) {
+                        camera.is_active = true;
+                        *target = output;
+                    }
                 }
-                let clear = *state.clear.get_or_insert_with(|| {
-                    commands
-                        .spawn((
-                            Camera2d,
-                            crate::menu_composition::MenuColourCamera,
-                            RenderLayers::none(),
-                            Camera {
-                                order: -3,
-                                clear_color: bevy::camera::ClearColorConfig::Custom(Color::BLACK),
-                                ..default()
-                            },
-                            output.clone(),
-                        ))
-                        .id()
-                });
-                // Clear the render target outside the source world frame, below every scene pass.
-                if let Ok((mut camera, mut target)) = companions.clears.get_mut(clear) {
-                    camera.is_active = true;
-                    *target = output;
-                }
-            }
             }
         }
     } else if let Some(clear) = state.clear
@@ -466,7 +470,10 @@ mod tests {
             [0.9, 0.9, 0.2, 0.2],
             [0., 0., 1., f32::INFINITY],
         ] {
-            assert!(world_viewport(frame, UVec2::new(800, 600)).is_none(), "{frame:?}");
+            assert!(
+                world_viewport(frame, UVec2::new(800, 600)).is_none(),
+                "{frame:?}"
+            );
         }
         assert!(world_viewport([0., 0., 1., 1.], UVec2::ZERO).is_none());
         let v = world_viewport([0., 0., 1., 1.], UVec2::new(800, 600)).unwrap();

@@ -462,7 +462,10 @@ fn gold_debit_uses_the_same_player_state_change_path() {
     let less = convert(&mut h, "ConvertLimitOp", 0);
     let event = register(&mut h, &trigger, &player, &gold, &less, 50.0).unwrap();
 
-    let debit = h.prepare_gold_debit_reserving(id(&player), 3, 0).unwrap().expect("debit");
+    let debit = h
+        .prepare_gold_debit_reserving(id(&player), 3, 0)
+        .unwrap()
+        .expect("debit");
     h.apply_gold_debit(debit);
 
     assert_eq!(
@@ -485,7 +488,10 @@ fn a_gold_debit_reserves_pending_sale_events_and_its_own_state_event_together() 
     register(&mut h, &trigger, &player, &gold, &less, 50.0).unwrap();
 
     let before = h.event_queue_capacity();
-    let debit = h.prepare_gold_debit_reserving(id(&player), 3, 4).unwrap().expect("debit");
+    let debit = h
+        .prepare_gold_debit_reserving(id(&player), 3, 4)
+        .unwrap()
+        .expect("debit");
     let reserved = h.event_queue_capacity();
     assert!(
         reserved >= before + 5,
@@ -517,7 +523,10 @@ fn a_gold_debit_reserves_pending_events_when_player_state_events_are_not_admitte
     let player = h.native("Player", &[Value::Int(0)]).unwrap();
 
     let before = h.event_queue_capacity();
-    let debit = h.prepare_gold_debit_reserving(id(&player), 3, 4).unwrap().expect("debit");
+    let debit = h
+        .prepare_gold_debit_reserving(id(&player), 3, 4)
+        .unwrap()
+        .expect("debit");
     let reserved = h.event_queue_capacity();
     assert!(
         reserved >= before + 4,

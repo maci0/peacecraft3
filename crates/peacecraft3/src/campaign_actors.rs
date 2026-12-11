@@ -1531,17 +1531,18 @@ impl Actor {
                 (face.to_bits(), sin, cos)
             }
         };
-        let lighting = light.filter(|_| self.lit.iter().any(|lit| *lit)).map(
-            |(sun, parameters)| {
-                let (_, sin, cos) = face_trig;
-                let [x, y, z] = sun.direction;
-                (
-                    Vec3::new(x * cos + y * sin, -x * sin + y * cos, z),
-                    sun,
-                    parameters,
-                )
-            },
-        );
+        let lighting =
+            light
+                .filter(|_| self.lit.iter().any(|lit| *lit))
+                .map(|(sun, parameters)| {
+                    let (_, sin, cos) = face_trig;
+                    let [x, y, z] = sun.direction;
+                    (
+                        Vec3::new(x * cos + y * sin, -x * sin + y * cos, z),
+                        sun,
+                        parameters,
+                    )
+                });
         // Every output below is a pure function of this key, so an unchanged key leaves the
         // meshes and materials exactly as the previous update wrote them.
         let previous = self.update_key.take();

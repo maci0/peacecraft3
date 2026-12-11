@@ -878,8 +878,10 @@ fn threaded_host_assembly_matches_inline_assembly() {
     let mut inline = std::thread::Builder::new()
         .name("Inline admission caller".into())
         .stack_size(32 << 20)
-        .spawn({ let context = Arc::clone(&context);
-        move || pcx_play::map_startup_host::assemble_inline(context, host_inputs(catalog)) })
+        .spawn({
+            let context = Arc::clone(&context);
+            move || pcx_play::map_startup_host::assemble_inline(context, host_inputs(catalog))
+        })
         .unwrap()
         .join()
         .unwrap()
@@ -905,8 +907,14 @@ fn threaded_host_assembly_matches_inline_assembly() {
     }
     // Observable behaviour past admission: same native answers on both hosts.
     for host in [&mut threaded, &mut inline] {
-        let player = host.objects_mut().native("Player", &[Value::Int(2)]).unwrap();
-        let neutral = host.objects_mut().native("Player", &[Value::Int(12)]).unwrap();
+        let player = host
+            .objects_mut()
+            .native("Player", &[Value::Int(2)])
+            .unwrap();
+        let neutral = host
+            .objects_mut()
+            .native("Player", &[Value::Int(12)])
+            .unwrap();
         assert_ne!(player, neutral);
     }
     let threaded_player = threaded

@@ -11,9 +11,7 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
 };
-use pcx_play::{
-    map_startup_host::MapStartupHost, unit_panel_layout::Portrait,
-};
+use pcx_play::{map_startup_host::MapStartupHost, unit_panel_layout::Portrait};
 use peacecraft3::{
     browser_configuration::SelectedMapSources,
     campaign_camera::CampaignCamera,
@@ -282,11 +280,7 @@ fn project(
         .messages
         .as_deref()
         .and_then(|m| m.transmission_portrait_slot())
-        .and_then(|slot| {
-            objects
-                .cinematic_scene()
-                .map(|scene| (slot, scene.clone()))
-        });
+        .and_then(|slot| objects.cinematic_scene().map(|scene| (slot, scene.clone())));
     if transmission.is_none()
         && objects
             .presentation()
@@ -1010,12 +1004,9 @@ fn advance(
             .opacity
             .sample_material_colour(*geoset, frame, elapsed)
             .expect("validated colour sample");
-        let authored = model_scene::checked_geoset_colour(
-            *geoset,
-            rgb,
-            current.base.base_color.alpha(),
-        )
-        .expect("validated representable colour");
+        let authored =
+            model_scene::checked_geoset_colour(*geoset, rgb, current.base.base_color.alpha())
+                .expect("validated representable colour");
         let c = authored.to_linear();
         let wanted = Color::linear_rgba(
             c.red * scene.plan.tint[0],
