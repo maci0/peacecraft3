@@ -329,11 +329,12 @@ for (const el of [document.getElementById('self'), document.getElementById('drop
     try {
       if (el.id === 'self') {
         say(selftest());
-        say(`in memory: ${stored_assets().join(', ') || '(nothing)'}`);
+        say(`Loaded archives and staged files: ${stored_assets().join(', ') || '(none)'}`);
       } else {
+        if (!window.confirm('Clear all loaded game assets? Imported archives and menu files will be removed from memory. Re-import your local files to use the menu again.')) return;
         retainedLooseFiles = [];
         document.getElementById("client-module").value = "";
-        say(`dropped ${drop_assets()} entries`);
+        say(`Cleared ${drop_assets()} loaded asset(s) from memory`);
         globalThis.peacecraft3Audio?.resetLocalAssets();
         refreshDemoControls();
         mapConfiguration?.refreshArchives();
@@ -532,6 +533,11 @@ const isoProgress = document.getElementById('iso-progress');
 const isoCandidates = document.getElementById('iso-candidates');
 const isoProvenance = document.getElementById('iso-provenance');
 let isoFile, isoDiscovery, isoController, isoBusy = false, installerDecoder, installerNeedsRestart = false;
+function refreshIsoImport() {
+  const hasSelection = isoCandidates.querySelector('input:checked') !== null;
+  isoImport.disabled = isoBusy || !isoDiscovery?.candidates.length || !hasSelection;
+}
+isoCandidates.addEventListener('change', refreshIsoImport);
 if (demoOnly) refreshDemoControls();
 function isoState(busy) {
   isoBusy = busy; isoInput.disabled = busy;
@@ -540,7 +546,7 @@ function isoState(busy) {
   document.getElementById('client-module').disabled = busy;
   document.getElementById('drop').disabled = busy;
   isoCancel.disabled = !busy;
-  isoImport.disabled = busy || !isoDiscovery?.candidates.length;
+  refreshIsoImport();
   for (const input of isoCandidates.querySelectorAll('input')) input.disabled = busy;
   if (demoOnly) refreshDemoControls();
 }
@@ -617,6 +623,10 @@ async function applyLocalAudio(provenance) {
 isoImport.addEventListener('click', async () => {
   if (isoBusy || !isoDiscovery) return;
   const selected = [...isoCandidates.querySelectorAll('input:checked')].map(input => isoDiscovery.candidates[Number(input.value)]);
+  if (!selected.length) {
+    isoLoading.error('Select at least one archive above, then choose Import selected archives again.');
+    return;
+  }
   isoController = new AbortController();
   const importSignal = isoController.signal;
   isoState(true);

@@ -10,6 +10,18 @@ const source = readFileSync(new URL('./loader.js', import.meta.url), 'utf8');
 const start = source.indexOf('async function importLooseFiles(files)');
 const body = source.slice(start, source.indexOf('async function importLooseFilesLocked', start));
 
+test('ISO import stays disabled until a candidate is checked and guards an empty selection', () => {
+  assert.match(source, /function refreshIsoImport\(\) \{[^}]*isoCandidates\.querySelector\('input:checked'\)/);
+  assert.match(source, /isoCandidates\.addEventListener\('change', refreshIsoImport\)/);
+  assert.match(source, /if \(!selected\.length\) \{\s*isoLoading\.error\('Select at least one archive above/);
+});
+
+test('clearing loaded assets asks first instead of wiping memory on one click', () => {
+  const clear = source.slice(source.indexOf("el.id === 'self'"), source.indexOf('function localArchiveApi'));
+  assert.match(clear, /window\.confirm\('Clear all loaded game assets\?/);
+  assert.ok(clear.indexOf('window.confirm') < clear.indexOf('drop_assets()'), 'confirmation must precede drop_assets');
+});
+
 test('loose import guard is armed before the first await and released in finally', () => {
   assert.notEqual(start, -1);
   const arm = body.indexOf('looseImportActive = true');

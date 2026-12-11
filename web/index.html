@@ -72,7 +72,7 @@
         </div>
         <div class="row" style="margin-top:1em">
           <label>Local ISO <input id="iso" type="file" accept=".iso,application/x-iso9660-image" /></label>
-          <button id="iso-import" type="button" disabled>Import selected MPQs</button>
+          <button id="iso-import" type="button" disabled>Import selected archives</button>
           <button id="iso-cancel" type="button" disabled>Cancel import</button>
         </div>
         <p class="hint">ISO contents stay on this device. Unsupported installers are diagnosed locally. Archive order and edition are never inferred from filenames.</p>
@@ -91,7 +91,7 @@
       const button = document.querySelector('#fullscreen');
       button.disabled = !document.fullscreenEnabled;
       button.addEventListener('click', () => {
-        document.querySelector('#stage').requestFullscreen().catch(error => console.warn('Fullscreen:', error.message));
+        document.querySelector('#stage').requestFullscreen().catch(error => { console.warn('Fullscreen:', error.message); document.getElementById('iso-progress').textContent = `Fullscreen unavailable: ${error.message}`; });
       });
     </script>
     <script type="module" src="./loader.js"></script>

@@ -159,6 +159,7 @@ try {
   await page.locator('#demo-start').click();
   await page.waitForFunction(() => peacecraft3.active_local_menu_edition() === 'roc');
   await page.getByText('Already have extracted archives?', { exact: true }).click();
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('#drop').click();
   await page.waitForFunction(() => peacecraft3.local_menu_editions().length === 0);
   assert(await page.locator('#demo-start').isDisabled());
