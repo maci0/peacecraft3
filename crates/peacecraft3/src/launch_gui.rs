@@ -121,19 +121,32 @@ struct ModeSummary;
 
 // ---------------------------------------------------------------- palette ---
 
-const BG_APP: Color = Color::srgb(0.025, 0.035, 0.045);
-const BG_CARD: Color = Color::srgb(0.067, 0.074, 0.078);
-const BG_FIELD: Color = Color::srgb(0.032, 0.039, 0.043);
-const BG_PILL: Color = Color::srgb(0.075, 0.075, 0.071);
-const BORDER: Color = Color::srgb(0.23, 0.205, 0.145);
-const BORDER_STRONG: Color = Color::srgb(0.69, 0.55, 0.22);
-pub(crate) const TEXT: Color = Color::srgb(0.94, 0.93, 0.88);
-const TEXT_DIM: Color = Color::srgb(0.78, 0.77, 0.71);
-const TEXT_FAINT: Color = Color::srgb(0.67, 0.66, 0.60);
-const ACCENT_SOFT: Color = Color::srgb(0.16, 0.14, 0.09);
-const DISABLED_BG: Color = Color::srgb(0.086, 0.098, 0.125);
-const DISABLED_FG: Color = Color::srgb(0.59, 0.58, 0.54);
-pub(crate) const WARN: Color = Color::srgb(0.91, 0.73, 0.40);
+// One ink/gold family across every surface: the sRGB values below are the
+// web launcher tokens in web/index.html (:root) — --bg #06090c, --panel
+// #111315, --edge #655738, --gold #fcd313, --text #e8dcbb, --dim #b8a888,
+// --error-on-stage #ffb27a, --selection-bg #796225 — themselves derived
+// from docs/branding/peacecraft3-logo.png by tools/derive-brand-assets.py.
+// The native launcher must not drift into its own grey-blue palette, pill
+// radii, or card shadows: square corners and the hairline gold keyline are
+// the identity on web and here alike. tests/browser-iso/identity.test.mjs
+// pins the web side; the_palette_is_readable_against_its_own_backgrounds
+// below pins contrast here.
+const BG_APP: Color = Color::srgb(0.0235, 0.0353, 0.0471); // #06090c
+const BG_CARD: Color = Color::srgb(0.0667, 0.0745, 0.0824); // #111315
+const BG_FIELD: Color = Color::srgb(0.0627, 0.0706, 0.0784); // #101214
+const BG_PILL: Color = Color::srgb(0.0627, 0.0706, 0.0784); // #101214
+const BORDER: Color = Color::srgb(0.3961, 0.3412, 0.2196); // #655738
+const BORDER_STRONG: Color = Color::srgb(0.9882, 0.8275, 0.0745); // #fcd313
+pub(crate) const TEXT: Color = Color::srgb(0.9098, 0.8627, 0.7333); // #e8dcbb
+const TEXT_DIM: Color = Color::srgb(0.7216, 0.6588, 0.5333); // #b8a888
+const TEXT_FAINT: Color = Color::srgb(0.7216, 0.6588, 0.5333); // #b8a888
+// Warm olive-gold fill for the selected frame: the web --selection-bg.
+const ACCENT_SOFT: Color = Color::srgb(0.4745, 0.3843, 0.1451); // #796225
+const DISABLED_BG: Color = Color::srgb(0.0667, 0.0745, 0.0824); // #111315
+// #9c8f74: warm dim gold-brown on #111315 clears 4.5:1 (5.85:1) while
+// staying less emphatic than TEXT_DIM (#b8a888, 7.97:1) on the same card.
+const DISABLED_FG: Color = Color::srgb(0.6118, 0.5610, 0.4549); // #9c8f74
+pub(crate) const WARN: Color = Color::srgb(1.0, 0.6980, 0.4784); // #ffb27a
 
 #[derive(Component)]
 struct LauncherText;
@@ -192,14 +205,18 @@ pub(crate) struct MenuTextFilled;
 
 // ------------------------------------------------------------- spacing/type
 
+// Square corners everywhere: the web pages forbid border-radius outright
+// (tests/browser-iso/identity.test.mjs) and the launcher keeps the same
+// motif instead of the generic rounded-card/pill cluster (0.75rem cards,
+// 0.375rem pills) every generated settings panel ships.
 fn card_radius() -> BorderRadius {
-    BorderRadius::all(Val::Rem(0.75))
+    BorderRadius::all(Val::ZERO)
 }
 fn pill_radius() -> BorderRadius {
-    BorderRadius::all(Val::Rem(0.375))
+    BorderRadius::all(Val::ZERO)
 }
 fn field_radius() -> BorderRadius {
-    BorderRadius::all(Val::Rem(0.375))
+    BorderRadius::all(Val::ZERO)
 }
 
 pub(crate) fn tint(s: impl Into<String>, size: f32, colour: Color) -> impl Bundle {
@@ -3593,7 +3610,7 @@ fn action_card(root: &mut ChildSpawnerCommands) {
                 BorderColor::all(BORDER),
             ))
             .with_children(|b| {
-                b.spawn(tint("Check for updates", 14.0, DISABLED_FG));
+                b.spawn(tint("No update check", 14.0, DISABLED_FG));
             });
             r.spawn(tint(
                 "Prepare and verify your selected game assets.",

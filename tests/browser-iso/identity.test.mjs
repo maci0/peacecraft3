@@ -31,14 +31,36 @@ test('entry pages keep the logo-derived identity with no template decoration', a
   for (const value of ['#06090c', '#e8dcbb', '#b8a888']) {
     assert.ok(pages['demo.html'].includes(value), `demo must reuse launcher stage colour ${value}`);
   }
-  for (const stray of ['#796742', '#ffd273']) {
+  for (const stray of ['#796742', '#ffd273', '#24231d']) {
     assert.ok(!pages['index.html'].includes(stray), `launcher stray colour ${stray} must stay tokenised`);
   }
+  // #101214 is allowed exactly once, as the --field token definition;
+  // every use must go through var(--field), never a raw background.
+  assert.equal(pages['index.html'].match(/#101214/g)?.length ?? 0, 1, 'launcher field ink must be defined once as --field');
+  assert.doesNotMatch(pages['index.html'], /background:\s*#(?:101214|24231d)/, 'launcher fields must use var(--field), not raw hex');
   assert.doesNotMatch(pages['index.html'], /#c9b58e|#ebd9ab/, 'launcher stage text must match the demo tokens');
   assert.doesNotMatch(pages['demo.html'], /#796225|#d9c9a0/, 'demo must not restate selection/hover colours');
   // The logo is the heading; a second text rendering is duplicate identity.
   assert.equal((pages['demo.html'].match(/alt="PeaceCraft III"/g) ?? []).length, 1);
   assert.doesNotMatch(pages['demo.html'], /<h1>PeaceCraft III<\/h1>/);
+});
+
+test('native launcher shares the web ink/gold tokens with square corners', async () => {
+  // crates/peacecraft3/src/launch_gui.rs is the native settings surface.
+  // It must carry the same logo-derived family as web/index.html — not its
+  // own grey-blue palette — and square corners, not the rounded-card /
+  // pill cluster. Values are the sRGB floats of the web hex tokens.
+  const rs = await readFile(new URL('../../crates/peacecraft3/src/launch_gui.rs', import.meta.url), 'utf8');
+  for (const [name, srgb] of [
+    ['BG_APP', '0.0235, 0.0353, 0.0471'], ['BG_CARD', '0.0667, 0.0745, 0.0824'],
+    ['BG_FIELD', '0.0627, 0.0706, 0.0784'], ['BORDER', '0.3961, 0.3412, 0.2196'],
+    ['BORDER_STRONG', '0.9882, 0.8275, 0.0745'], ['TEXT', '0.9098, 0.8627, 0.7333'],
+    ['TEXT_DIM', '0.7216, 0.6588, 0.5333'], ['WARN', '1.0, 0.6980, 0.4784'],
+  ]) {
+    assert.ok(rs.includes(`const ${name}`) && rs.includes(srgb), `native launcher ${name} must be ${srgb} (web token)`);
+  }
+  assert.doesNotMatch(rs, /BorderRadius::all\(Val::Rem\(0\.(?:75|375)\)\)/, 'native launcher must keep square corners, not rounded cards/pills');
+  assert.doesNotMatch(rs, /tint\("Check for updates"/, 'disabled update control must not promise a check that does not exist');
 });
 
 test('intro skin keeps the launcher gold treatment and no template motion', async () => {

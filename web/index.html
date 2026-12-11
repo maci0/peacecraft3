@@ -34,6 +34,8 @@
         --selection-bg: #796225;
         --selection-text: #fff7dc;
         --hover-text: #fff8ce;
+        --field: #101214;
+        --field-edge: #655738;
       }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
@@ -55,12 +57,12 @@
       .hint { color: var(--dim); font-size: 14px; margin: 0 0 14px; max-width: 68ch; }
       #layout > p.hint { flex: 0 0 auto; margin: 0; padding: 4px 12px; max-width: none; }
       .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-      button, input[type="file"] { font: inherit; color: var(--text); background: #101214; border: 1px solid var(--edge); padding: 10px 16px; max-width: 100%; }
-      button { min-height: 46px; color: var(--gold); cursor: pointer; background: #101214 url('./assets/button.png') center / 100% 100% no-repeat; padding-left: 28px; }
+      button, input[type="file"] { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--edge); padding: 10px 16px; max-width: 100%; }
+      button { min-height: 46px; color: var(--gold); cursor: pointer; background: var(--field) url('./assets/button.png') center / 100% 100% no-repeat; padding-left: 28px; }
       button:hover { color: var(--hover-text); border-color: var(--gold); }
       button:active { transform: translateY(1px); }
       button[disabled] { opacity: .55; cursor: default; }
-      input::file-selector-button { font: inherit; color: var(--gold); background: #24231d; border: 1px solid var(--edge); padding: 6px 10px; margin-right: 12px; cursor: pointer; }
+      input::file-selector-button { font: inherit; color: var(--gold); background: var(--field); border: 1px solid var(--field-edge); padding: 6px 10px; margin-right: 12px; cursor: pointer; }
       #log { margin: 14px 0 0; padding: 0; list-style: none; font: 13px/1.7 Warcraft, Georgia, serif; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
       #log li.bad { color: var(--error-on-stage); }
       a { color: var(--gold); text-underline-offset: .2em; }
