@@ -615,8 +615,9 @@ impl SessionAuthority for ProductionAuthority {
                         "tick {tick} is more than {MAX_INPUT_LEAD} ticks ahead of {now}"
                     )));
                 }
-                // Same retention bound as the harness session: lead alone
-                // still lets one peer pin MAX_INPUT_LEAD distinct ticks.
+                // Same retention bound as the harness session: the lead cap
+                // alone still allows one entry per tick in the window per
+                // player, retained until the clock reaches it.
                 if !self.inputs.contains_key(&tick) && self.inputs.len() >= MAX_FUTURE_TICKS {
                     return Err(SessionError::Tick(format!(
                         "too many future ticks retained (limit {MAX_FUTURE_TICKS})"

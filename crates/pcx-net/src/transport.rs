@@ -28,6 +28,13 @@ pub const DISCOVERY_RESPONSE_PREFIX: &[u8] = b"PEACECRAFT3-HOST-v1 ";
 // Receive must provide the complete span accepted by the existing send contract.
 const MAX_DATAGRAM_BYTES: usize = u16::MAX as usize;
 
+/// Live peer registrations one transport may retain. Callers register one
+/// endpoint per admitted player (`MAX_PLAYERS` in `session`); the headroom
+/// covers discovery/browsing alongside a game. Without a bound, a caller
+/// that registers per datagram source (or forgets `unregister` on leave)
+/// grows both maps without limit in a long-lived host.
+pub const MAX_PEER_REGISTRATIONS: usize = 256;
+
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
     #[error("io: {0}")]
@@ -36,6 +43,8 @@ pub enum TransportError {
     UnknownPeer(Peer),
     #[error("datagram of {0} bytes exceeds the {max}-byte datagram limit", max = u16::MAX as usize)]
     DatagramTooLarge(usize),
+    #[error("peer registration limit {MAX_PEER_REGISTRATIONS} reached; unregister a peer first")]
+    PeerRegistryFull,
     #[error(
         "failed restoring discovery socket nonblocking mode: {restore}; collection failure: {collection:?}"
     )]
@@ -74,15 +83,28 @@ impl UdpTransport {
     }
 
     /// Registers a peer, returning its handle.
+    ///
+    /// Panics if the registry is full: callers must `unregister` on leave.
+    /// Prefer [`Self::try_register`] at untrusted boundaries.
     pub fn register(&mut self, addr: SocketAddr) -> Peer {
+        self.try_register(addr).expect("peer registry full")
+    }
+
+    /// Registers a peer, or reports [`TransportError::PeerRegistryFull`]
+    /// without growing the maps. Re-registering a known address returns its
+    /// existing handle even at the bound.
+    pub fn try_register(&mut self, addr: SocketAddr) -> Result<Peer, TransportError> {
         if let Some(p) = self.by_addr.get(&addr) {
-            return *p;
+            return Ok(*p);
+        }
+        if self.peers.len() >= MAX_PEER_REGISTRATIONS {
+            return Err(TransportError::PeerRegistryFull);
         }
         let peer = Peer(self.next);
-        self.next += 1;
+        self.next = self.next.wrapping_add(1);
         self.peers.insert(peer, addr);
         self.by_addr.insert(addr, peer);
-        peer
+        Ok(peer)
     }
 
     /// The address a peer was registered with.
@@ -787,6 +809,29 @@ mod session_tests {
         // Re-registering the same address gets a fresh handle (never reused id).
         let peer2 = t.register(addr);
         assert_ne!(peer2, peer);
+    }
+
+    #[test]
+    fn peer_registry_is_bounded_and_unregister_reclaims_capacity() {
+        let mut t = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let mut peers = Vec::new();
+        for port in 0..MAX_PEER_REGISTRATIONS {
+            let addr: SocketAddr = format!("127.0.0.1:{}", 20_000 + port).parse().unwrap();
+            peers.push(t.try_register(addr).unwrap());
+        }
+        assert_eq!(t.peer_count(), MAX_PEER_REGISTRATIONS);
+        // Re-registering a known address still returns its handle at the bound.
+        let known: SocketAddr = "127.0.0.1:20000".parse().unwrap();
+        assert_eq!(t.try_register(known).unwrap(), peers[0]);
+        let extra: SocketAddr = "127.0.0.1:30000".parse().unwrap();
+        assert!(matches!(
+            t.try_register(extra),
+            Err(TransportError::PeerRegistryFull)
+        ));
+        assert_eq!(t.peer_count(), MAX_PEER_REGISTRATIONS);
+        assert_eq!(t.unregister(peers[0]), Some(known));
+        assert!(t.try_register(extra).is_ok());
+        assert_eq!(t.peer_count(), MAX_PEER_REGISTRATIONS);
     }
 
     #[test]
