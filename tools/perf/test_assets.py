@@ -404,6 +404,35 @@ class RefusalCompletenessTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('rustc', err)
 
+    def test_external_binary_profile_is_not_release(self):
+        # --binary/--no-build runs a binary this runner did not build
+        # --release; stamping it release-o3-thin-lto would compare its
+        # counts against true release runs as one key.
+        fake = {'workload': 'demo', 'input_digest': 'x', 'output_digest': 'y',
+                'work': 1, 'allocations': 10, 'reallocations': 0, 'allocated_bytes': 100,
+                'instructions_user': 999, 'instructions_user_min': 999,
+                'instructions_user_max': 999, 'elapsed_ns_report_only': 1}
+        fake_env = {'rustc': 'r', 'perf': 'p', 'profile': 'release-o3-thin-lto',
+                    'rustflags': '', 'host_target_level': {'target': 'x'}}
+        for overrides in ({'binary': '/somewhere/debug/peacecraft-assets-perf', 'no_build': False},
+                          {'binary': None, 'no_build': True}):
+            args = type('Args', (), {'install': '/tmp/install', 'workload': ['demo'],
+                                     'repeat': 1, 'threads': 1, **overrides})()
+            with patch.object(assets, 'resolve_install', lambda a: Path('/tmp/install')), \
+                 patch.object(assets, 'run_workload', lambda *a: dict(fake)), \
+                 patch.object(assets, 'toolchain', lambda profile='release-o3-thin-lto':
+                              {**fake_env, 'profile': profile}):
+                doc = assets.measure(args, 'x')
+            self.assertEqual(doc['environment']['profile'], 'external-binary-unverified')
+        # And `lower` refuses to mint a budget from such a result.
+        doc = document(report())
+        doc['environment']['profile'] = 'external-binary-unverified'
+        code, _, err, _ = LowerTests().lower(
+            {'version': assets.BUDGET_VERSION, 'workloads': {'demo': budget()}}, doc)
+        self.assertEqual(code, 1)
+        self.assertIn('refusing to lower', err)
+        self.assertIn('external-binary-unverified', err)
+
     def test_noncount_counters_decide_no_comparison_or_budget(self):
         # NaN never exceeds the tolerance, a negative reads as a saving,
         # and bool/string counts are not counts at all.

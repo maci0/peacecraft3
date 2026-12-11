@@ -283,7 +283,7 @@ def host_target_level() -> dict[str, Any] | None:
     }
 
 
-def toolchain() -> dict[str, Any]:
+def toolchain(profile: str = "release-o3-thin-lto") -> dict[str, Any]:
     version = subprocess.run(
         ["rustc", "--version"], check=True, capture_output=True, text=True, timeout=30
     )
@@ -293,7 +293,7 @@ def toolchain() -> dict[str, Any]:
     return {
         "rustc": version.stdout.strip(),
         "perf": perf.stdout.strip(),
-        "profile": "release-o3-thin-lto",
+        "profile": profile,
         # RUSTFLAGS changes codegen (opt-level/target-cpu/linker) identically
         # to a profile change; record it so counts from different builds are
         # never compared as one.
@@ -322,9 +322,14 @@ def measure(args: argparse.Namespace, label: str) -> Report:
             f"allocs={report['allocations']:>9,} realloc={report['reallocations']:>7,} "
             f"bytes={report['allocated_bytes']:>12,} digest={report['output_digest']}"
         )
+    # An external binary (--binary/--no-build) was not built --release by
+    # this runner, so its counts must not be stamped with that profile:
+    # compare() keys on `profile`, and a dev binary stamped release would
+    # read as a regression or saving against a true release run.
+    profile = "external-binary-unverified" if (args.no_build or args.binary) else "release-o3-thin-lto"
     return {
         "label": label,
-        "environment": toolchain(),
+        "environment": toolchain(profile),
         "repeat": args.repeat,
         "threads": args.threads,
         "results": results,
@@ -548,6 +553,13 @@ def command_lower(args: argparse.Namespace) -> int:
     env = document.get("environment") or {}
     if "rustc" not in env:
         refused.append("result has no environment.rustc; refusing to lower")
+    # Counts from a binary this runner did not build --release carry no
+    # verified profile; lowering a budget from them would gate release
+    # runs on dev-build allocation counts.
+    if env.get("profile") != "release-o3-thin-lto":
+        refused.append(
+            f"result profile {env.get('profile')!r} is not release-o3-thin-lto; refusing to lower"
+        )
     if refused:
         for failure in refused:
             print(f"FAIL {failure}", file=sys.stderr)
