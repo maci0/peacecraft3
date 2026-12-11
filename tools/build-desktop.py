@@ -364,6 +364,7 @@ def self_test():
     readme = archive_readme(version, license_expr, TARGETS[0]).decode("utf-8")
     assert readme.startswith(f"PeaceCraft III {version} ({TARGETS[0]})")
     assert "PEACECRAFT3_INSTALL" in readme and "ffmpeg" in readme
+    assert "innoextract" in readme
     # Checksum publish: staged rename leaves a complete pair, overwrites a
     # stale pair atomically, and never truncates the target in place.
     import tempfile
@@ -428,9 +429,11 @@ def archive_readme(version, license_expr, target):
         "  PEACECRAFT3_INSTALL='/path/to/Warcraft III' ./peacecraft3\n"
         "\n"
         "The startup cinematic uses ffmpeg on PATH when available; the game\n"
-        "menu opens without it. See LICENSE-MIT.txt, LICENSE-APACHE.txt,\n"
-        "FONT-LICENSE.txt and LICENSE-MPL-2.0.txt for the licences covering\n"
-        "this build.\n"
+        "menu opens without it. Staging a retail installer image (ISO/exe/\n"
+        "cab/bin/7z/zip source) additionally needs innoextract on PATH;\n"
+        "extracted directories and Battle.net folders do not. See\n"
+        "LICENSE-MIT.txt, LICENSE-APACHE.txt, FONT-LICENSE.txt and\n"
+        "LICENSE-MPL-2.0.txt for the licences covering this build.\n"
     ).encode("utf-8")
 
 

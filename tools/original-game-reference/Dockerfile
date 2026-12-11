@@ -13,3 +13,8 @@ RUN dpkg --add-architecture i386 \
  && rm -rf /var/lib/apt/lists/*
 ENV HOME=/run/reference/home WINEPREFIX=/run/reference/prefix DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 WINEDEBUG=-all WINEDLLOVERRIDES=winemenubuilder.exe=d XDG_RUNTIME_DIR=/run/reference/audio
 WORKDIR /run/reference
+# The harness launches with `--user <host-uid>:<host-gid>` against the bind
+# mount (reference.py); default to nobody so a bare `docker run` never starts
+# as root. The session script's trap cleans up on TERM.
+USER nobody:nogroup
+STOPSIGNAL SIGTERM

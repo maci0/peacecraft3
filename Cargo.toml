@@ -65,6 +65,7 @@ bevy = { version = "0.20", default-features = false, features = [
 ] }
 thiserror = "2"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 flate2 = "1"
 implode = "0.1"
 sha2 = { version = "0.11.1", default-features = false }

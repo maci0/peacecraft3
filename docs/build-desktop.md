@@ -77,8 +77,9 @@ one target does not cancel the others.
 Archives are named `peacecraft3-<version>-<target>` (the version is read
 from the workspace `Cargo.toml`) and contain the executable, `README.txt`
 (run notes), `LICENSE-MIT.txt` / `LICENSE-APACHE.txt` (the workspace
-`MIT OR Apache-2.0` licence) and `FONT-LICENSE.txt` (the embedded DejaVu
-font). Players supply their own Warcraft III assets. Point
+`MIT OR Apache-2.0` licence), `FONT-LICENSE.txt` (the embedded DejaVu
+font) and `LICENSE-MPL-2.0.txt` (the Symphonia MP3 decoder linked into
+the binary). Players supply their own Warcraft III assets. Point
 `PEACECRAFT3_INSTALL` at a directory containing the original MPQs:
 
 ```powershell
@@ -91,7 +92,9 @@ PEACECRAFT3_INSTALL='/path/to/Warcraft III' ./peacecraft3
 ```
 
 The startup cinematic uses `ffmpeg` on `PATH`. The game menu can open
-without it.
+without it. Staging a retail installer image (ISO/exe/cab/bin/7z/zip)
+additionally needs `innoextract` on `PATH`; extracted directories and
+Battle.net folders do not.
 
 ## Validation status
 

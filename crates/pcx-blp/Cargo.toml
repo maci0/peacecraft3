@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 description = "BLP0/BLP1/BLP2 texture decoder (Warcraft III)"
 
 [features]
