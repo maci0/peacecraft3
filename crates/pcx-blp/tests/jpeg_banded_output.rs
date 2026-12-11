@@ -67,6 +67,15 @@ fn banded_jpeg_decode_matches_one_thread_bytes_at_every_size() {
         // 2 and 1 rows to split over 4 threads.
         (GRAD_200X2, 200, 2),
         (GRAD_200X1, 200, 1),
+        // Subsampled chroma (4:2:0 = 2x2 luma, 4:2:2 = 2x1 luma):
+        // the banded IDCT rows and the parallel upsample split on the
+        // sampled-row pitch, not the output-row pitch, so a band
+        // starting one sampled row late still changes bytes here
+        // while the 1x1 fixtures above would not catch it. The odd
+        // 201x199 size also exercises the short last MCU row.
+        (GRAD_200X200_420, 200, 200),
+        (GRAD_201X199_420, 201, 199),
+        (GRAD_200X200_422, 200, 200),
     ];
     // One-thread reference: an explicit single-thread pool. The banded
     // code still runs, but every band lands on one thread.

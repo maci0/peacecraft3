@@ -30,7 +30,7 @@ export RUSTFLAGS ?= -Dwarnings $(REMAP)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full verify build-desktop-selftest build-wasm build-pages
+.PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full verify build-desktop-selftest build-wasm build-pages test-shipped-level
 
 help: ## List these targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-22s %s\n", $$1, $$2}'
@@ -91,6 +91,18 @@ build-desktop-selftest: ## Packaging-helper self-test (the CI desktop job runs t
 # Shipped browser level (docs/pages-demo.md): generic wasm32, locked +
 # offline, checkout path remapped. Ambient raises refused by the self-test.
 WASM_ENCODED := -Dwarnings$(shell printf '\037')-C$(shell printf '\037')target-cpu=generic$(shell printf '\037')$(REMAP)
+NATIVE_ENCODED := -Dwarnings$(shell printf '\037')-C$(shell printf '\037')target-cpu=generic$(shell printf '\037')$(REMAP)
+
+# Lane/banded exactness at the shipped instruction-set level
+# (-C target-cpu=generic, docs/build-desktop.md): the ordinary test
+# targets build for the host CPU, so compiler-autovectorized code and
+# compile-time feature gates there say nothing about the level that
+# ships. Runtime-dispatched lanes still run here, which is the point:
+# the same scalar-referenced byte checks must pass with generic codegen.
+test-shipped-level: ## Lane/banded exactness tests at shipped generic native level
+	@CARGO_ENCODED_RUSTFLAGS="$(NATIVE_ENCODED)" $(CARGO) test $(LOCKED) -p pcx-blp --test jpeg_banded_output
+	@CARGO_ENCODED_RUSTFLAGS="$(NATIVE_ENCODED)" $(CARGO) test $(LOCKED) -p pcx-mpq --test sparse_zlib -- lane_boundaries
+	@CARGO_ENCODED_RUSTFLAGS="$(NATIVE_ENCODED)" $(CARGO) test $(LOCKED) -p pcx-net --lib -- lane_boundaries
 
 build-wasm: ## Reproducible shipped WASM (generic, locked, remapped) into web/pkg/
 	@CARGO_ENCODED_RUSTFLAGS="$(WASM_ENCODED)" $(CARGO) build $(LOCKED) --release -p peacecraft3 --target wasm32-unknown-unknown

@@ -1233,10 +1233,15 @@ mod tests {
         assert_eq!(scalar_crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(scalar_crc32(b"abc"), 0x3524_41C2);
         // Every length the checksum lanes split on: short batches the
-        // scalar tail handles, plus the slicing widths either side.
+        // scalar tail handles, the 128-byte fold-by-4 crossover, the
+        // 2048-byte AVX-512 crossover, and the 256-byte stride loop
+        // either side. Runtime dispatch picks exactly one lane width
+        // per machine, so each wide width needs its own lengths here:
+        // a machine without AVX-512 never runs the 2048-byte kernel,
+        // and one with it never runs the AVX2-only lengths below it.
         for len in [
             0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255,
-            256, 257, 1024, 4097,
+            256, 257, 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049, 4096, 4097, 8192,
         ] {
             let data = crc_pattern(len);
             assert_eq!(
