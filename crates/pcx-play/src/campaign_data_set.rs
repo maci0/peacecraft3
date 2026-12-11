@@ -1343,8 +1343,7 @@ fn listed_member<'a>(
         return Ok(ListedMember::Absent);
     }
     let count = hashes.len();
-    let (name1, name2) = pcx_mpq::hash::hash_string_both(member);
-    let mut slot = pcx_mpq::hash::start_slot(member, count);
+    let (mut slot, name1, name2) = pcx_mpq::hash::start_slot_and_hashes(member, count);
     let mut live = None;
     let mut tombstone = false;
     for _ in 0..count {

@@ -2,7 +2,7 @@
 //! Native algorithm evidence and source identity are recorded in format-mpq.md.
 use std::{
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -21,7 +21,7 @@ pub struct HuffmanTable {
     pub row_stride: usize,
     pub file_backed_bytes: usize,
     pub zero_filled_bytes: usize,
-    rows: Vec<[u8; 256]>,
+    rows: Arc<[[u8; 256]]>,
     /// The initial adaptive tree of each row, built on first use. Every sector
     /// starts from its row's initial tree, so a sector clones it instead of
     /// rebuilding it from the weights. `None` records a row that cannot build one.
@@ -224,7 +224,7 @@ impl HuffmanTable {
                 zero_filled_bytes += 1;
             }
         }
-        let rows = data
+        let rows: Vec<[u8; 256]> = data
             .chunks_exact(row_stride)
             .map(|row| row[..256].try_into().unwrap())
             .collect();
@@ -235,7 +235,7 @@ impl HuffmanTable {
             row_stride,
             file_backed_bytes,
             zero_filled_bytes,
-            rows,
+            rows: rows.into(),
             trees: empty_trees(),
             adpcm,
         })
@@ -611,7 +611,7 @@ pub(crate) mod tests {
             row_stride: 258,
             file_backed_bytes: 0,
             zero_filled_bytes: 0,
-            rows,
+            rows: rows.into(),
             trees: empty_trees(),
             adpcm: None,
         }

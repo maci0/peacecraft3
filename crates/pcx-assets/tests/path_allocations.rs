@@ -48,3 +48,74 @@ fn normalized_paths_allocate_once_and_keep_unicode_and_validation() {
         "textures/Ä/some.blp"
     );
 }
+
+#[test]
+fn a_repeated_preload_of_a_retained_winner_does_not_reenter_its_source() {
+    use pcx_assets::{
+        ArchiveLayer, ContentSource, GameMode, LayerKind, Resolver, SourceContent, SourceError,
+        SourceInfo,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct CountingSource {
+        info: SourceInfo,
+        reads: Arc<Mutex<usize>>,
+    }
+    impl ContentSource for CountingSource {
+        fn info(&self) -> &SourceInfo {
+            &self.info
+        }
+        fn paths(&self) -> Result<Vec<String>, SourceError> {
+            Ok(vec!["art/model.mdx".into()])
+        }
+        fn read(&self, _m: &str) -> Result<Option<SourceContent>, SourceError> {
+            *self.reads.lock().unwrap() += 1;
+            Ok(Some(SourceContent {
+                bytes: b"selected".to_vec(),
+                declared_length: 8,
+                locator: "art/model.mdx".into(),
+            }))
+        }
+        fn read_bounded(
+            &self,
+            member: &str,
+            limit: u64,
+        ) -> Result<Option<SourceContent>, SourceError> {
+            if limit < 8 {
+                return Err(SourceError::Limit {
+                    requested: 8,
+                    limit,
+                });
+            }
+            self.read(member)
+        }
+    }
+
+    let reads = Arc::new(Mutex::new(0usize));
+    let mode: GameMode = "1.29b-tft-vanilla-vanilla".parse().unwrap();
+    let reader = Resolver::new(
+        mode,
+        None,
+        vec![ArchiveLayer {
+            priority: 1,
+            source: Box::new(CountingSource {
+                info: SourceInfo {
+                    id: "counting".into(),
+                    kind: LayerKind::Mpq,
+                    origin: "synthetic".into(),
+                    version: None,
+                },
+                reads: Arc::clone(&reads),
+            }),
+        }],
+    )
+    .unwrap();
+    assert_eq!(reader.preload_bounded("art/model.mdx", 8).unwrap(), 8);
+    assert_eq!(reader.preload_bounded("art/model.mdx", 8).unwrap(), 8);
+    assert_eq!(
+        *reads.lock().unwrap(),
+        1,
+        "the second preload must serve the retained bytes, not re-extract"
+    );
+    assert!(reader.preload_bounded("art/model.mdx", 7).is_err());
+}

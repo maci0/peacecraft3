@@ -316,6 +316,15 @@ impl Resolver {
     /// A new archive entry is refused if it would exceed the shared cache limit
     /// of 4,096 entries or 128 MiB of decoded bytes.
     pub fn preload_bounded(&self, value: &str, limit: u64) -> Result<usize, Error> {
+        // Fast path: a retained winner already satisfies the limit, so no
+        // re-extraction is needed to learn its length.
+        if let Ok(asset_path) = AssetPath::new(value)
+            && let Ok(cache) = self.preloaded.lock()
+            && let Some(asset) = cache.entries.get(&asset_path)
+            && (asset.provenance.byte_length <= limit)
+        {
+            return Ok(asset.bytes.len());
+        }
         let asset = self.resolve_bounded(value, limit)?;
         let bytes = asset.bytes.len();
         if asset.provenance.archive_priority.is_none() {
@@ -328,10 +337,7 @@ impl Resolver {
         if !cache.entries.contains_key(&asset.path) {
             // Application memory ceilings, unrelated to authored preload timeouts.
             if cache.entries.len() >= 4096
-                || cache
-                    .bytes
-                    .checked_add(bytes)
-                    .is_none_or(|n| n > 128 << 20)
+                || cache.bytes.checked_add(bytes).is_none_or(|n| n > 128 << 20)
             {
                 return Err(Error::PreloadCache(
                     "asset count or retained byte budget exceeded",
