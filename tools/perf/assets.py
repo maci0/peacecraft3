@@ -596,19 +596,12 @@ def command_compare(args: argparse.Namespace) -> int:
         for failure in env_failures:
             print(f"FAIL {failure}", file=sys.stderr)
         return 1
-    before_document = before_doc
-    after_document = after_doc
+    # Environment and threads were already refused above when missing or
+    # differing; comparing them again here could never fire.
     before = {r["workload"]: r for r in before_doc["results"]}
     after = {r["workload"]: r for r in after_doc["results"]}
     failures: list[str] = []
-    for field in ("rustc", "perf", "profile", "host_target_level"):
-        old_env = before_document.get("environment", {}).get(field)
-        new_env = after_document.get("environment", {}).get(field)
-        if old_env != new_env:
-            failures.append(f"environment {field} differs ({old_env!r} != {new_env!r}), not a comparison")
-    if before_document.get("threads") != after_document.get("threads"):
-        failures.append("threads differ, not a comparison")
-    if len(before_document["results"]) != len(before) or len(after_document["results"]) != len(after):
+    if len(before_doc["results"]) != len(before) or len(after_doc["results"]) != len(after):
         failures.append("duplicate workload in a result file, not a comparison")
     # Duplicates collapsed above would silently drop later records: refuse
     # before printing a table that reads as a full comparison.
