@@ -189,8 +189,8 @@ async function run() {
   const requests=[],responses=[],blocked=[],errors=[],sockets=[],logs=[],steps=[],captures=[];
   let page, failure, lastState, passed=false;
   async function poll(check, why) {
-    const end = Date.now()+120000;
-    while (Date.now()<end) {
+    const end = performance.now()+120000;
+    while (performance.now()<end) {
       assert.deepEqual(errors,[]); assert.deepEqual(sockets,[]);
       assert(!logs.some(m => /Caught rendering error|Quitting application due to|Attachments have differing sizes/.test(m.text)), 'Renderer stopped');
       if (await check()) return; await new Promise(r => setTimeout(r,100));

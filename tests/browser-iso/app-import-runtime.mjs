@@ -440,7 +440,7 @@ async function captureFps(page, name, visible) {
   const recognized = /\bFPS\b/.test(stdout); assert.equal(recognized, visible, `${name}: rendered F6 glyph visibility mismatch: ${stdout}`);
   return { name, visible, recognized, ocr: stdout, capture, roi, limitation: 'Readable FPS glyph and preserved toggle state; exact font-handle identity remains source/ECS proof' };
 }
-async function poll(predicate, message) { const deadline = Date.now() + 120000; while (!predicate()) { if (Date.now() > deadline) throw Error(message); await new Promise(r => setTimeout(r, 250)); } }
+async function poll(predicate, message) { const deadline = performance.now() + 120000; while (!predicate()) { if (performance.now() > deadline) throw Error(message); await new Promise(r => setTimeout(r, 250)); } }
 async function clickAuthoredEntry(page, fixture) {
   const f = frames(fixture.frameText), [vw, vh] = fixture.frameUnits;
   const points = { TOPLEFT: [0, 1], TOP: [.5, 1], TOPRIGHT: [1, 1], LEFT: [0, .5], CENTER: [.5, .5], RIGHT: [1, .5], BOTTOMLEFT: [0, 0], BOTTOM: [.5, 0], BOTTOMRIGHT: [1, 0] };

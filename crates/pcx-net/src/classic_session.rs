@@ -453,7 +453,8 @@ impl ClassicLobby {
                 player.lagging_since_ms = Some(now_ms - silent);
                 lagged.push(LagEntry {
                     pid: player.pid,
-                    elapsed_ms: silent as u32,
+                    // Wire field is u32 ms (~49.7 days); saturate, never wrap.
+                    elapsed_ms: u32::try_from(silent).unwrap_or(u32::MAX),
                 });
             }
         }
@@ -708,5 +709,58 @@ impl RealmSession {
     /// Retained logon type, if any.
     pub fn logon_type(&self) -> Option<[u8; 4]> {
         self.logon_type
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lag_elapsed_saturates_at_wire_max_instead_of_wrapping() {
+        let timing = TimingPolicy {
+            peer_timeout_ms: u64::MAX,
+            lag_threshold_ms: 10_000,
+            ..TimingPolicy::default()
+        };
+        let mut lobby = ClassicLobby::new(
+            NegotiatedBuild {
+                edition: "roc".into(),
+                version: "1.29b".into(),
+            },
+            NegotiatedMap {
+                protocol_path: b"Maps\\test.w3m".to_vec(),
+                fingerprints: Fingerprints {
+                    size: 1,
+                    crc32: 0,
+                    xoro: 0,
+                    sha1: [0; 20],
+                },
+            },
+            7,
+            9,
+            8,
+            timing,
+        );
+        let req = IncomingJoin {
+            host_counter: 7,
+            entry_key: 9,
+            unknown: 0,
+            listen_port: 6112,
+            peer_key: 42,
+            player_name: b"peer",
+            address_tail: &[0; 10],
+        };
+        let pid = lobby.join(&req, 0).unwrap();
+        let events = lobby.poll(u64::from(u32::MAX) + 5_000, 1);
+        assert!(
+            events.contains(&LobbyEvent::LagStarted {
+                entries: vec![LagEntry {
+                    pid,
+                    elapsed_ms: u32::MAX,
+                }],
+            }),
+            "expected saturated lag entry, got {events:?}"
+        );
     }
 }

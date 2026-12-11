@@ -205,9 +205,9 @@ try {
     await page.waitForFunction(() => peacecraft3.active_local_menu_edition() === 'tft');
     await page.waitForFunction(() => document.querySelector('#launcher-canvas').width > 0);
     const expectedScene = `Original menu background: ${fixture.expectedScene.geosets} geosets, ${fixture.expectedScene.paths.length} textures, ${fixture.expectedScene.duration} ms loop; missing []`;
-    const deadline = Date.now() + 120000;
+    const deadline = performance.now() + 120000;
     while (!logs.some(l => l.includes(expectedScene))) {
-      assert(Date.now() < deadline, 'original scene did not rebuild');
+      assert(performance.now() < deadline, 'original scene did not rebuild');
       await page.waitForTimeout(250);
     }
     for (const label of fixture.labels) {
