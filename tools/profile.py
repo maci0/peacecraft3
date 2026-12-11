@@ -69,6 +69,33 @@ def capture_verdict(app_returncode, before, after):
     return 0 if new_captures(before, after) else 1
 
 
+def new_rocm_output(before, after):
+    """True when rocpd output appeared or changed with non-zero size.
+
+    A clean exit that wrote nothing (or only zero-byte files) under the
+    rocm directory is a failed capture, never an empty-but-successful
+    trace: an empty trace must not read as an idle GPU."""
+    return any(before.get(path) != value and value[1] > 0
+               for path, value in after.items())
+
+
+def snapshot_rocm(directory):
+    """Map every file under `directory` to (mtime, size); missing dir is {}."""
+    root = Path(directory)
+    files = {}
+    if not root.exists():
+        return files
+    for path in root.rglob('*'):
+        if not path.is_file():
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        files[str(path)] = (stat.st_mtime, stat.st_size)
+    return files
+
+
 def doctor():
     tools = {name: locate(name) for name in
              ['perf', 'valgrind', 'rocprofv3', 'rocpd', 'vulkaninfo', 'RadeonGPUProfiler', 'RGP']}
@@ -126,10 +153,16 @@ def main():
         tool = locate('rocprofv3')
         if not tool:
             parser.error('rocprofv3 is not installed')
+        rocprof_before = snapshot_rocm(OUTPUT / 'rocm')
         command = [tool, '--sys-trace', '--output-format', 'rocpd',
                    '--output-directory', str(OUTPUT / 'rocm'), '--', *command]
         print('HIP/HSA compute trace, not a wgpu Vulkan graphics trace.', flush=True)
     returncode = subprocess.run(command, env=environment, cwd=ROOT).returncode
+    if args.mode == 'rocprof' and returncode == 0:
+        if not new_rocm_output(rocprof_before, snapshot_rocm(OUTPUT / 'rocm')):
+            print('app exited cleanly but rocpd wrote no output under '
+                  f'{OUTPUT / "rocm"}; not a successful capture', file=sys.stderr)
+            return 1
     if args.mode == 'gpu':
         after = await_captures(gpu_before, '/tmp') if returncode == 0 else snapshot_captures('/tmp')
         verdict = capture_verdict(returncode, gpu_before, after)

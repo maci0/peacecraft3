@@ -778,6 +778,11 @@ pub(super) fn adapter_identity(world: &World) -> Option<serde_json::Value> {
             "driver": info.driver,
             "driver_info": info.driver_info,
             "device_pci_bus_id": info.device_pci_bus_id,
+            // Clock level is never claimed from the adapter alone; record
+            // it explicitly so no reader mistakes an unkeyed figure for a
+            // pinned-clock comparison. Read clocks before/after a run and
+            // store them beside this object when they are taken.
+            "gpu_clocks": "not-read",
         })
     })
 }

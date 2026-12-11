@@ -85,6 +85,29 @@ class CaptureVerdictTests(unittest.TestCase):
     def test_app_failure_stays_failure_even_with_capture(self):
         self.assertEqual(profile.capture_verdict(3, {}, {'/tmp/a.rgp': (1.0, 10)}), 3)
 
+    def test_new_rocm_output_requires_nonempty_new_or_changed_file(self):
+        self.assertFalse(profile.new_rocm_output({}, {}))
+        self.assertFalse(profile.new_rocm_output({}, {'/rocm/a': (1.0, 0)}))
+        self.assertFalse(profile.new_rocm_output(
+            {'/rocm/a': (1.0, 10)}, {'/rocm/a': (1.0, 10)}))
+        self.assertTrue(profile.new_rocm_output({}, {'/rocm/a': (1.0, 10)}))
+        self.assertTrue(profile.new_rocm_output(
+            {'/rocm/a': (1.0, 10)}, {'/rocm/a': (2.0, 10)}))
+        self.assertTrue(profile.new_rocm_output(
+            {'/rocm/a': (1.0, 10)}, {'/rocm/a': (1.0, 10), '/rocm/b': (1.0, 5)}))
+
+    def test_snapshot_rocm_of_missing_directory_is_empty(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(profile.snapshot_rocm(Path(tmp) / 'missing'), {})
+            nested = Path(tmp) / 'rocm' / 'sub'
+            nested.mkdir(parents=True)
+            (nested / 'a.bin').write_bytes(b'x')
+            (Path(tmp) / 'rocm' / 'empty').write_bytes(b'')
+            snapshot = profile.snapshot_rocm(Path(tmp) / 'rocm')
+            self.assertEqual(len(snapshot), 2)
+            self.assertTrue(profile.new_rocm_output({}, snapshot))
+
     def test_doctor_source_does_not_probe_vulkaninfo(self):
         source = Path(__file__).with_name('profile.py').read_text()
         self.assertNotIn("probe([tools['vulkaninfo']", source)
