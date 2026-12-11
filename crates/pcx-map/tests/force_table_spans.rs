@@ -2,6 +2,26 @@ use pcx_map::{MapInfo, info::parse_info};
 mod player_fixtures {
     use pcx_map::MapInfo;
 
+    /// Expected `.w3i` decode: valid UTF-8 kept, else windows-1252.
+    pub fn expected_decode(bytes: &[u8]) -> String {
+        if let Ok(s) = std::str::from_utf8(bytes) {
+            return s.to_owned();
+        }
+        const HIGH: [char; 32] = [
+            '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+            '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
+            '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+            '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+        ];
+        bytes
+            .iter()
+            .map(|&b| match b {
+                0x80..=0x9F => HIGH[(b - 0x80) as usize],
+                _ => b as char,
+            })
+            .collect()
+    }
+
     pub struct Fixture {
         pub bytes: Vec<u8>,
         pub count_at: usize,
@@ -98,7 +118,7 @@ mod player_fixtures {
             assert_eq!(player.race, 0x50607080);
             assert_eq!(player.start_point, 99);
             assert_eq!(player.colour, 17);
-            assert_eq!(player.name, String::from_utf8_lossy(name));
+            assert_eq!(player.name, expected_decode(name));
             assert_eq!((player.start_x, player.start_y), (-1.25, 9.5));
             assert_eq!(
                 (player.ally_priorities, player.ally_mask),
@@ -181,11 +201,11 @@ fn assert_fields(info: &MapInfo, input: &Fixture, force_names: &[&[u8]], table_n
     for (index, (record, name)) in info.forces.iter().zip(force_names).enumerate() {
         assert_eq!(record.flags, 0xaabb0000 + index as u32);
         assert_eq!(record.mask, 0x80000000 + index as u32);
-        assert_eq!(record.name, String::from_utf8_lossy(name));
+        assert_eq!(record.name, player_fixtures::expected_decode(name));
     }
     for (index, (record, name)) in info.table_lists.iter().zip(table_names).enumerate() {
         assert_eq!(record.id, 70 + index as u32);
-        assert_eq!(record.name, String::from_utf8_lossy(name));
+        assert_eq!(record.name, player_fixtures::expected_decode(name));
         assert_eq!(record.first, [11, 12]);
         assert_eq!(record.second.len(), 1);
         assert_eq!(record.second[0].id, 17);
@@ -194,7 +214,7 @@ fn assert_fields(info: &MapInfo, input: &Fixture, force_names: &[&[u8]], table_n
     assert_eq!(info.start_locations, [[9, 8, 7, 6]]);
     assert_eq!(info.pairs, [[5, 4]]);
     if info.version() == 25 {
-        assert_eq!(info.item_tables[0].name, "�");
+        assert_eq!(info.item_tables[0].name, "ÿ");
         assert_eq!(info.item_tables[0].sets, [vec![[31, 32]]]);
     }
 }
@@ -215,7 +235,7 @@ fn force_spans_use_authored_name_bytes() {
     }
 }
 #[test]
-fn table_spans_include_nested_words_without_lossy_name_expansion() {
+fn table_spans_include_nested_words_without_codepage_name_expansion() {
     for version in [18, 25] {
         let names: &[&[u8]] = &[b"\xe2\x82", b"\xf0\x9f\x8c\x8d"];
         let input = fixture(version, &[], names);

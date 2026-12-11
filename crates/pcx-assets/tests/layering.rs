@@ -636,10 +636,11 @@ fn reserved_index_aliases_and_replaced_root_are_refused() {
     use std::os::unix::fs::symlink;
     let aliases = Directory::new();
     aliases.put("INDEX.JSON", b"alias fixture");
-    assert!(matches!(
-        OverrideDirectory::open(&aliases.0, "user", None),
-        Err(Error::ReservedPath { .. })
-    ));
+    // Case-alias of the reserved metadata name: recognized as generated
+    // metadata and skipped, never mounted as an asset (on a case-insensitive
+    // filesystem it would alias the real index.json written by write_index).
+    let opened = OverrideDirectory::open(&aliases.0, "user", None).unwrap();
+    assert_eq!(opened.paths().count(), 0);
 
     let directory = Directory::new();
     directory.put("root/asset", b"fixture");

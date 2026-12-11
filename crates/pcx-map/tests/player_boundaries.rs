@@ -5,6 +5,27 @@ use pcx_map::{
 mod fixtures {
     use pcx_map::MapInfo;
 
+    /// Expected `.w3i` decode: valid UTF-8 kept, else windows-1252 (the
+    /// ANSI codepage the original game writes).
+    pub fn expected_decode(bytes: &[u8]) -> String {
+        if let Ok(s) = std::str::from_utf8(bytes) {
+            return s.to_owned();
+        }
+        const HIGH: [char; 32] = [
+            '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+            '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
+            '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+            '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+        ];
+        bytes
+            .iter()
+            .map(|&b| match b {
+                0x80..=0x9F => HIGH[(b - 0x80) as usize],
+                _ => b as char,
+            })
+            .collect()
+    }
+
     pub struct Fixture {
         pub bytes: Vec<u8>,
         pub count_at: usize,
@@ -101,7 +122,7 @@ mod fixtures {
             assert_eq!(player.race, 0x50607080);
             assert_eq!(player.start_point, 99);
             assert_eq!(player.colour, 17);
-            assert_eq!(player.name, String::from_utf8_lossy(name));
+            assert_eq!(player.name, expected_decode(name));
             assert_eq!((player.start_x, player.start_y), (-1.25, 9.5));
             assert_eq!(
                 (player.ally_priorities, player.ally_mask),
@@ -113,7 +134,7 @@ mod fixtures {
 use fixtures::{assert_retained, fixture};
 
 #[test]
-fn authored_player_spans_survive_lossy_name_decoding() {
+fn authored_player_spans_survive_codepage_name_decoding() {
     for version in [18, 25] {
         let names: &[&[u8]] = &[b"\xff", b"\xc3\xa9", b"\xe2\x82", b""];
         let input = fixture(version, names);

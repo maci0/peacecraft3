@@ -6,6 +6,10 @@ export class ArcError extends Error {
   }
 }
 const fail = (code, message, offset) => { throw new ArcError(code, message, offset); };
+// ASCII-only fold + NFC, matching foldMemberPath in engine-member.js and the
+// Rust AssetPath identity: full toLowerCase() folds Ä→ä here while Rust
+// keeps them distinct, splitting one member into two identities.
+export const foldArcPath = path => String(path).normalize('NFC').replace(/[A-Z]/g, c => c.toLowerCase());
 export const DEFAULT_LIMITS = Object.freeze({ controlBytes: 8 * 1024 * 1024, dictionaryBytes: 128 * 1024 * 1024,
   entries: 100000, blocks: 10000, stringBytes: 4096, iterations: 1000000, decodedBlockBytes: 2 * 1024 * 1024 * 1024 });
 export function checkedLimits(overrides = {}) {
@@ -205,7 +209,7 @@ export function parseDirectory(bytes, directoryOffset, archiveSize, options = {}
     let originalSize = 0;
     for (let j = 0; j < fileCounts[i]; j++, at++) {
       if (dirNumbers[at] >= dirs.length || flags[at] > 1) fail('ARC_DIRECTORY', 'invalid directory index/flag');
-      const path = safePath(dirs[dirNumbers[at]], names[at]), normalized = path.replaceAll('\\', '/').toLowerCase();
+      const path = safePath(dirs[dirNumbers[at]], names[at]), normalized = foldArcPath(path.replaceAll('\\', '/'));
       if (paths.has(normalized)) fail('ARC_AMBIGUOUS_PATH', 'duplicate member path'); paths.add(normalized);
       const file = { path, size: sizes[at], crc: crcs[at], time: times[at], directory: Boolean(flags[at]), block: i, decodedOffset: originalSize };
       if (file.directory && file.size) fail('ARC_DIRECTORY', 'directory has nonzero payload size');

@@ -10,6 +10,7 @@ description = "MPQ archive reader for Warcraft III assets"
 profile-cpu = ["dep:tracing"]
 
 [dependencies]
+unicode-normalization = "0.1.26"
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }
 flate2.workspace = true

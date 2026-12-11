@@ -212,7 +212,10 @@ impl OverrideDirectory {
                     location: file.clone(),
                 })?;
                 if relative.components().count() == 1
-                    && (original == "index.json" || original.starts_with(".pcx-assets-index-"))
+                    && (original.eq_ignore_ascii_case("index.json")
+                        || original
+                            .get(..18)
+                            .is_some_and(|p| p.eq_ignore_ascii_case(".pcx-assets-index-")))
                 {
                     if !metadata.is_file() {
                         return Err(Error::UnsafeEntry {

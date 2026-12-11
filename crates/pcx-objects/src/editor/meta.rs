@@ -239,7 +239,7 @@ impl FieldDef {
             let kind = FieldKind::of(&declared);
             let source = if slk.eq_ignore_ascii_case("profile") {
                 FieldSource::Profile {
-                    key: field.to_lowercase(),
+                    key: field.to_ascii_lowercase(),
                     index,
                     // Filled in by the pass below, once every row of this
                     // table has been read.

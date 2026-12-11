@@ -412,7 +412,7 @@ impl Editor {
             if let Some(c) = column {
                 for r in t.data_rows() {
                     if let Some(v) = r.get(c) {
-                        m.entry(v.to_lowercase()).or_insert(r.index());
+                        m.entry(v.to_ascii_lowercase()).or_insert(r.index());
                         spelled.push(v.to_string());
                     }
                 }
@@ -679,7 +679,7 @@ pub struct ProfileSection {
 impl ProfileSection {
     fn put(&mut self, key: &str, value: &str, file: &str) {
         use std::collections::btree_map::Entry;
-        match self.keys.entry(key.to_lowercase()) {
+        match self.keys.entry(key.to_ascii_lowercase()) {
             Entry::Occupied(mut entry) => entry.get_mut().push(value.to_string()),
             Entry::Vacant(entry) => {
                 let k = entry.key().clone();
@@ -753,7 +753,7 @@ fn parse_txt(
         if let Some(rest) = t.strip_prefix('[') {
             match rest.find(']') {
                 Some(end) => {
-                    current = rest[..end].trim().to_lowercase();
+                    current = rest[..end].trim().to_ascii_lowercase();
                     profiles.entry(current.clone()).or_default();
                 }
                 None => continue,
@@ -771,7 +771,7 @@ fn parse_txt(
             .strip_prefix('"')
             .and_then(|r| r.strip_suffix('"'))
             .unwrap_or(raw);
-        let k = key.to_lowercase();
+        let k = key.to_ascii_lowercase();
         keys_seen.insert(k.clone());
         let section = profiles.get_mut(&current).expect("section exists");
         let before = section.values(&k).first().cloned();
@@ -793,7 +793,7 @@ fn get_lower<'a, V>(map: &'a BTreeMap<String, V>, key: &str) -> Option<&'a V> {
     if key.is_ascii() && key.bytes().all(|b| !b.is_ascii_uppercase()) {
         return map.get(key);
     }
-    map.get(&key.to_lowercase())
+    map.get(&key.to_ascii_lowercase())
 }
 
 pub mod ally_color;

@@ -2,7 +2,7 @@ import { discoverIso, sliceIsoFile } from '../iso.js';
 import { directEngineFile, demandedModule, checkedMemberPath, beginClientImport, stageClientSources } from './engine-member.js';
 
 export function defaultIsoCandidates(candidates) {
-  const names = candidates.map(candidate => candidate.path.split(/[\\/:]/).at(-1).replace(/;\d+$/, '').toLowerCase());
+  const names = candidates.map(candidate => candidate.path.split(/[\\/:]/).at(-1).replace(/;\d+$/, '').normalize('NFC').replace(/[A-Z]/g, c => c.toLowerCase()));
   const bases = candidates.filter((_, index) => names[index] === 'war3.mpq');
   if (bases.length !== 1 || bases[0].archiveSize > 512 * 1024 * 1024) return [];
   return bases;

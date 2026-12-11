@@ -16,6 +16,14 @@
 //! `3` for the table keys. Confirmed by the shipped archives: `hash_bytes(b"(hash table)", 3)`
 //! and `hash_bytes(b"(block table)", 3)` produce exactly the keys that decrypt their
 //! tables into self-consistent contents.
+//!
+//! Text paths are NFC-normalized before hashing (see `prepare_key`): an
+//! NFD spelling from a macOS filesystem (`Cafe\u{301}.mdx`) must hash like
+//! the NFC spelling stored in archives (`Caf\u{e9}.mdx`), matching
+//! `pcx_assets::AssetPath`. Pure-ASCII paths stay on the zero-allocation
+//! fast path.
+
+use unicode_normalization::UnicodeNormalization;
 
 use crate::crypt::{TABLE_ENTRIES, table};
 
@@ -98,10 +106,25 @@ fn hash_all(bytes: &[u8]) -> (u32, u32, u32) {
     (s1[0], s1[1], s1[2])
 }
 
+/// NFC-normalize `name` when needed; borrow unchanged otherwise.
+///
+/// ASCII input (the overwhelmingly common MPQ case) and already-NFC input
+/// allocate nothing, preserving the allocation-free lookup contract.
+fn nfc_borrowed(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.is_ascii() || unicode_normalization::is_nfc(name) {
+        std::borrow::Cow::Borrowed(name)
+    } else {
+        std::borrow::Cow::Owned(name.nfc().collect())
+    }
+}
+
 /// Hash a path. MPQ names are ASCII and case-insensitive; the path separator is
 /// normalised to `\` before hashing because that is what WC3 stores internally.
+/// Non-ASCII names are NFC-normalized first so NFD and NFC spellings of the
+/// same path hash identically.
 pub fn hash_string(name: &str) -> HashResult {
-    let (_, name1, name2) = hash_all(name.as_bytes());
+    let nfc = nfc_borrowed(name);
+    let (_, name1, name2) = hash_all(nfc.as_bytes());
     HashResult { name1, name2 }
 }
 
@@ -117,7 +140,8 @@ pub fn hash_string_both(name: &str) -> (u32, u32) {
 /// Panics when `entries == 0`.
 pub fn start_slot(name: &str, entries: usize) -> usize {
     assert!(entries > 0, "start_slot requires at least one entry");
-    (hash_normalized(name.as_bytes(), SEED_INDEX) as usize) % entries
+    let nfc = nfc_borrowed(name);
+    (hash_normalized(nfc.as_bytes(), SEED_INDEX) as usize) % entries
 }
 
 /// Start slot for a lookup whose `(name1, name2)` are already known, plus those
@@ -127,7 +151,8 @@ pub fn start_slot_and_hashes(name: &str, entries: usize) -> (usize, u32, u32) {
         entries > 0,
         "start_slot_and_hashes requires at least one entry"
     );
-    let (index, name1, name2) = hash_all(name.as_bytes());
+    let nfc = nfc_borrowed(name);
+    let (index, name1, name2) = hash_all(nfc.as_bytes());
     ((index as usize) % entries, name1, name2)
 }
 
@@ -156,6 +181,18 @@ mod tests {
     #[test]
     fn hashing_is_case_insensitive() {
         assert_eq!(hash_string("FOOTMAN.MDL"), hash_string("footman.mdl"));
+    }
+
+    #[test]
+    fn nfd_and_nfc_spellings_hash_identically() {
+        let nfd = "units\\Cafe\u{301}.mdl";
+        let nfc = "units\\Caf\u{e9}.mdl";
+        assert_eq!(hash_string(nfd), hash_string(nfc));
+        assert_eq!(start_slot(nfd, 1024), start_slot(nfc, 1024));
+        assert_eq!(
+            start_slot_and_hashes(nfd, 1024),
+            start_slot_and_hashes(nfc, 1024)
+        );
     }
 
     #[test]

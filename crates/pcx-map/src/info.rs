@@ -440,6 +440,34 @@ pub const VERSION_TABLE_LIST_7: u32 = 7;
 /// Version gate for section C.
 pub const VERSION_TABLE_LIST_12: u32 = 0x0c;
 
+/// Decode a NUL-terminated `.w3i` string field.
+///
+/// The original game is a Win32 ANSI build: its strings are system-codepage
+/// bytes (windows-1252 on Western installs), not UTF-8. Valid UTF-8 is kept
+/// as-is (modern editors write it); otherwise bytes decode as windows-1252,
+/// so `Caf\xe9` yields `Café` instead of the U+FFFD-mangled `Caf�` that
+/// `from_utf8_lossy` produced. Bytes 0x80..=0x9F use the windows-1252
+/// printable mapping; the five undefined slots (0x81, 0x8D, 0x8F, 0x90,
+/// 0x9D) map to the C1 control of the same value, matching WHATWG decoding.
+fn decode_w3i_string(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_owned();
+    }
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+        '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
+        '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => HIGH[(b - 0x80) as usize],
+            _ => b as char,
+        })
+        .collect()
+}
+
 /// Why a framing relation failed.
 ///
 /// Written out so a failure names the field and the offset, not just "bad".
@@ -552,7 +580,7 @@ impl<'a> Cursor<'a> {
             }));
         };
         self.at = start + nul + 1;
-        Ok(String::from_utf8_lossy(&self.data[start..start + nul]).into_owned())
+        Ok(decode_w3i_string(&self.data[start..start + nul]))
     }
 }
 
@@ -1048,6 +1076,14 @@ mod tests {
     use super::*;
     use crate::{MAP_ARCHIVE_OFFSET, Map};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn w3i_string_decode_keeps_utf8_and_transcodes_windows1252() {
+        assert_eq!(decode_w3i_string("Café".as_bytes()), "Café");
+        assert_eq!(decode_w3i_string(b"Caf\xe9"), "Café");
+        assert_eq!(decode_w3i_string(&[0x93, 0x94]), "\u{201C}\u{201D}");
+        assert_eq!(decode_w3i_string(b"plain"), "plain");
+    }
 
     fn workspace() -> PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

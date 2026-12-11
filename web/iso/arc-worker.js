@@ -62,7 +62,7 @@ async function inspect({ iso, discovery }, signal) {
     sources.push({ entry, blob, archive, password: binding.password });
     for (let memberIndex = 0; memberIndex < archive.files.length; memberIndex++) {
       const member = archive.files[memberIndex];
-      if (member.directory || !member.path.toLowerCase().endsWith('.mpq')) continue;
+      if (member.directory || !member.path.normalize('NFC').replace(/[A-Z]/g, c => c.toLowerCase()).endsWith('.mpq')) continue;
       candidates.push({ id: `${sourceIndex}:${memberIndex}`, path: `${entry.path}::${member.path}`, archiveSize: member.size,
         validation: 'directory-only', source: 'stored base files before language patches' });
     }

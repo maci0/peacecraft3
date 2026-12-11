@@ -4409,6 +4409,7 @@ dependencies = [
  "implode",
  "thiserror 2.0.21",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

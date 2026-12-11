@@ -23,7 +23,7 @@ function isClientImageFile(file) {
   const name = typeof file?.name === 'string' ? file.name : '';
   const dot = name.lastIndexOf('.');
   if (dot < 0) return false;
-  const suffix = name.slice(dot + 1).toLowerCase();
+  const suffix = name.slice(dot + 1).replace(/[A-Z]/g, c => c.toLowerCase());
   return suffix === 'exe' || suffix === 'dll';
 }
 
@@ -94,7 +94,7 @@ export async function importLocalArchives(files, api, options = {}) {
     options.onClientModuleRequest?.(request);
     if (options.clientModuleFile) {
       if (!image || request?.status !== 'available') throw new Error('Auxiliary module requires its supported main in the same selection');
-      if (options.clientModuleFile.name.toLowerCase() !== request.module_name.toLowerCase()) throw new Error('Auxiliary filename does not match the main import descriptor');
+      if (options.clientModuleFile.name.normalize('NFC').replace(/[A-Z]/g, c => c.toLowerCase()) !== String(request.module_name).normalize('NFC').replace(/[A-Z]/g, c => c.toLowerCase())) throw new Error('Auxiliary filename does not match the main import descriptor');
       module = await readClientFile(options.clientModuleFile, signal);
     }
     signal?.throwIfAborted();
