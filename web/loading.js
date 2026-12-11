@@ -54,7 +54,7 @@ export function createLoadingProgress({ progressId, statusId, root = globalThis.
       if (progress) progress.hidden = false;
       const validLoaded = Number.isSafeInteger(loadedBytes) && loadedBytes >= 0;
       const knownTotal = totalReliable && validLoaded && Number.isSafeInteger(totalBytes) && totalBytes > 0 && loadedBytes <= totalBytes;
-      let message = phase ?? 'Loading';
+      let message = phase ?? 'Working locally';
       if (knownTotal) {
         if (progress) { progress.max = totalBytes; progress.value = loadedBytes; }
         message += `: ${Math.floor(loadedBytes / totalBytes * 100)}% (${loadedBytes.toLocaleString()} / ${totalBytes.toLocaleString()} bytes)`;
@@ -64,16 +64,16 @@ export function createLoadingProgress({ progressId, statusId, root = globalThis.
       }
       describe(message, 'loading');
     },
-    complete(message = 'Complete') {
+    complete(message = 'Done. Local files are unchanged.') {
       if (progress) { progress.hidden = false; progress.max = 1; progress.value = 1; }
       describe(message, 'complete');
     },
-    error(message = 'Loading failed') {
+    error(message = 'Local work failed; loaded assets are unchanged.') {
       indeterminate();
       if (progress) progress.hidden = true;
       describe(message, 'error');
     },
-    reset(message = 'Waiting for local files') {
+    reset(message = 'Waiting for a local ISO or archive.') {
       indeterminate();
       if (progress) progress.hidden = true;
       describe(message, 'idle');

@@ -58,6 +58,18 @@ test('initialization, completion, failure and reset clear prior phase state', ()
   assert.equal(status.textContent, 'Select another ISO');
 });
 
+test('default status copy names the local-file workflow, not a generic loader', () => {
+  const { status, ui } = fixture();
+  ui.update();
+  assert.equal(status.textContent, 'Working locally');
+  ui.complete();
+  assert.equal(status.textContent, 'Done. Local files are unchanged.');
+  ui.error();
+  assert.equal(status.textContent, 'Local work failed; loaded assets are unchanged.');
+  ui.reset();
+  assert.equal(status.textContent, 'Waiting for a local ISO or archive.');
+});
+
 test('non-demo callers with absent DOM or missing progress controls are harmless', () => {
   for (const root of [undefined, { getElementById: () => null }]) {
     const ui = createLoadingProgress({ progressId: 'none', statusId: 'none', root });

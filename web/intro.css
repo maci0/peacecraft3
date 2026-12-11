@@ -17,4 +17,19 @@
   object-fit: contain;
   background: #000;
 }
-.intro-skip { flex: none; min-height: 2.875rem; }
+/* The skip button rides inside the stage on both entry pages, which each
+   style their own buttons: the ink launcher (web/index.html) and the
+   parchment demo (web/demo.html). Carry that gold-on-ink treatment here so
+   the button keeps the product identity instead of the browser default. */
+.intro-skip {
+  flex: none;
+  min-height: 2.875rem;
+  padding: .6rem 1rem;
+  font: inherit;
+  color: #fcd313;
+  background: #101214;
+  border: 1px solid #655738;
+  cursor: pointer;
+}
+.intro-skip:hover { color: #fff8ce; border-color: #fcd313; }
+.intro-skip:focus-visible { outline: 2px solid #fcd313; outline-offset: 4px; }

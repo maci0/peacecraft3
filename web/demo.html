@@ -37,7 +37,6 @@
   --stage-bg: #06090c;
   --stage-text: #e8dcbb;
   --stage-dim: #b8a888;
-  --stage-dim-hover: #d9c9a0;
   --error: #9c2b12;
   --error-on-stage: #ffb27a;
   font: 16px/1.55 Georgia, 'Times New Roman', serif;
@@ -50,8 +49,8 @@ header { max-width: 72ch; margin: 0 auto 2.5rem; }
 .configuration-panel,
 footer,
 .preview-heading { width: min(100% - 2rem, 72rem); margin-inline: auto; }
+h1 { margin: 0; }
 .brand-mark { display: block; width: min(34rem, 100%); height: auto; margin: 0 0 1.25rem; }
-h1 { margin: 0; font-size: clamp(2rem, 4.5vw, 3.25rem); line-height: 1.12; }
 h2 { margin: 0 0 .65rem; font-size: 1.5rem; line-height: 1.25; }
 p { margin: .65rem 0 1.25rem; max-width: 72ch; }
 .lead { margin: 1rem 0; font-size: 1.25rem; line-height: 1.4; }
@@ -96,7 +95,7 @@ pre { font-size: .8rem; }
 #stage:fullscreen { width: 100vw; height: 100vh; }
 footer { margin-top: 1.5rem; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
-::selection { background: #796225; color: #fff7dc; }
+::selection { background: var(--accent); color: var(--accent-fill); }
 * { scrollbar-color: var(--secondary) var(--paper); scrollbar-width: thin; }
 .skip { position: absolute; top: .75rem; left: 1rem; padding: .5rem; background: var(--paper); color: var(--accent); transform: translateY(-180%); }
 .skip:focus { transform: translateY(0); }
@@ -132,8 +131,7 @@ footer { margin-top: 1.5rem; }
   <a class="skip" href="#iso">Skip to ISO selection</a>
   <main>
     <header>
-      <img class="brand-mark" src="./brand/logo-720.png" alt="PeaceCraft III" width="720" height="239">
-      <h1>PeaceCraft III</h1>
+      <h1><img class="brand-mark" src="./brand/logo-720.png" alt="PeaceCraft III" width="720" height="239"></h1>
       <p class="lead">Your files, your drive. The menu on this page is drawn from the archives you import.</p>
       <p>This is a partial menu demo, not a playable game. The site includes no original game artwork, fonts, music or movies.</p>
       <div class="loading-block">

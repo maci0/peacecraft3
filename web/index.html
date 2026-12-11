@@ -3,8 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <title>PeaceCraft III launcher</title>
+    <!-- Brand mark and palette derive from docs/branding/peacecraft3-logo.png
+         and web/demo.html; regenerate derivatives with
+         tools/derive-brand-assets.py. Never hand-pick a replacement. -->
     <link rel="icon" type="image/png" sizes="32x32" href="./brand/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="./brand/favicon-180.png" />
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="PeaceCraft III launcher">
+    <meta property="og:description" content="The local PeaceCraft III launcher. Open your Warcraft III MPQ files in this browser; archives stay on this device.">
+    <meta property="og:image" content="./brand/social.png">
+    <meta name="twitter:card" content="summary_large_image">
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="modulepreload" href="./pkg/peacecraft3.js" fetchpriority="high">
     <link rel="preload" href="./pkg/peacecraft3_bg.wasm" as="fetch" type="application/wasm" crossorigin fetchpriority="high">
@@ -20,23 +28,27 @@
         --panel: #111315;
         --edge: #655738;
         --gold: #fcd313;
-        --text: #ebd9ab;
-        --dim: #c9b58e;
+        --text: #e8dcbb;
+        --dim: #b8a888;
+        --error-on-stage: #ffb27a;
+        --selection-bg: #796225;
+        --selection-text: #fff7dc;
+        --hover-text: #fff8ce;
       }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
       body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 Warcraft, Georgia, serif; overflow: hidden; }
-      ::selection { background: #796225; color: #fff7dc; }
+      ::selection { background: var(--selection-bg); color: var(--selection-text); }
       :focus-visible:not(canvas) { outline: 2px solid var(--gold); outline-offset: 4px; }
       #layout { width: 100%; height: 100vh; height: 100dvh; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; min-height: 0; }
-      #stage { order: -1; position: relative; overflow: hidden; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #06090c; }
+      #stage { order: -1; position: relative; overflow: hidden; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: var(--bg); }
       #launcher-canvas, .intro-player { grid-area: 1 / 1; min-width: 0; min-height: 0; }
       #launcher-canvas { position: absolute; left: 0; top: 0; transform-origin: top left; display: block; width: 100%; height: 100%; }
       #launcher-canvas[hidden] { visibility: hidden; }
       #stage[data-preview-size="actual"] { overflow: auto; }
       #stage[data-preview-size="actual"] #launcher-canvas { touch-action: pan-x pan-y !important; }
       #stage-placeholder { grid-area: 1 / 1; align-self: center; justify-self: center; margin: 0; padding: 1rem 1.5rem; max-width: 60ch; text-align: center; color: var(--dim); }
-      #stage-placeholder[data-state="error"] { color: #ffd273; }
+      #stage-placeholder[data-state="error"] { color: var(--error-on-stage); }
       #stage:fullscreen { width: 100vw; height: 100vh; border: 0; }
       fieldset { order: 1; flex: 0 1 auto; max-height: 22dvh; overflow: auto; min-width: 0; border: 2px solid var(--edge); background: var(--panel) url('./assets/bg.png'); background-blend-mode: multiply; padding: 18px 22px; margin: 0; }
       legend { padding: 0 10px; color: var(--gold); font-size: 20px; }
@@ -45,14 +57,14 @@
       .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
       button, input[type="file"] { font: inherit; color: var(--text); background: #101214; border: 1px solid var(--edge); padding: 10px 16px; max-width: 100%; }
       button { min-height: 46px; color: var(--gold); cursor: pointer; background: #101214 url('./assets/button.png') center / 100% 100% no-repeat; padding-left: 28px; }
-      button:hover { color: #fff8ce; border-color: var(--gold); }
+      button:hover { color: var(--hover-text); border-color: var(--gold); }
       button:active { transform: translateY(1px); }
       button[disabled] { opacity: .55; cursor: default; }
       input::file-selector-button { font: inherit; color: var(--gold); background: #24231d; border: 1px solid var(--edge); padding: 6px 10px; margin-right: 12px; cursor: pointer; }
       #log { margin: 14px 0 0; padding: 0; list-style: none; font: 13px/1.7 Warcraft, Georgia, serif; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
-      #log li.bad { color: #ffd273; }
+      #log li.bad { color: var(--error-on-stage); }
       a { color: var(--gold); text-underline-offset: .2em; }
-      * { scrollbar-color: #796742 #111315; scrollbar-width: thin; }
+      * { scrollbar-color: var(--edge) var(--panel); scrollbar-width: thin; }
       @media (max-width: 600px) { fieldset { padding: 14px; max-height: 28dvh; } button { flex: 1; } }
     </style>
   </head>

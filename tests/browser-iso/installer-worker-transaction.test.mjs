@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { createInstallerDecoder, stageStoredInstallerFiles } from '../../web/iso/installer-import.js';
+
+// web/iso/arc-worker.js statically imports the built codec under web/pkg/;
+// without tools/freearc-codec/build.sh that module is absent, so the worker
+// test below skips (like arc-extract-codec.test.mjs) instead of failing.
+const codecBuilt = existsSync(new URL('../../web/pkg/freearc/freearc-codec.mjs', import.meta.url));
 
 function fileEntry(path) {
   const bytes = new Uint8Array([1]);
@@ -102,7 +108,9 @@ test('cancellation during a file read rolls back every staged prefix', async () 
   assert.throws(() => api.stage_archive('late.mpq', new Uint8Array()), /no active archive import/);
 });
 
-test('the actual decoder worker ignores cancellation for a retired request id', async t => {
+test('the actual decoder worker ignores cancellation for a retired request id', {
+  skip: codecBuilt ? false : 'build tools/freearc-codec (web/pkg/freearc/freearc-codec.mjs) to run the actual worker',
+}, async t => {
   const original = Object.fromEntries(['fetch', 'onmessage', 'postMessage', 'AbortController']
     .map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   t.after(() => {
