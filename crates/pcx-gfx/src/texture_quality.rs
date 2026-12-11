@@ -81,7 +81,8 @@ impl std::fmt::Display for PolicyError {
 impl std::error::Error for PolicyError {}
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    let end = at.checked_add(4)?;
+    Some(u32::from_le_bytes(b.get(at..end)?.try_into().ok()?))
 }
 
 /// Parse the `miplevel` branch: `xor ecx,ecx; mov eax,edi; sub eax,ecx;
@@ -102,7 +103,8 @@ fn parse_miplevel(b: &[u8]) -> Option<(u32, u32, u32)> {
     expect(b, &mut p, &[0x74])?;
     let rel = i8::from_le_bytes([*b.get(p)?]);
     p += 1;
-    let special_at = (je_at as i64 + 2 + rel as i64) as usize;
+    let special_at =
+        usize::try_from(i64::try_from(je_at).ok()? + 2 + i64::from(rel)).unwrap_or(usize::MAX);
     // Remaining sub/je/jne groups until `xor ecx,ecx; jmp`
     loop {
         if b.get(p..p + 2) == Some(&[0x33, 0xc9]) {
@@ -121,9 +123,9 @@ fn parse_miplevel(b: &[u8]) -> Option<(u32, u32, u32)> {
     if b.get(special_at..special_at + 1) != Some(&[0xb9]) {
         return None;
     }
-    let special = u32_at(b, special_at + 1)?;
+    let special = u32_at(b, special_at.checked_add(1)?)?;
     // After mov: push ecx; push 0x0a; mov ecx,ebx
-    let after = special_at + 5;
+    let after = special_at.checked_add(5)?;
     if b.get(after..after + 6) != Some(&[0x51, 0x6a, 0x0a, 0x8b, 0xcb, 0xe8][..6]) {
         // allow call prefix check loosely: at least push sequence
         if b.get(after..after + 3) != Some(&[0x51, 0x6a, 0x0a][..3]) {
@@ -143,15 +145,12 @@ fn parse_texcolordepth(b: &[u8]) -> Option<(u32, u32, u32)> {
     if b.get(p) != Some(&0xb8) {
         return None;
     }
-    let default = u32_at(b, p + 1)?;
+    let default = u32_at(b, p.checked_add(1)?)?;
     p += 5;
     let mut cumulative: u32 = 0;
     loop {
         if b.get(p) == Some(&0xb8) {
             break;
-        }
-        if b.get(p..p + 3) == Some(&[0xb8, 0, 0][..0]) {
-            return None;
         }
         if b.get(p) != Some(&0x83) || b.get(p + 1) != Some(&0xef) {
             return None;
@@ -168,8 +167,8 @@ fn parse_texcolordepth(b: &[u8]) -> Option<(u32, u32, u32)> {
     if b.get(p) != Some(&0xb8) {
         return None;
     }
-    let special = u32_at(b, p + 1)?;
-    let after = p + 5;
+    let special = u32_at(b, p.checked_add(1)?)?;
+    let after = p.checked_add(5)?;
     if b.get(after..after + 3) != Some(&[0x50, 0x6a, 0x0b][..3]) {
         return None;
     }

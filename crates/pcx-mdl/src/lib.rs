@@ -2876,7 +2876,13 @@ pub struct Mdlx {
 }
 
 fn read_u32(d: &[u8], at: usize) -> Result<u32, Error> {
-    d.get(at..at + 4)
+    let end = at.checked_add(4).ok_or(Error::Truncated {
+        what: "u32",
+        at,
+        need: 4,
+        have: d.len().saturating_sub(at),
+    })?;
+    d.get(at..end)
         .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
         .ok_or(Error::Truncated {
             what: "u32",
@@ -2887,7 +2893,13 @@ fn read_u32(d: &[u8], at: usize) -> Result<u32, Error> {
 }
 
 fn read_i32(d: &[u8], at: usize) -> Result<i32, Error> {
-    d.get(at..at + 4)
+    let end = at.checked_add(4).ok_or(Error::Truncated {
+        what: "i32",
+        at,
+        need: 4,
+        have: d.len().saturating_sub(at),
+    })?;
+    d.get(at..end)
         .map(|s| i32::from_le_bytes(s.try_into().unwrap()))
         .ok_or(Error::Truncated {
             what: "i32",

@@ -788,12 +788,31 @@ pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
     if d.len() < 0x40 || &d[0..2] != b"MZ" {
         return Err(Error::BadMagic([0, 0, 0, 0]));
     }
+    let word_at = |at: usize| -> Result<u32, Error> {
+        let end = at.checked_add(4);
+        d.get(
+            at..end
+                .ok_or_else(|| Error::NotFound(format!("no version info in {}", path.display())))?,
+        )
+        .and_then(|s| s.try_into().ok())
+        .map(u32::from_le_bytes)
+        .ok_or(Error::NotFound(format!(
+            "no version info in {}",
+            path.display()
+        )))
+    };
     let pe = u32::from_le_bytes(d[0x3c..0x40].try_into().unwrap()) as usize;
-    if pe + 90 > d.len() || &d[pe..pe + 4] != b"PE\0\0" {
+    if pe.checked_add(90).is_none_or(|end| end > d.len())
+        || pe >= d.len()
+        || &d[pe..pe + 4.min(d.len() - pe)] != b"PE\0\0"
+    {
         return Err(Error::BadMagic([0, 0, 0, 0]));
     }
     let nsec = u16::from_le_bytes(d[pe + 6..pe + 8].try_into().unwrap()) as usize;
-    let opt = pe + 24;
+    let opt = match pe.checked_add(24) {
+        Some(v) => v,
+        None => return Err(Error::BadMagic([0, 0, 0, 0])),
+    };
     let magic = u16::from_le_bytes(d[opt..opt + 2].try_into().unwrap());
     // Data directories sit at the same offset in PE32+ regardless of pointer
     // width for the first eight entries; debug and version are beyond that, so
@@ -803,7 +822,7 @@ pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
     } else {
         (opt + 96, 16)
     };
-    if dd + dirs * 8 > d.len() {
+    if dd.checked_add(dirs * 8).is_none_or(|end| end > d.len()) {
         return Err(Error::Truncated {
             what: "data directories",
             at: dd,
@@ -825,18 +844,18 @@ pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
     let secs = opt + u16::from_le_bytes(d[pe + 20..pe + 22].try_into().unwrap()) as usize;
     let mut file_off = None;
     for i in 0..nsec {
-        let b = secs + i * 40;
-        if b + 40 > d.len() {
-            break;
-        }
+        let b = match secs.checked_add(i * 40) {
+            Some(v) if v.checked_add(40).is_some_and(|end| end <= d.len()) => v,
+            _ => break,
+        };
         let (vs, va, rs, raw) = (
             u32::from_le_bytes(d[b + 8..b + 12].try_into().unwrap()),
             u32::from_le_bytes(d[b + 12..b + 16].try_into().unwrap()),
             u32::from_le_bytes(d[b + 16..b + 20].try_into().unwrap()),
             u32::from_le_bytes(d[b + 20..b + 24].try_into().unwrap()),
         );
-        if va != 0 && va <= rva && rva < va + vs.max(rs) {
-            file_off = Some((raw + (rva - va)) as usize);
+        if va != 0 && va <= rva && rva < va.saturating_add(vs.max(rs)) {
+            file_off = Some((u64::from(raw) + u64::from(rva - va)) as usize);
             break;
         }
     }
@@ -844,12 +863,7 @@ pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
         .ok_or_else(|| Error::NotFound(format!("cannot map version RVA in {}", path.display())))?;
     // VS_VERSIONINFO: wLength, wValueLength, wType, szValue (UTF-16 "VS_VERSION_INFO"),
     // padding, then VS_FIXEDFILEINFO whose first field is dwSignature.
-    let sig = u32::from_le_bytes(
-        d.get(off + 40..off + 44)
-            .unwrap_or(&[0; 4])
-            .try_into()
-            .unwrap(),
-    );
+    let sig = word_at(off.saturating_add(40))?;
     if sig != 0xFEEF04BD {
         return Err(Error::NotFound(format!(
             "no VS_FIXEDFILEINFO in {}",
@@ -857,12 +871,7 @@ pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
         )));
     }
     // dwFileVersionMS at +44, dwFileVersionLS at +48.
-    let ms = u32::from_le_bytes(
-        d.get(off + 44..off + 48)
-            .unwrap_or(&[0; 4])
-            .try_into()
-            .unwrap(),
-    );
+    let ms = word_at(off.saturating_add(44))?;
     Ok(ms >> 16)
 }
 

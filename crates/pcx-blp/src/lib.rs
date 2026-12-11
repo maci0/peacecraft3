@@ -256,11 +256,16 @@ pub struct Header {
 }
 
 fn u32_at(d: &[u8], o: usize, what: &'static str) -> Result<u32, Error> {
-    d.get(o..o + 4)
+    let end = o.checked_add(4).ok_or(Error::Truncated {
+        what,
+        need: usize::MAX,
+        have: d.len(),
+    })?;
+    d.get(o..end)
         .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
         .ok_or(Error::Truncated {
             what,
-            need: o + 4,
+            need: end,
             have: d.len(),
         })
 }
