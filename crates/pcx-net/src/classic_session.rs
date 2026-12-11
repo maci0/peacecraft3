@@ -187,6 +187,31 @@ pub struct ClassicLobby {
     chat: Vec<String>,
 }
 
+/// Uniqueness key for a lobby player name.
+///
+/// Player names are identity-bearing text from an untrusted peer: an NFD
+/// spelling (`Cafe\u{301}`) and the NFC spelling of the same name must be
+/// one player, and ASCII case must not admit `CAFE` beside `cafe`. Valid
+/// UTF-8 names fold NFC + ASCII-lowercase (never full Unicode lowercase, so
+/// `Ä` and `ä` stay distinct, matching `AssetPath`); non-UTF8 names keep
+/// their authored bytes as the key, since the wire profile is byte-oriented
+/// and ANSI bytes must round-trip unmangled.
+fn player_name_key(name: &[u8]) -> Vec<u8> {
+    use unicode_normalization::UnicodeNormalization as _;
+    let Ok(text) = std::str::from_utf8(name) else {
+        return name.to_vec();
+    };
+    if text.is_ascii() {
+        return text.to_ascii_lowercase().into_bytes();
+    }
+    let nfc: String = if unicode_normalization::is_nfc(text) {
+        text.to_owned()
+    } else {
+        text.nfc().collect()
+    };
+    nfc.to_ascii_lowercase().into_bytes()
+}
+
 impl ClassicLobby {
     /// Creates a lobby that admits up to `max_players` peers against the
     /// negotiated build, map and advertisement keys.
@@ -259,7 +284,7 @@ impl ClassicLobby {
         if req.player_name.is_empty() {
             return Err(JoinRefusal::Name);
         }
-        if self.names.contains_key(req.player_name) {
+        if self.names.contains_key(&player_name_key(req.player_name)) {
             return Err(JoinRefusal::Name);
         }
         if self.players.values().any(|p| p.peer_key == req.peer_key) {
@@ -287,7 +312,7 @@ impl ClassicLobby {
                 loaded: false,
             },
         );
-        self.names.insert(req.player_name.to_vec(), pid);
+        self.names.insert(player_name_key(req.player_name), pid);
         Ok(pid)
     }
 
@@ -729,6 +754,57 @@ impl RealmSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lobby_refuses_nfd_nfc_and_ascii_case_name_twins() {
+        let timing = TimingPolicy::default();
+        let mut lobby = ClassicLobby::new(
+            NegotiatedBuild {
+                edition: "roc".into(),
+                version: "1.29b".into(),
+            },
+            NegotiatedMap {
+                protocol_path: b"Maps\\test.w3m".to_vec(),
+                fingerprints: Fingerprints {
+                    size: 1,
+                    crc32: 0,
+                    xoro: 0,
+                    sha1: [0; 20],
+                },
+            },
+            7,
+            9,
+            8,
+            timing,
+        );
+        fn join(name: &[u8], peer_key: u32) -> IncomingJoin<'_> {
+            IncomingJoin {
+                host_counter: 7,
+                entry_key: 9,
+                unknown: 0,
+                listen_port: 6112,
+                peer_key,
+                player_name: name,
+                address_tail: &[0; 10],
+            }
+        }
+        // NFC Café admitted; its NFD twin and ASCII-case twin are one name.
+        lobby.join(&join("Caf\u{e9}".as_bytes(), 1), 0).unwrap();
+        lobby.join(&join(b"cafe", 6), 0).unwrap();
+        assert_eq!(
+            lobby.join(&join("Cafe\u{301}".as_bytes(), 2), 0),
+            Err(JoinRefusal::Name)
+        );
+        assert_eq!(lobby.join(&join(b"CAFE", 3), 0), Err(JoinRefusal::Name));
+        // Authored bytes retained for display/wire fidelity.
+        assert_eq!(
+            lobby.players().values().next().unwrap().name,
+            "Caf\u{e9}".as_bytes()
+        );
+        // Non-UTF8 (ANSI) names keep byte identity and still deduplicate.
+        lobby.join(&join(b"Caf\xe9", 4), 0).unwrap();
+        assert_eq!(lobby.join(&join(b"Caf\xe9", 5), 0), Err(JoinRefusal::Name));
+    }
 
     #[test]
     fn lag_elapsed_saturates_at_wire_max_instead_of_wrapping() {

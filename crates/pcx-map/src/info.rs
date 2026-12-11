@@ -449,7 +449,7 @@ pub const VERSION_TABLE_LIST_12: u32 = 0x0c;
 /// `from_utf8_lossy` produced. Bytes 0x80..=0x9F use the windows-1252
 /// printable mapping; the five undefined slots (0x81, 0x8D, 0x8F, 0x90,
 /// 0x9D) map to the C1 control of the same value, matching WHATWG decoding.
-fn decode_w3i_string(bytes: &[u8]) -> String {
+pub(crate) fn decode_w3i_string(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_owned();
     }

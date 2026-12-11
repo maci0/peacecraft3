@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 
+use unicode_normalization::UnicodeNormalization as _;
+
 /// `war3map.ini`, the only name the game reads this file under.
 pub const INI_NAME: &str = "war3map.ini";
 
@@ -31,8 +33,20 @@ impl Ini {
     /// and `;`/`#` comments are skipped. Anything else is refused with its
     /// 1-based line number rather than guessed.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|e| format!("{INI_NAME}: not UTF-8 at byte {}", e.valid_up_to()))?;
+        // Legacy maps write this file in the system ANSI code page
+        // (windows-1252 on Western installs), exactly as `.w3i` strings do;
+        // modern editors write UTF-8. Reuse the `.w3i` decoder so a cp1252
+        // `Caf\xe9` key parses as `Café` instead of refusing the whole map.
+        // `raw` below still retains the authored bytes for hashing.
+        let decoded = crate::info::decode_w3i_string(&bytes);
+        // NFC-normalize keys/values (section/key identity): an NFD spelling
+        // from macOS and the NFC spelling in a config/lookup are one key,
+        // matching `AssetPath` member identity. The raw bytes are untouched.
+        let text: String = if unicode_normalization::is_nfc(&decoded) {
+            decoded
+        } else {
+            decoded.nfc().collect()
+        };
         let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         let mut current: Option<String> = None;
         for (index, raw_line) in text.split('\n').enumerate() {
@@ -148,4 +162,40 @@ pub fn preferred_script(ini: Option<&Ini>, present: &[&str]) -> Option<&'static 
         return Some("war3map.wtg");
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows1252_bytes_decode_like_w3i_not_refused() {
+        // cp1252 é = 0xE9, invalid as UTF-8 on its own. Before: whole ini
+        // refused. The script-selection value itself is ASCII, so this pins
+        // that a non-ASCII cp1252 value no longer breaks parsing.
+        let ini =
+            Ini::from_bytes(b"[Setup]\r\nName=Caf\xe9\r\nScript=war3map.wtg\r\n".to_vec()).unwrap();
+        assert_eq!(ini.get("Setup", "Name"), Some("Caf\u{e9}"));
+        assert_eq!(
+            preferred_script(Some(&ini), &["war3map.wtg", "war3map.wct"]),
+            Some("war3map.wtg")
+        );
+        // Raw bytes retained verbatim for canonical_hash/round-trip.
+        assert_eq!(
+            ini.raw(),
+            b"[Setup]\r\nName=Caf\xe9\r\nScript=war3map.wtg\r\n"
+        );
+    }
+
+    #[test]
+    fn nfd_spelling_and_nfc_lookup_are_one_key() {
+        // NFD section/key/value (macOS) must match the NFC lookup spelling.
+        let ini = Ini::from_bytes(
+            "[Cafe\u{301}]\r\nKe\u{301}y=war3map.j\r\n"
+                .as_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(ini.get("Caf\u{e9}", "K\u{e9}y"), Some("war3map.j"));
+    }
 }

@@ -15,6 +15,7 @@ pcx-mpq.workspace = true
 pcx-blp.workspace = true
 pcx-tga.workspace = true
 thiserror.workspace = true
+unicode-normalization = "0.1.26"
 
 [lints]
 workspace = true

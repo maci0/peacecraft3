@@ -41,6 +41,7 @@ pcx-mpq.workspace = true
 pcx-map.workspace = true
 thiserror.workspace = true
 crc32fast = "1.5.2"
+unicode-normalization = "0.1.26"
 sha1 = "0.11.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

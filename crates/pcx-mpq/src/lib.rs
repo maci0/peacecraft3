@@ -169,11 +169,7 @@ pub const ARCHIVE_NAMES: [&str; 6] = [
 /// every wanted archive; listing per name re-read the directory and
 /// lowercased every entry per name. The first case-insensitive member of
 /// `set` is remembered as the fallback, as before.
-fn find_archive_ci_listing(
-    listing: &[PathBuf],
-    name: &str,
-    set: &[&str],
-) -> Option<PathBuf> {
+fn find_archive_ci_listing(listing: &[PathBuf], name: &str, set: &[&str]) -> Option<PathBuf> {
     let mut found = None;
     for p in listing {
         if !p.is_file() {
@@ -488,9 +484,13 @@ fn codec_source(directory: &Path) -> std::io::Result<Option<PathBuf>> {
     let (mut storm, mut game) = (None, None);
     for entry in std::fs::read_dir(directory)? {
         let candidate = entry?.path();
+        // `to_str`, not lossy: a non-UTF8 filename must be skipped, never
+        // silently mangled into a look-alike that could match by accident
+        // (same rule as `find_archive_ci_listing`).
         let name = candidate
             .file_name()
-            .map(|name| name.to_string_lossy().to_ascii_lowercase());
+            .and_then(|name| name.to_str())
+            .map(|name| name.to_ascii_lowercase());
         match name.as_deref() {
             Some("storm.dll") => storm = Some(candidate),
             Some("warcraft iii.exe") => game = Some(candidate),
@@ -771,7 +771,9 @@ pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
     // larger file instead of loading it whole.
     const MAX_IMAGE_BYTES: u64 = 32 << 20;
     if std::fs::metadata(path)?.len() > MAX_IMAGE_BYTES {
-        return Err(Error::Unsupported("PE image exceeds the 32 MiB read budget"));
+        return Err(Error::Unsupported(
+            "PE image exceeds the 32 MiB read budget",
+        ));
     }
     let mut file = std::fs::File::open(path)?;
     let mut d = Vec::new();
@@ -779,7 +781,9 @@ pub fn pe_file_version(path: &Path) -> Result<u32, Error> {
         .take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut d)?;
     if d.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(Error::Unsupported("PE image exceeds the 32 MiB read budget"));
+        return Err(Error::Unsupported(
+            "PE image exceeds the 32 MiB read budget",
+        ));
     }
     if d.len() < 0x40 || &d[0..2] != b"MZ" {
         return Err(Error::BadMagic([0, 0, 0, 0]));
@@ -1021,7 +1025,12 @@ impl MpqSet {
                     };
                     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
                         // A repeated line costs no allocation: only new keys are copied.
+                        // The dedup key folds separator + NFC + ASCII case, the
+                        // same identity the Storm hash and AssetPath use, so
+                        // NFD/NFC (and `Caf\\E9`/`caf\\e9`) spellings of one
+                        // member deduplicate instead of surviving as two.
                         normalize_into(&mut key, line);
+                        key = member_key(&key);
                         if !seen.contains(key.as_str()) {
                             seen.insert(key.clone());
                             out.push(line.to_string());
@@ -1046,6 +1055,19 @@ pub fn normalize(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     normalize_into(&mut out, path);
     out
+}
+
+/// Identity key for listfile deduplication: NFC, then ASCII-only case fold.
+/// Mirrors `hash::nfc_borrowed` + the ASCII fold in `AssetPath::new`, so
+/// non-ASCII case stays distinct (`Ä` stays `Ä`) while NFD/NFC collapse.
+fn member_key(path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let nfc: String = if unicode_normalization::is_nfc(path) {
+        path.to_owned()
+    } else {
+        path.nfc().collect()
+    };
+    nfc.to_ascii_lowercase()
 }
 
 /// [`normalize`] into a caller-owned buffer, replacing its contents.
@@ -1301,6 +1323,18 @@ mod tests {
             set.contains(from_war3),
             "{from_war3} is listed but not extractable through the set"
         );
+    }
+
+    #[test]
+    fn member_key_collapses_nfd_nfc_and_ascii_case() {
+        // NFD and NFC spellings of one member are one identity.
+        assert_eq!(
+            member_key("Maps\\Cafe\u{301}.w3m"),
+            member_key("Maps\\Caf\u{e9}.w3m")
+        );
+        assert_eq!(member_key("MAPS\\CAFE.W3M"), member_key("maps\\cafe.w3m"));
+        // Non-ASCII case is preserved (ASCII-only fold, AssetPath precedent).
+        assert_ne!(member_key("\u{00c4}.w3m"), member_key("\u{00e4}.w3m"));
     }
 
     #[test]

@@ -4389,6 +4389,7 @@ dependencies = [
  "pcx-tga",
  "thiserror 2.0.21",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -4431,6 +4432,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tungstenite",
+ "unicode-normalization",
 ]
 
 [[package]]
