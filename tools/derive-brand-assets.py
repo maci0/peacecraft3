@@ -30,6 +30,11 @@ import io
 import sys
 from pathlib import Path
 
+try:
+    from PIL import Image
+except ImportError:  # png_bytes() and derive() refuse identically without Pillow
+    Image = None  # type: ignore[assignment]
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs" / "branding" / "peacecraft3-logo.png"
 OUT_DIR = ROOT / "web" / "brand"
@@ -37,11 +42,34 @@ INK = (6, 9, 12, 255)  # launcher --bg, web/index.html :root
 EMBLEM_FRACTION = (1, 6)  # leftmost sixth of the tight bbox
 
 
-def derive() -> dict[str, bytes]:
-    try:
-        from PIL import Image
-    except ImportError:
+def png_bytes(image) -> bytes:
+    """Smallest of the truecolor and 256-colour palette encodings.
+
+    The gold wordmark's anti-aliased edges carry tens of thousands of
+    near-identical colours, which inflate a truecolor PNG roughly
+    fourfold for no visible gain (composited error stays ~1/255 per
+    channel at display size). The palette encoding wins everywhere
+    except the 32px favicon, where the truecolor form is smaller, so
+    pick per derivative instead of forcing one encoding.
+    """
+    require_pillow()
+    buf = io.BytesIO()
+    image.save(buf, format="PNG", optimize=True)
+    truecolor = buf.getvalue()
+    palette = image.convert("RGBA").quantize(colors=256, method=Image.FASTOCTREE, dither=Image.NONE)
+    buf = io.BytesIO()
+    palette.save(buf, format="PNG", optimize=True)
+    palette_bytes = buf.getvalue()
+    return palette_bytes if len(palette_bytes) < len(truecolor) else truecolor
+
+
+def require_pillow() -> None:
+    if Image is None:
         raise SystemExit("derive-brand-assets: Pillow is required (pip install Pillow)")
+
+
+def derive() -> dict[str, bytes]:
+    require_pillow()
     if not SOURCE.is_file() or SOURCE.is_symlink():
         raise SystemExit(f"derive-brand-assets: missing logo source: {SOURCE}")
     logo = Image.open(SOURCE).convert("RGBA")
@@ -66,9 +94,7 @@ def derive() -> dict[str, bytes]:
                           max(1, round(emblem.height * scale))), Image.LANCZOS)
         canvas.alpha_composite(fitted, ((size - fitted.width) // 2,
                                         (size - fitted.height) // 2))
-        buf = io.BytesIO()
-        canvas.save(buf, format="PNG", optimize=True)
-        return buf.getvalue()
+        return png_bytes(canvas)
 
     social = Image.new("RGBA", (1200, 630), INK)
     scale = min(1080 / width, 512 / height)
@@ -76,19 +102,16 @@ def derive() -> dict[str, bytes]:
     fitted.thumbnail((round(width * scale), round(height * scale)), Image.LANCZOS)
     social.alpha_composite(fitted, ((1200 - fitted.width) // 2,
                                     (630 - fitted.height) // 2))
-    buf = io.BytesIO()
-    social.save(buf, format="PNG", optimize=True)
+    social_bytes = png_bytes(social)
 
     header = logo.copy()
     header.thumbnail((720, 720), Image.LANCZOS)
-    hbuf = io.BytesIO()
-    header.save(hbuf, format="PNG", optimize=True)
 
     return {
         "favicon-32.png": square(32),
         "favicon-180.png": square(180),
-        "social.png": buf.getvalue(),
-        "logo-720.png": hbuf.getvalue(),
+        "social.png": social_bytes,
+        "logo-720.png": png_bytes(header),
     }
 
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 
 test('intro module stays off the critical path to first paint', async () => {
   for (const entry of ['index.html', 'demo.html']) {
@@ -67,6 +67,26 @@ test('map configuration chunk loads only when its panel opens, and only on pages
   assert.doesNotMatch(loader, /^loadMapConfiguration\(\)\.then/m);
   const index = await readFile(new URL('../../web/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(index, /configuration-panel|map-config/);
+});
+
+test('brand derivatives stay inside the first-paint byte budget', async () => {
+  // Budgets pin the measured palette encodings (tools/derive-brand-assets.py
+  // png_bytes): a truecolor re-encode quadruples every derivative silently.
+  // Headroom is ~10% over the shipped bytes so a legit logo change re-derives
+  // without tripping, while an encoding regression still fails loudly.
+  const budgets = [
+    ['logo-720.png', 46000],
+    ['favicon-180.png', 6500],
+    ['favicon-32.png', 1200],
+    ['social.png', 84000],
+  ];
+  for (const [name, budget] of budgets) {
+    const { size } = await stat(new URL(`../../web/brand/${name}`, import.meta.url));
+    assert.ok(size <= budget, `${name} is ${size} bytes, budget ${budget}; re-derive with tools/derive-brand-assets.py`);
+  }
+  const demo = await readFile(new URL('../../web/demo.html', import.meta.url), 'utf8');
+  assert.match(demo, /<img class="brand-mark"[^>]*fetchpriority="high"[^>]*decoding="async"/);
+  assert.match(demo, /<img class="brand-mark"[^>]*width="720" height="239"/);
 });
 
 test('served menu audio is not fetched until the first playback gesture', async () => {
