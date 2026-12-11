@@ -12,5 +12,9 @@ flate2.workspace = true
 md5 = "0.8.1"
 thiserror.workspace = true
 
+[dev-dependencies]
+flate2.workspace = true
+md5 = "0.8.1"
+
 [lints]
 workspace = true
