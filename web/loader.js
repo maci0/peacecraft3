@@ -86,16 +86,44 @@ async function fetchAll(items, worker, concurrency = 6) {
   return results;
 }
 
-async function loadGlueArt() {
-  await fetchAll(GLUE, async ([name, url]) => {
+// Static glue/scene bytes do not depend on the initialized WASM module:
+// fetch them in parallel with its download/compile instead of after it, so
+// the ~90 file waterfall overlaps the multi-megabyte module. Workers only
+// hold bytes (or the HTTP/error outcome); loadGlueArt registers them and
+// reports in the same order once `add_asset` is available.
+let glueBytesPromise = null;
+function startStaticPrefetch() {
+  if (!localImportActive) glueBytesPromise ??= fetchAllBytes();
+  return glueBytesPromise;
+}
+async function fetchAllBytes() {
+  const byUrl = new Map();
+  const take = async (items, urlOf, concurrency = 6) => fetchAll(items, async item => {
+    const url = urlOf(item);
     try {
       const r = await fetch(url);
-      if (!r.ok) { say(`glue art ${url}: HTTP ${r.status}`, true); return; }
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      const n = registerServedAsset(name, bytes);
+      byUrl.set(url, r.ok ? { bytes: new Uint8Array(await r.arrayBuffer()) } : { status: r.status });
+    } catch (error) { byUrl.set(url, { error }); }
+  }, concurrency);
+  await Promise.all([
+    take(GLUE, ([, url]) => url),
+    take(SCENES.flatMap(scene => [scene.url, ...scene.textures.map(file => `./assets/${scene.dir}/${file}`)]), url => url, 12),
+    take(MENU_PANEL, ([, url]) => url),
+  ]);
+  return byUrl;
+}
+
+async function loadGlueArt() {
+  const prefetched = await (startStaticPrefetch()?.catch(() => null) ?? null);
+  const entryOf = url => prefetched?.get(url) ?? null;
+  for (const [name, url] of GLUE) {
+    const entry = entryOf(url);
+    if (entry?.bytes) {
+      const n = registerServedAsset(name, entry.bytes);
       say(`glue art ${name}: ${n} bytes -> ${stored_asset(name) ? 'readable' : 'NOT readable'}`);
-    } catch (err) { fail(`glue art ${url}`, err); }
-  });
+    } else if (entry && 'status' in entry) say(`glue art ${url}: HTTP ${entry.status}`, true);
+    else fail(`glue art ${url}`, entry?.error ?? new Error('static prefetch unavailable'));
+  }
 
   try {
     await fetchAll(menu_font_files(), async (path) => {
@@ -109,13 +137,11 @@ async function loadGlueArt() {
   } catch (error) { fail('menu font binding', error); }
 
   // The logo model and its texture, for the expansion menu's entrance.
-  const panelResults = await fetchAll(MENU_PANEL, async ([name, url]) => {
-    try {
-      const r = await fetch(url);
-      if (!r.ok) return false;
-      registerServedAsset(name, new Uint8Array(await r.arrayBuffer()));
-      return true;
-    } catch { return false; }
+  const panelResults = MENU_PANEL.map(([name, url]) => {
+    const entry = entryOf(url);
+    if (!entry?.bytes) return false;
+    registerServedAsset(name, entry.bytes);
+    return true;
   });
   let panelOk = 0; const panelMissing = [];
   MENU_PANEL.forEach(([name], i) => { if (panelResults[i]) panelOk++; else panelMissing.push(name); });
@@ -125,7 +151,8 @@ async function loadGlueArt() {
     panelMissing.length > 0,
   );
 
-  await fetchAll(SCENES, scene => loadScene(scene), 2);
+  for (const scene of SCENES) await loadScene(scene, entryOf);
+  glueBytesPromise = null; // Release prefetched copies; the store holds its own.
 }
 
 // The expansion menu's own entrance sprite: the Frozen Throne logo. A separate
@@ -252,29 +279,24 @@ const SCENES = [
 // skipped: the app decides what to draw from what the store holds, so a missing
 // texture has to be visible here or it becomes a flat-shaded geoset with no
 // explanation.
-async function loadScene(scene) {
+async function loadScene(scene, entryOf) {
   let modelOk = false;
-  try {
-    const r = await fetch(scene.url);
-    if (r.ok) {
-      const bytes = new Uint8Array(await r.arrayBuffer());
-      const n = registerServedAsset(scene.model, bytes);
-      modelOk = stored_asset(scene.model) !== undefined;
-      say(`${scene.model}: ${n} bytes -> ${modelOk ? 'readable' : 'NOT readable'}`);
-    } else {
-      say(`${scene.model}: absent (HTTP ${r.status})`, true);
-    }
-  } catch (err) {
-    fail(scene.model, err);
+  const modelEntry = entryOf(scene.url);
+  if (modelEntry?.bytes) {
+    const n = registerServedAsset(scene.model, modelEntry.bytes);
+    modelOk = stored_asset(scene.model) !== undefined;
+    say(`${scene.model}: ${n} bytes -> ${modelOk ? 'readable' : 'NOT readable'}`);
+  } else if (modelEntry && 'status' in modelEntry) {
+    say(`${scene.model}: absent (HTTP ${modelEntry.status})`, true);
+  } else {
+    fail(scene.model, modelEntry?.error ?? new Error('static prefetch unavailable'));
   }
 
-  const textureResults = await fetchAll(scene.textures, async (file) => {
-    try {
-      const r = await fetch(`./assets/${scene.dir}/${file}`);
-      if (!r.ok) return false;
-      registerServedAsset(`${scene.dir}/${file}`, new Uint8Array(await r.arrayBuffer()));
-      return true;
-    } catch { return false; }
+  const textureResults = scene.textures.map(file => {
+    const entry = entryOf(`./assets/${scene.dir}/${file}`);
+    if (!entry?.bytes) return false;
+    registerServedAsset(`${scene.dir}/${file}`, entry.bytes);
+    return true;
   });
   let got = 0; const missing = [];
   scene.textures.forEach((file, i) => { if (textureResults[i]) got++; else missing.push(file); });
@@ -306,6 +328,7 @@ function fail(where, err) {
 }
 
 try {
+  startStaticPrefetch();
   if (demoOnly) {
     wasmLoading.update({ phase: 'Connecting to demo download' });
     const response = await fetch(new URL('./pkg/peacecraft3_bg.wasm', import.meta.url));
@@ -714,7 +737,7 @@ if (!demoOnly) {
 // arrive. Each renderer waits for its own required bytes in the memory store.
 if (demoOnly) { isoState(false); document.getElementById('self').disabled = false; }
 if (!localImportActive) await loadGlueArt();
-else say('Local-only asset mode: waiting for an ISO or archive selection');
+else { glueBytesPromise = null; say('Local-only asset mode: waiting for an ISO or archive selection'); }
 
 // Advanced panel is collapsed and disabled until this chunk arrives; a failed
 // chunk leaves its controls disabled with a visible error instead of silently

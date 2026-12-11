@@ -10,7 +10,18 @@ test('intro module stays off the critical path to first paint', async () => {
   }
   const loader = await readFile(new URL('../../web/loader.js', import.meta.url), 'utf8');
   assert.match(loader, /if \(!demoOnly\) \{[\s\S]*?import\('\.\/intro\.js'\)\.catch\(error => fail\('intro module', error\)\);/);
-  assert.match(loader, /if \(!localImportActive\) await loadGlueArt\(\);/);
+  assert.match(loader, /if \(!localImportActive\) await loadGlueArt\(\);\nelse \{ glueBytesPromise = null;/);
+});
+
+test('static glue assets prefetch in parallel with WASM init, not after it', async () => {
+  const loader = await readFile(new URL('../../web/loader.js', import.meta.url), 'utf8');
+  const start = loader.indexOf('try {\n  startStaticPrefetch();');
+  const initCall = loader.indexOf('await init(', start);
+  assert.ok(start !== -1 && start < initCall, 'prefetch must start before WASM init');
+  assert.match(loader, /glueBytesPromise \?\?= fetchAllBytes\(\)/);
+  assert.match(loader, /const prefetched = await \(startStaticPrefetch\(\)\?\.catch\(\(\) => null\) \?\? null\)/);
+  const loadScene = loader.slice(loader.indexOf('async function loadScene'), loader.indexOf('let glueBytesPromise'));
+  assert.doesNotMatch(loadScene, /await fetch\(/);
 });
 
 test('intro css loads with the deferred intro module, not inline in entry heads', async () => {
