@@ -11,7 +11,7 @@ make doctor   # names any missing toolchain component, sysdep or tool
 ```
 
 - Rust: `rust-version = 1.99`, edition 2024. `rust-toolchain.toml` pins
-  the `stable` channel (rustfmt + clippy, wasm32 targets) via rustup.
+  Rust `1.99.0` (rustfmt + clippy, wasm32 targets) via rustup.
   Warnings are denied workspace-wide.
 - Linux sysdeps for the Bevy native build: `pkg-config`, `libasound2-dev`,
   `libwayland-dev`, `libxkbcommon-dev`, `libudev-dev`, `libx11-dev`

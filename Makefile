@@ -15,6 +15,13 @@ LOCKED := --locked --offline
 # pre-push check.
 FULL_FEATURES := pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server
 
+# Deterministic local builds: pin locale/timezone; shipped builds set
+# SOURCE_DATE_EPOCH from the commit time (tools/build-desktop.py clamps
+# it to the ZIP range). Local cargo runs inherit these via export.
+export LC_ALL := C
+export TZ := UTC
+export SOURCE_DATE_EPOCH ?= 315532800
+
 .DEFAULT_GOAL := help
 
 .PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full verify build-desktop-selftest

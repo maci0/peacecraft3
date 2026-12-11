@@ -1,11 +1,13 @@
 # Pinned toolchain: workspace requires rust-version 1.99 (Cargo.toml,
-# edition 2024). CI installs latest stable (`stable-<target>`); this file
-# makes a fresh clone pick the same channel via rustup instead of failing
-# with a cryptic edition2024 error on an older default toolchain.
+# edition 2024). The exact patch release is pinned here, in CI's
+# PCX_RUST_TOOLCHAIN, and tools/build-desktop.py — bump all three
+# together. Floating `stable` would let a fresh clone silently build
+# with whatever stable rustup fetched that day, so the shipped level
+# and local builds could diverge.
 # Components/targets are installed on demand by the documented commands;
 # add components here only when they are required for every contributor.
 [toolchain]
-channel = "stable"
+channel = "1.99.0"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown", "wasm32-wasip1"]

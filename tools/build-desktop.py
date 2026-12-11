@@ -9,6 +9,8 @@ licence are read from the workspace `Cargo.toml`, never restated here.
 """
 
 import argparse
+import datetime
+import gzip
 import hashlib
 import io
 import os
@@ -42,6 +44,45 @@ SHIPPED_TARGET_CPU = "generic"
 # local build; a different one is refused so a shipped binary is never
 # silently built by an ambient `stable` that drifted.
 SHIPPED_RUST_TOOLCHAIN = "1.99.0"
+
+# Archive timestamps honour SOURCE_DATE_EPOCH (reproducible-builds.org):
+# CI sets it from the commit time; unset, the ZIP epoch floor applies, so
+# two builds of one source differ only by the executable bytes. Clamped
+# to the ZIP range (1980..2107) and to ZIP's 2-second resolution.
+_ZIP_EPOCH_FLOOR = 315532800  # 1980-01-01T00:00:00Z
+SDE_MAX = 4354819198
+
+
+def source_date_epoch(environment):
+    raw = environment.get("SOURCE_DATE_EPOCH", "").strip()
+    if not raw:
+        return _ZIP_EPOCH_FLOOR
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError("SOURCE_DATE_EPOCH=" + repr(raw) + " is not an integer epoch") from None
+    return min(max(value, _ZIP_EPOCH_FLOOR), SDE_MAX) // 2 * 2
+
+
+def shipped_build_env(environment, root):
+    env = dict(environment)
+    env["SOURCE_DATE_EPOCH"] = str(source_date_epoch(env))
+    env["LC_ALL"] = "C"
+    env["TZ"] = "UTC"
+    prior = env.get("BUILD_PATH_PREFIX_MAP", "")
+    mapping = str(root) + "=."
+    env["BUILD_PATH_PREFIX_MAP"] = mapping + (":" + prior if prior else "")
+    return env
+
+
+def deterministic_member(name, size, mode, epoch):
+    member = tarfile.TarInfo(name)
+    member.size = size
+    member.mode = mode
+    member.mtime = epoch
+    member.uid = member.gid = 0
+    member.uname = member.gname = ""
+    return member
 
 
 def shipped_toolchain(environment):
@@ -153,7 +194,7 @@ def _is_generic_baseline_feature(feature):
     return any(feature in feats for feats in _GENERIC_BASELINE.values())
 
 
-def shipped_rustflags(environment):
+def shipped_rustflags(environment, root=None):
     """Rustflags for a shipped build: -Dwarnings plus the pinned level.
 
     Any ambient target-cpu other than the shipped level (native, a named
@@ -181,10 +222,13 @@ def shipped_rustflags(environment):
                     f"builds pin target-cpu={SHIPPED_TARGET_CPU} without it"
                 )
     pin = f"-C target-cpu={SHIPPED_TARGET_CPU}"
+    remap = f"--remap-path-prefix={root}=." if root is not None else None
     encoded = environment.get("CARGO_ENCODED_RUSTFLAGS")
     if encoded is not None:
-        return encoded + "\x1f-Dwarnings\x1f" + pin
-    return environment.get("RUSTFLAGS", "") + " -Dwarnings " + pin
+        flags = encoded + "\x1f-Dwarnings\x1f" + pin
+        return flags + ("\x1f" + remap if remap else "")
+    flags = environment.get("RUSTFLAGS", "") + " -Dwarnings " + pin
+    return flags + (" " + remap if remap else "")
 
 
 def verify_header(data, target):
@@ -250,6 +294,27 @@ def self_test():
             raise AssertionError("accepted a drifting toolchain: " + repr(hostile_toolchain))
     probe = shipped_rustflags({})
     assert "target-cpu=generic" in probe and "-Dwarnings" in probe, probe
+    # Reproducibility: SDE clamped to the ZIP range, even seconds; locale,
+    # timezone, path remap, and archive members carry no build-host state.
+    assert source_date_epoch({}) == _ZIP_EPOCH_FLOOR
+    assert source_date_epoch({"SOURCE_DATE_EPOCH": "1700000001"}) == 1700000000
+    assert source_date_epoch({"SOURCE_DATE_EPOCH": "1"}) == _ZIP_EPOCH_FLOOR
+    assert source_date_epoch({"SOURCE_DATE_EPOCH": "99999999999"}) == SDE_MAX
+    for bad_sde in ("soon", "1.5", "2026-01-01"):
+        try:
+            source_date_epoch({"SOURCE_DATE_EPOCH": bad_sde})
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("accepted non-integer SOURCE_DATE_EPOCH: " + bad_sde)
+    env_probe = shipped_build_env({"SOURCE_DATE_EPOCH": "1700000001"}, Path("/some/checkout"))
+    assert env_probe["SOURCE_DATE_EPOCH"] == "1700000000"
+    assert env_probe["LC_ALL"] == "C" and env_probe["TZ"] == "UTC"
+    assert "/some/checkout=." in env_probe["BUILD_PATH_PREFIX_MAP"]
+    assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({}, Path("/some/checkout"))
+    assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=generic"}, Path("/some/checkout"))
+    member = deterministic_member("x", 3, 0o755, _ZIP_EPOCH_FLOOR)
+    assert (member.mtime, member.uid, member.gid, member.uname, member.gname) == (_ZIP_EPOCH_FLOOR, 0, 0, "", "")
     # Baseline enables cannot widen the level and stay accepted.
     assert "+sse2" in shipped_rustflags({"RUSTFLAGS": "-C target-feature=+sse2"})
     assert shipped_rustflags({"RUSTFLAGS": "-C target-cpu=generic"}).count(
@@ -393,12 +458,12 @@ def build(target):
     print(version, flush=True)
     cargo = ["rustup", "run", toolchain, "cargo"]
     args = ["--locked", "-p", "peacecraft3", "--bin", "peacecraft3", "--target", target]
-    environment = os.environ.copy()
+    environment = shipped_build_env(os.environ, root)
     encoded = environment.get("CARGO_ENCODED_RUSTFLAGS")
     if encoded is not None:
-        environment["CARGO_ENCODED_RUSTFLAGS"] = shipped_rustflags(environment)
+        environment["CARGO_ENCODED_RUSTFLAGS"] = shipped_rustflags(environment, root)
     else:
-        environment["RUSTFLAGS"] = shipped_rustflags(environment)
+        environment["RUSTFLAGS"] = shipped_rustflags(environment, root)
     environment["RUSTDOCFLAGS"] = environment.get("RUSTDOCFLAGS", "") + " -Dwarnings"
     # Step timings go to stderr so a reader can tell build from test from
     # package on the chain that ends last; stdout stays the build's own.
@@ -425,20 +490,37 @@ def build(target):
     # in place truncates the previous good archive, so a crash mid-packaging
     # (or a rerun killed there) destroys it and its checksum pair diverges.
     staging = dist / f".{basename}.staging-{os.getpid()}{suffix}"
+    epoch = source_date_epoch(environment)
+    zip_time = datetime.datetime.fromtimestamp(
+        epoch, datetime.timezone.utc).timetuple()[:6]
     try:
         if "windows" in target:
             with zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as bundle:
-                bundle.write(binary, binary_name)
+                binary_info = zipfile.ZipInfo(binary_name, zip_time)
+                binary_info.create_system = 0
+                binary_info.compress_type = zipfile.ZIP_DEFLATED
+                binary_info.external_attr = 0o755 << 16
+                bundle.writestr(binary_info, binary.read_bytes())
                 for arcname, data in sidecars:
-                    bundle.writestr(arcname, data)
+                    info = zipfile.ZipInfo(arcname, zip_time)
+                    info.create_system = 0
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.external_attr = 0o644 << 16
+                    bundle.writestr(info, data)
         else:
-            with tarfile.open(staging, "w:gz") as bundle:
-                bundle.add(binary, arcname=binary_name)
-                for arcname, data in sidecars:
-                    member = tarfile.TarInfo(arcname)
-                    member.size = len(data)
-                    member.mode = 0o644
-                    bundle.addfile(member, io.BytesIO(data))
+            binary_mode = 0o755 if os.name != "nt" else 0o644
+            with open(staging, "wb") as raw:
+                with gzip.GzipFile(filename="", mode="wb",
+                                     fileobj=raw, mtime=epoch) as gz:
+                    with tarfile.open(fileobj=gz, mode="w") as bundle:
+                        binary_info = deterministic_member(
+                            binary_name, binary.stat().st_size, binary_mode, epoch)
+                        with open(binary, "rb") as stream:
+                            bundle.addfile(binary_info, stream)
+                        for arcname, data in sidecars:
+                            bundle.addfile(
+                                deterministic_member(arcname, len(data), 0o644, epoch),
+                                io.BytesIO(data))
         archive = dist / (basename + suffix)
         os.replace(staging, archive)
     except BaseException:

@@ -13,14 +13,14 @@ mkdir -p "$out"
 (cd "$here/upstream" && sha256sum --quiet --strict -c ../upstream.sha256)
 
 defs=(-DFREEARC_UNIX -DFREEARC_INTEL_BYTE_ORDER)
-cxx_flags=(-std=gnu++11 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -isystem "$here/upstream" "${defs[@]}")
-c_flags=(-std=gnu99 -O2 -Wall -Werror -isystem "$here/upstream")
+cxx_flags=(-std=gnu++11 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -isystem "$here/upstream" "${defs[@]}" -ffile-prefix-map="$here=." -ffile-prefix-map="$out=build" -Wbuiltin-macro-redefined -D__FILE__='"codec"')
+c_flags=(-std=gnu99 -O2 -Wall -Werror -isystem "$here/upstream" -ffile-prefix-map="$here=." -ffile-prefix-map="$out=build" -Wbuiltin-macro-redefined -D__FILE__='"codec"')
 
 if [[ $what == wasm || $what == all ]]; then
   emcc "${cxx_flags[@]}" -DFREEARC_DECOMPRESS_ONLY -c "$here/src/codec.cpp" -o "$out/codec.wasm.o"
   emcc "${c_flags[@]}" -c "$here/src/lzma_dec.c" -o "$out/lzma_dec.wasm.o"
   emcc "${c_flags[@]}" -c "$here/src/aes.c" -o "$out/aes.wasm.o"
-  emcc -O2 "$out/codec.wasm.o" "$out/lzma_dec.wasm.o" "$out/aes.wasm.o" -o "$out/freearc-codec.wasm" \
+  ZERO_AR_DATE=1 emcc -O2 "$out/codec.wasm.o" "$out/lzma_dec.wasm.o" "$out/aes.wasm.o" -o "$out/freearc-codec.wasm" \
     --no-entry -sSTANDALONE_WASM -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=1gb -sSTACK_SIZE=1mb \
     -sABORTING_MALLOC=0 -sFILESYSTEM=0
   cp "$here/js/freearc-codec.mjs" "$out/"
@@ -41,7 +41,7 @@ if [[ $what == test ]]; then
   "$0" all "$out"
   # Same production EXE stage/reference test on the actual 32-bit WASM target.
   emcc "${cxx_flags[@]}" -DFREEARC_DECOMPRESS_ONLY -c "$here/tests/exe_stage_test.cpp" -o "$out/exe_stage_test.wasm.o"
-  emcc -O2 "$out/exe_stage_test.wasm.o" "$out/lzma_dec.wasm.o" "$out/aes.wasm.o" -o "$out/exe_stage_test.wasm" \
+  ZERO_AR_DATE=1 emcc -O2 "$out/exe_stage_test.wasm.o" "$out/lzma_dec.wasm.o" "$out/aes.wasm.o" -o "$out/exe_stage_test.wasm" \
     --no-entry -sSTANDALONE_WASM -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=1gb -sSTACK_SIZE=1mb \
     -sABORTING_MALLOC=0 -sFILESYSTEM=0
   mkdir -p "$out/fixtures"

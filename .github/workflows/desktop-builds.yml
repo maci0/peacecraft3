@@ -44,6 +44,11 @@ env:
   # Pinned compiler for every matrix job (Cargo.toml rust-version).
   # tools/build-desktop.py reads the same variable; bump both together.
   PCX_RUST_TOOLCHAIN: '1.99.0'
+  # Reproducible archives: SDE is set from the commit time in a step
+  # below (build-desktop.py clamps it to the ZIP range); C/UTC pin the
+  # locale and timezone the build runs under.
+  LC_ALL: C
+  TZ: UTC
 
 jobs:
   desktop:
@@ -84,6 +89,11 @@ jobs:
             target
           key: desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-strict-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-strict-
+      - name: Pin SOURCE_DATE_EPOCH to the commit time
+        run: |
+          sde=$(git log -1 --format=%ct)
+          echo "SOURCE_DATE_EPOCH=$sde" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$sde"
       - name: Check packaging helper
         run: ${{ matrix.python }} tools/build-desktop.py --self-test
       - name: Build, test, and package
