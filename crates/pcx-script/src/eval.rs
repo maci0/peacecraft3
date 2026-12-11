@@ -1043,71 +1043,69 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         argv: Vec<Value>,
         span: Span,
     ) -> Result<(), crate::Error> {
-        let (param_count, source, ret, func_span, body) = {
+        // One name lookup per call; params, span and the body Arc are borrowed
+        // from the program while coercing, copied only for the activation.
+        let func_span;
+        let body;
+        let mut frame = Frame::new();
+        {
             let found = self.program.function(name).ok_or_else(|| {
                 crate::Error::run(span, format!("`{name}` is not a function in this program"))
             })?;
-            (
-                found.params.len(),
-                found.source.clone(),
-                found.ret.clone(),
-                found.span,
-                found.body.clone().unwrap_or_default(),
-            )
-        };
-        if param_count != argv.len() {
-            let span = if span == Span::EMPTY {
-                self.error_source = Some(source);
-                func_span
-            } else {
-                span
-            };
-            return Err(crate::Error::run(
-                span,
-                format!(
-                    "`{name}` takes {} argument{}, {} given",
-                    param_count,
-                    plural(param_count),
-                    argv.len()
-                ),
-            ));
+            func_span = found.span;
+            body = found.body.clone().unwrap_or_default();
+            if found.params.len() != argv.len() {
+                let report_span = if span == Span::EMPTY {
+                    self.error_source = Some(found.source.clone());
+                    func_span
+                } else {
+                    span
+                };
+                return Err(crate::Error::run(
+                    report_span,
+                    format!(
+                        "`{name}` takes {} argument{}, {} given",
+                        found.params.len(),
+                        plural(found.params.len()),
+                        argv.len()
+                    ),
+                ));
+            }
+            if self.depth >= MAX_CALL_DEPTH {
+                return Err(crate::Error::run(
+                    span,
+                    format!("`{name}` recursed past {MAX_CALL_DEPTH} frames"),
+                ));
+            }
+            let report = if span == Span::EMPTY { func_span } else { span };
+            // argv is consumed without cloning each Value (coerce only
+            // transforms Int->Real).
+            for (p, v) in found.params.iter().zip(argv) {
+                let value = match self.coerce_declared(p.ty.array, &p.ty.kind, v, report) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if span == Span::EMPTY {
+                            self.error_source = Some(found.source.clone());
+                        }
+                        return Err(error);
+                    }
+                };
+                frame.insert(
+                    p.name.as_str().to_string(),
+                    Slot::Scalar(value, p.ty.kind.clone()),
+                );
+            }
         }
-        if self.depth >= MAX_CALL_DEPTH {
-            return Err(crate::Error::run(
-                span,
-                format!("`{name}` recursed past {MAX_CALL_DEPTH} frames"),
-            ));
-        }
-        let mut frame = Frame::new();
-        let report = if span == Span::EMPTY { func_span } else { span };
-        // Borrow params from the program while coercing; argv is consumed
-        // without cloning each Value (coerce only transforms Int->Real).
-        for (p, v) in self
+        // The activation needs its own source/return/name for error reports
+        // and implicit-return handling while the body runs.
+        let found = self
             .program
             .function(name)
-            .expect("checked above")
-            .params
-            .iter()
-            .zip(argv)
-        {
-            let value = match self.coerce_declared(p.ty.array, &p.ty.kind, v, report) {
-                Ok(value) => value,
-                Err(error) => {
-                    if span == Span::EMPTY {
-                        self.error_source = Some(source.clone());
-                    }
-                    return Err(error);
-                }
-            };
-            frame.insert(
-                p.name.as_str().to_string(),
-                Slot::Scalar(value, p.ty.kind.clone()),
-            );
-        }
+            .expect("checked above");
         self.stack.push(Activation {
             name: name.to_string(),
-            source,
-            ret,
+            source: found.source.clone(),
+            ret: found.ret.clone(),
             span: func_span,
             body,
             frame,
@@ -2234,11 +2232,10 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         match self.program.natives().call(callee) {
             Some(NativeCall::Implemented(native, which)) => {
                 let arity = native.params.len();
-                let ret = native.ret.clone();
                 self.check_native_arity(callee, arity, argv.len(), span)?;
                 let argv = self.coerce_params(&native.params, argv, span)?;
                 let value = self.run_native(which, &argv, span)?;
-                let value = self.coerce_type(&ret, value, span)?;
+                let value = self.coerce_type(&native.ret, value, span)?;
                 self.finish_zip(outer, value, frame)
             }
             Some(NativeCall::SignatureMismatch(native, which)) => {
@@ -2254,12 +2251,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
             }
             Some(NativeCall::Unimplemented(native)) => {
                 let arity = native.params.len();
-                let ret = native.ret.clone();
-                let declared = native.name.clone();
-                let signature =
-                    crate::natives::signature_of(&native.name, &native.params, &native.ret);
-                let source = native.source.clone();
-                let declared_at = native.span;
+                let ret_is_real = declared_real(&native.ret);
                 self.check_native_arity(callee, arity, argv.len(), span)?;
                 let argv = self.coerce_params(&native.params, argv, span)?;
                 if self
@@ -2268,11 +2260,11 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                     .map_err(|why| crate::Error::run(span, why))?
                 {
                     self.checkpoint_span = Some(span);
-                    return Ok(ExprOut::Park(park_real_return(outer, &ret, span)));
+                    return Ok(ExprOut::Park(park_real_return(outer, ret_is_real, span)));
                 }
                 if self.host.suspend(callee, &argv) {
                     self.suspended_span = Some(span);
-                    return Ok(ExprOut::Park(park_real_return(outer, &ret, span)));
+                    return Ok(ExprOut::Park(park_real_return(outer, ret_is_real, span)));
                 }
                 let call = if self.ready {
                     self.host.begin_initialized_script_call(
@@ -2289,21 +2281,28 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                         call,
                         span,
                         frame,
-                        park_real_return(outer, &ret, span),
+                        park_real_return(outer, ret_is_real, span),
                     );
                 }
                 match self.host.native(callee, &argv) {
                     Ok(value) => {
-                        let value = self.coerce_type(&ret, value, span)?;
+                        let value = self.coerce_type(&native.ret, value, span)?;
                         self.finish_zip(outer, value, frame)
                     }
-                    Err(why) => Err(crate::Error::run(
-                        span,
-                        format!(
-                            "native `{declared}` refused: {why} (declared as `{signature}` at {source}:{}..{})",
-                            declared_at.start, declared_at.end
-                        ),
-                    )),
+                    Err(why) => {
+                        let signature = crate::natives::signature_of(
+                            &native.name,
+                            &native.params,
+                            &native.ret,
+                        );
+                        Err(crate::Error::run(
+                            span,
+                            format!(
+                                "native `{}` refused: {why} (declared as `{signature}` at {}:{}..{})",
+                                native.name, native.source, native.span.start, native.span.end
+                            ),
+                        ))
+                    }
                 }
             }
             None if self.program.function(callee).is_some() => {
@@ -3030,11 +3029,16 @@ fn slot_is_real(slot: &Slot) -> bool {
 
 /// A parked native declared `returns real` converts the resumed value before
 /// the surrounding expression sees it.
-fn park_real_return(mut outer: Vec<Zip>, ret: &TypeRef, span: Span) -> Vec<Zip> {
-    if !ret.array && ret.kind == TypeKind::Real {
+fn park_real_return(mut outer: Vec<Zip>, ret_is_real: bool, span: Span) -> Vec<Zip> {
+    if ret_is_real {
         outer.push(Zip::DeclaredReal { span });
     }
     outer
+}
+
+/// Whether a declared `returns real` (scalar) needs the park-resume conversion.
+fn declared_real(ret: &TypeRef) -> bool {
+    !ret.array && ret.kind == TypeKind::Real
 }
 
 fn plural(n: usize) -> &'static str {
