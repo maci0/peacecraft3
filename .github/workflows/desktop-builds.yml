@@ -84,10 +84,41 @@ jobs:
         run: ${{ matrix.python }} tools/build-desktop.py --self-test
       - name: Build, test, and package
         run: ${{ matrix.python }} tools/build-desktop.py '${{ matrix.target }}'
+      # if-no-files-found: warn (not error) with if: always(): a failed build
+      # must still upload whatever dist/ holds for diagnosis, and must not
+      # fail a second time for having nothing to upload. A successful build
+      # is still checked by the named step below, which errors when the
+      # archive or its checksum pair is missing.
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
         with:
           name: peacecraft3-${{ matrix.target }}
           path: dist/peacecraft3-*-${{ matrix.target }}.*
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
           compression-level: 0
+          overwrite: true
+      # Python (not sha256sum): macOS runners have no GNU sha256sum.
+      - name: Verify uploaded archive pair
+        if: success()
+        run: |
+          ${{ matrix.python }} - '${{ matrix.target }}' <<'PY'
+          import glob, hashlib, os, sys
+          target = sys.argv[1]
+          archives = sorted(
+              p for pat in (f"dist/peacecraft3-*-{target}.zip", f"dist/peacecraft3-*-{target}.tar.gz")
+              for p in glob.glob(pat))
+          if len(archives) != 1:
+              print(f"error: expected one archive for {target} in dist/, found {archives}", file=sys.stderr)
+              sys.exit(1)
+          archive = archives[0]
+          fields = open(archive + ".sha256", encoding="utf-8").read().split()
+          digest = hashlib.sha256()
+          with open(archive, "rb") as stream:
+              for block in iter(lambda: stream.read(1024 * 1024), b""):
+                  digest.update(block)
+          if len(fields) != 2 or fields[0] != digest.hexdigest() or fields[1] != os.path.basename(archive):
+              print(f"error: checksum pair mismatch for {archive}", file=sys.stderr)
+              sys.exit(1)
+          print(f"{archive}: OK")
+          PY

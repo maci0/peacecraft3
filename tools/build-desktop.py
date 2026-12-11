@@ -293,6 +293,20 @@ def self_test():
     readme = archive_readme(version, license_expr, TARGETS[0]).decode("utf-8")
     assert readme.startswith(f"PeaceCraft III {version} ({TARGETS[0]})")
     assert "PEACECRAFT3_INSTALL" in readme and "ffmpeg" in readme
+    # Checksum publish: staged rename leaves a complete pair, overwrites a
+    # stale pair atomically, and never truncates the target in place.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "peacecraft3-fixture.zip"
+        archive.write_bytes(b"synthetic archive")
+        target = write_checksum(archive)
+        digest = hashlib.sha256(b"synthetic archive").hexdigest()
+        assert target.read_text() == f"{digest}  {archive.name}\n", target.read_text()
+        assert not list(Path(tmp).glob(".*.staging-*"))
+        archive.write_bytes(b"synthetic archive v2")
+        write_checksum(archive)
+        digest2 = hashlib.sha256(b"synthetic archive v2").hexdigest()
+        assert target.read_text() == f"{digest2}  {archive.name}\n"
     print("All four executable formats checked; wrong architecture and truncated inputs rejected.")
 
 
@@ -343,6 +357,28 @@ def archive_readme(version, license_expr, target):
         "menu opens without it. See LICENSE-MIT.txt, LICENSE-APACHE.txt and\n"
         "FONT-LICENSE.txt for the licences covering this build.\n"
     ).encode("utf-8")
+
+
+def write_checksum(archive):
+    """Publish ``<archive>.sha256`` by staging + rename, like the archive.
+
+    A crash after the archive is renamed but during an in-place checksum
+    write left a new archive paired with a truncated or stale ``.sha256``,
+    which CI then uploaded as a verified pair. The verify step in the
+    workflow (and any consumer) must fail on a split pair, not pass on a
+    half-written one, so the checksum itself is staged beside its target
+    and renamed over it atomically.
+    """
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    checksum_target = archive.with_name(archive.name + ".sha256")
+    checksum_staging = archive.parent / f".{checksum_target.name}.staging-{os.getpid()}"
+    try:
+        checksum_staging.write_text(checksum + "  " + archive.name + "\n")
+        os.replace(checksum_staging, checksum_target)
+    except BaseException:
+        checksum_staging.unlink(missing_ok=True)
+        raise
+    return checksum_target
 
 
 def build(target):
@@ -398,8 +434,7 @@ def build(target):
     except BaseException:
         staging.unlink(missing_ok=True)
         raise
-    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_name(archive.name + ".sha256").write_text(checksum + "  " + archive.name + "\n")
+    write_checksum(archive)
     print("Built, tested, and verified " + str(archive), flush=True)
 
 
