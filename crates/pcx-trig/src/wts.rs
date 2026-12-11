@@ -491,7 +491,11 @@ impl Table {
         }
         for e in &self.entries {
             out.extend_from_slice(HEADER);
-            out.extend_from_slice(e.id.to_string().as_bytes());
+            let id_text = e.id.to_string();
+            for _ in id_text.len()..e.digits {
+                out.push(b'0');
+            }
+            out.extend_from_slice(id_text.as_bytes());
             out.extend_from_slice(b"\r\n");
             if let Some(c) = &e.comment {
                 out.extend_from_slice(&self.raw[c.clone()]);

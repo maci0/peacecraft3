@@ -1181,6 +1181,14 @@ macro_rules! lobby_frame_methods {
             pub fn keepalive(&self) -> Result<Keepalive, LobbyError> {
                 decode_keepalive(self.family(), self.id(), self.body())
             }
+            /// Reads a `W3GS_MAPPARTOK` acknowledgement.
+            pub fn map_part_ok(&self) -> Result<MapPartOk, LobbyError> {
+                decode_map_part_ok(self.family(), self.id(), self.body())
+            }
+            /// Reads a `W3GS_STARTDOWNLOAD` player id.
+            pub fn start_download(&self) -> Result<u8, LobbyError> {
+                decode_start_download(self.family(), self.id(), self.body())
+            }
             /// Reads a LAN announce frame.
             pub fn announce(&self) -> Result<Announce, LobbyError> {
                 decode_announce(self.family(), self.id(), self.body())

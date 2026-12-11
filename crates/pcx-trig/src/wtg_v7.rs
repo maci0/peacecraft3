@@ -71,6 +71,8 @@ pub struct Category {
     pub id: u32,
     pub name: Vec<u8>,
     pub is_comment: u32,
+    pub is_expandable: u32,
+    pub parent_id: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,12 +241,14 @@ impl<'a> WtgV7<'a> {
             let id = ru32(data, &mut p, "category id")?;
             let name = rcstr(data, &mut p, "category name")?;
             let is_comment = ru32(data, &mut p, "category is_comment")?;
-            let _ = ru32(data, &mut p, "category is_expandable")?;
-            let _ = ru32(data, &mut p, "category parent id")?;
+            let is_expandable = ru32(data, &mut p, "category is_expandable")?;
+            let parent_id = ru32(data, &mut p, "category parent id")?;
             categories.push(Category {
                 id,
                 name,
                 is_comment,
+                is_expandable,
+                parent_id,
             });
         }
         let unknown_root = ru32(data, &mut p, "unknown root word")?;
@@ -344,8 +348,8 @@ impl<'a> WtgV7<'a> {
             out.extend_from_slice(&c.name);
             out.push(0);
             out.extend_from_slice(&c.is_comment.to_le_bytes());
-            out.extend_from_slice(&1u32.to_le_bytes()); // is_expandable
-            out.extend_from_slice(&0u32.to_le_bytes()); // parent
+            out.extend_from_slice(&c.is_expandable.to_le_bytes());
+            out.extend_from_slice(&c.parent_id.to_le_bytes());
         }
         out.extend_from_slice(&self.unknown_root.to_le_bytes());
         out.extend_from_slice(&(self.variables.len() as u32).to_le_bytes());
