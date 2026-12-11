@@ -38,6 +38,19 @@ fn decode_in_pool(blp: &[u8], threads: usize) -> Vec<u8> {
         .num_threads(threads)
         .build()
         .unwrap();
+    // The pool must actually be live with the requested width, not a
+    // silent one-thread fallback: broadcast runs once on every pool
+    // thread and reports its index, so a degenerate pool fails here
+    // instead of comparing the one-thread code with itself.
+    let mut seen: Vec<usize> = pool.broadcast(|ctx| ctx.index());
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(
+        seen.len(),
+        threads,
+        "pool of {threads} threads ran on {} distinct threads",
+        seen.len()
+    );
     let header = pcx_blp::Header::parse(blp).unwrap();
     pool.install(|| pcx_blp::decode_jpeg(blp, &header, 0).unwrap())
 }
@@ -49,6 +62,11 @@ fn banded_jpeg_decode_matches_one_thread_bytes_at_every_size() {
         (GRAD_127X127, 127, 127),
         (GRAD_200X200, 200, 200),
         (GRAD_129X131, 129, 131),
+        // Fewer output rows than bands: width alone clears the
+        // decoder's threshold, so these take the banded path with
+        // 2 and 1 rows to split over 4 threads.
+        (GRAD_200X2, 200, 2),
+        (GRAD_200X1, 200, 1),
     ];
     // One-thread reference: an explicit single-thread pool. The banded
     // code still runs, but every band lands on one thread.
@@ -64,11 +82,17 @@ fn banded_jpeg_decode_matches_one_thread_bytes_at_every_size() {
         );
     }
 
-    // Banded: four threads split the row bands. Every byte must match
-    // the one-thread reference — an unwritten or late row differs.
-    for ((blp, w, h), want) in cases.iter().zip(&reference) {
-        let banded = decode_in_pool(blp, 4);
-        assert_eq!(&banded, want, "banded vs one-thread at {w}x{h}");
+    // Banded: two threads (an in-between core count) and four threads
+    // split the row bands. Every byte must match the one-thread
+    // reference — an unwritten or late row differs.
+    for threads in [2usize, 4] {
+        for ((blp, w, h), want) in cases.iter().zip(&reference) {
+            let banded = decode_in_pool(blp, threads);
+            assert_eq!(
+                &banded, want,
+                "banded ({threads} threads) vs one-thread at {w}x{h}"
+            );
+        }
     }
 
     // A repeat banded decode must be deterministic too: completion

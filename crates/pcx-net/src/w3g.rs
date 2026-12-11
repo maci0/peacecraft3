@@ -1197,6 +1197,83 @@ mod tests {
         assert_eq!(round.startup.encoded_tail, replay.startup.encoded_tail);
     }
 
+    /// Bit-at-a-time CRC-32 (IEEE, reflected): the scalar definition the
+    /// dispatched lanes in `crc32fast` must reproduce bit for bit. No
+    /// table, no slicing width, so a lane carrying a wrong partial is
+    /// caught here rather than cancelling out in a write/read round trip
+    /// through the same lanes.
+    fn scalar_crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+
+    /// Deterministic pseudo-random bytes (LCG), no asset data.
+    fn crc_pattern(len: usize) -> Vec<u8> {
+        let mut state = 0x1234_5678u32 ^ len as u32;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn crc32fast_matches_scalar_reference_at_lane_boundaries() {
+        // Standard check values pin the reference itself, so a wrong
+        // polynomial or reflection fails here instead of drifting with
+        // the lanes.
+        assert_eq!(scalar_crc32(b""), 0x0000_0000);
+        assert_eq!(scalar_crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(scalar_crc32(b"abc"), 0x3524_41C2);
+        // Every length the checksum lanes split on: short batches the
+        // scalar tail handles, plus the slicing widths either side.
+        for len in [
+            0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255,
+            256, 257, 1024, 4097,
+        ] {
+            let data = crc_pattern(len);
+            assert_eq!(
+                crc32fast::hash(&data),
+                scalar_crc32(&data),
+                "crc32fast at len {len}"
+            );
+        }
+        assert_eq!(crc32fast::hash(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32fast::hash(b"abc"), 0x3524_41C2);
+    }
+
+    #[test]
+    fn block_checksum_matches_scalar_folded_crc32() {
+        // Golden folded values, computed from the scalar definition
+        // above: a lane fault that changes either CRC moves the stored
+        // checksum, which an exact replay file must keep bit for bit.
+        for (len, want) in [
+            (0usize, 0x0000_BA4Bu32),
+            (1, 0x73D5_6E86),
+            (64, 0x19B3_540F),
+        ] {
+            let payload: Vec<u8> = (0..len).map(|i| ((i * 37 + 11) & 0xFF) as u8).collect();
+            let fold = |crc: u32| (crc ^ (crc >> 16)) & 0xFFFF;
+            let mut header = [0u8; BLOCK_HEAD_LEN];
+            header[..2].copy_from_slice(&(len as u16).to_le_bytes());
+            header[2..4].copy_from_slice(&(len as u16).to_le_bytes());
+            let scalar = fold(scalar_crc32(&header)) | (fold(scalar_crc32(&payload)) << 16);
+            assert_eq!(scalar, want, "scalar folded checksum at len {len}");
+            assert_eq!(
+                block_checksum(len as u16, len as u16, &payload),
+                want,
+                "block checksum at len {len}"
+            );
+        }
+    }
+
     #[test]
     fn a_player_name_with_slot_like_bytes_is_read_by_its_terminator() {
         let name = [0x1F, 0x01, 0x63, 0x22, 0x04];
