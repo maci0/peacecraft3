@@ -896,6 +896,7 @@ def decide_image(image, *, campaign, provider, model, client):
 def parser():
     cli = Parser(description=__doc__)
     cli.add_argument('--format', choices=['json', 'text'], default='json')
+    cli.add_argument('--version', action='version', version='campaign-agent 0.1.0')
     commands = cli.add_subparsers(dest='command', required=True)
     commands.add_parser('schema', help='offline command contract')
     decide = commands.add_parser('decide')
@@ -929,7 +930,19 @@ def selected_model(args):
     return check_model(args.model) if args.model else default_model(args.provider)
 
 
+def _requested_format(argv):
+    fmt = 'json'
+    argv = list(argv) if argv is not None else sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a == '--format' and i + 1 < len(argv):
+            fmt = argv[i + 1]
+        elif a.startswith('--format='):
+            fmt = a.split('=', 1)[1]
+    return fmt if fmt in ('json', 'text') else 'json'
+
+
 def main(argv=None):
+    args = None
     try:
         args = parser().parse_args(argv)
         if args.command == 'schema':
@@ -951,16 +964,24 @@ def main(argv=None):
         print(json.dumps(result) if args.format == 'json' else json.dumps(result, indent=2))
         return 0
     except KeyboardInterrupt:
-        print(json.dumps({'error': {
-            'kind': 'campaign_interrupted',
-            'message': 'Interrupted. Already sent input stays sent. Inspect the campaign journal before another run.',
-            'retryable': False,
-        }}), file=sys.stderr)
+        fmt = args.format if args is not None else _requested_format(argv)
+        if fmt == 'text':
+            print('error: Interrupted. Already sent input stays sent. Inspect the campaign journal before another run.', file=sys.stderr)
+        else:
+            print(json.dumps({'error': {
+                'kind': 'campaign_interrupted',
+                'message': 'Interrupted. Already sent input stays sent. Inspect the campaign journal before another run.',
+                'retryable': False,
+            }}), file=sys.stderr)
         return 130
     except (Failure, ref.Failure, OSError, ValueError) as error:
-        print(json.dumps({'error': {
-            'kind': 'campaign_failed', 'message': str(error), 'retryable': False,
-        }}), file=sys.stderr)
+        fmt = args.format if args is not None else _requested_format(argv)
+        if fmt == 'text':
+            print(f'error: {error}', file=sys.stderr)
+        else:
+            print(json.dumps({'error': {
+                'kind': 'campaign_failed', 'message': str(error), 'retryable': False,
+            }}), file=sys.stderr)
         return 2
 
 

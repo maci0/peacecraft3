@@ -364,6 +364,7 @@ def positive(value):
 def parser():
     p = Parser(description=__doc__)
     p.add_argument('--format', choices=['json', 'text'], default='json')
+    p.add_argument('--version', action='version', version='reference 0.2.0')
     s = p.add_subparsers(dest='command', required=True)
     s.add_parser('schema', help='offline command/effect/output contract')
     a = s.add_parser('prepare'); a.add_argument('--source', required=True); a.add_argument('--run-dir', required=True)
@@ -395,9 +396,22 @@ def parser():
     return p
 
 
-def main():
+def _requested_format(argv):
+    # Errors before parsing completes still honour an explicit --format text.
+    fmt = 'json'
+    argv = list(argv) if argv is not None else sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a == '--format' and i + 1 < len(argv):
+            fmt = argv[i + 1]
+        elif a.startswith('--format='):
+            fmt = a.split('=', 1)[1]
+    return fmt if fmt in ('json', 'text') else 'json'
+
+
+def main(argv=None):
+    args = None
     try:
-        args = parser().parse_args()
+        args = parser().parse_args(argv)
         if args.command == 'schema':
             result = json.loads((HERE / 'schema.json').read_text())
         else:
@@ -408,12 +422,21 @@ def main():
         print(json.dumps(result) if args.format == 'json' else json.dumps(result, indent=2))
         if args.command == 'compare' and not result['images_equal']:
             return 1
-        return 1 if args.command == 'rng-compare' and not result['rng_results_match'] else 0
+        # rng_differ is a distinct outcome from images_differ; codes must not collide.
+        return 3 if args.command == 'rng-compare' and not result['rng_results_match'] else 0
     except KeyboardInterrupt:
-        print(json.dumps({'error': {'kind': 'reference_interrupted', 'message': 'Interrupted; inspect retained receipts before starting a new run', 'retryable': False}}), file=sys.stderr)
+        fmt = args.format if args is not None else _requested_format(argv)
+        if fmt == 'text':
+            print('error: Interrupted; inspect retained receipts before starting a new run', file=sys.stderr)
+        else:
+            print(json.dumps({'error': {'kind': 'reference_interrupted', 'message': 'Interrupted; inspect retained receipts before starting a new run', 'retryable': False}}), file=sys.stderr)
         return 130
     except (Failure, OSError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
-        print(json.dumps({'error': {'kind': 'reference_failed', 'message': str(error), 'retryable': False}}), file=sys.stderr)
+        fmt = args.format if args is not None else _requested_format(argv)
+        if fmt == 'text':
+            print(f'error: {error}', file=sys.stderr)
+        else:
+            print(json.dumps({'error': {'kind': 'reference_failed', 'message': str(error), 'retryable': False}}), file=sys.stderr)
         return 2
 
 

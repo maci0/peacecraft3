@@ -398,9 +398,10 @@ attempt to release potentially held original inputs; inspect the retained receip
 before preparing another run. Interrupts emit a structured error with exit 130.
 
 Every command is noninteractive and returns JSON by default. `--format json|text`
-precedes the command; `report --output` names its destination. Errors are JSON on
-stderr with exit 2; completed data uses stdout with exit 0 or compare's difference
-outcome 1. Each command returns one
+precedes the command; `report --output` names its destination. Errors are one JSON object on stderr with exit 2 in the default json format, or
+human prose in `--format text`; completed data uses stdout with exit 0, compare's
+`images_differ` outcome 1, or rng-compare's `rng_differ` outcome 3. `--version`
+prints the tool version and exits 0. Each command returns one
 bounded document. Subprocess/protocol metadata is capped at 2 MiB; replay retains
 at most 256 events and 32 checkpoints. Prepare/capture/report refuse existing
 destinations. Launch returns an already-running owned container only when display

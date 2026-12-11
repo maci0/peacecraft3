@@ -92,6 +92,12 @@ fn usage(cmd: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Print the command summary to stdout; `--help` is a successful request.
+fn help() -> ExitCode {
+    println!("usage: blpx <info|dump|pixels|hash|export> <file.blp | install_dir> [relpath] [mip] [n]");
+    ExitCode::SUCCESS
+}
+
 /// The `(magic, content)` census over every `.blp` an install ships.
 fn census(dir: &std::path::Path) -> Result<(), String> {
     let mut set = pcx_mpq::MpqSet::open_wc3(dir).map_err(|e| format!("{dir:?}: {e}"))?;
@@ -216,10 +222,17 @@ fn info(label: &str, d: &[u8]) -> Result<(), pcx_blp::Error> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        return help();
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         return usage("<command>");
     };
     if args.len() < 2 {
+        return usage(cmd);
+    }
+    if !matches!(cmd, "info" | "dump" | "pixels" | "hash" | "export") {
+        eprintln!("unknown command {cmd}");
         return usage(cmd);
     }
     let first = std::path::PathBuf::from(&args[1]);

@@ -410,6 +410,10 @@ fn human03(ticks: u64) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("usage: sim_bench script-front-end load|parse|resolve | script-vm baseline|run | human03 [ticks]");
+        return;
+    }
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["script-front-end", stage @ ("load" | "parse" | "resolve")] => script_front_end(stage),
         ["script-vm", "baseline"] => script_vm(false),
@@ -420,6 +424,7 @@ fn main() {
     };
     if let Err(error) = result {
         eprintln!("sim_bench: {error}");
-        std::process::exit(1);
+        // Usage errors are exit 2; workload failures exit 1.
+        std::process::exit(if error.starts_with("usage:") { 2 } else { 1 });
     }
 }

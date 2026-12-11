@@ -24,8 +24,19 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
     let paths: Vec<String> = args.collect();
-    if paths.is_empty() || matches!(cmd.as_str(), "-h" | "--help" | "help") {
-        eprintln!("usage: scriptx <lex|parse|stats|hash|resolve> <file.j | -> [prelude.j ...]");
+    const USAGE: &str =
+        "usage: scriptx <lex|parse|stats|hash|resolve> <file.j | -> [prelude.j ...]";
+    if matches!(cmd.as_str(), "-h" | "--help" | "help") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if !matches!(cmd.as_str(), "lex" | "parse" | "stats" | "hash" | "resolve") {
+        eprintln!("scriptx: unknown command `{cmd}`");
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    if paths.is_empty() {
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     let (main, prelude_paths) = paths.split_first().expect("at least one path");
@@ -33,7 +44,7 @@ fn main() -> ExitCode {
         Ok(s) => s,
         Err(e) => {
             eprintln!("scriptx: {e}");
-            return ExitCode::from(2);
+            return ExitCode::from(1);
         }
     };
     match cmd.as_str() {

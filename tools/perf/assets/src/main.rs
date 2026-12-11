@@ -83,7 +83,7 @@ fn main() -> ExitCode {
     };
     let rest: Vec<String> = args.collect();
     match command.as_str() {
-        "--help" | "-h" => {
+        "--help" | "-h" | "help" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }

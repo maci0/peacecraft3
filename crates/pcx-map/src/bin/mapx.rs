@@ -347,6 +347,19 @@ fn format_hash(m: &Map<'_>, what: &Format) {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("census");
+    if matches!(cmd, "-h" | "--help" | "help") {
+        println!("usage: mapx <census|info|dump|hash|hashall|doo|shd|map|ter|w3i> ...");
+        return ExitCode::SUCCESS;
+    }
+    if !matches!(
+        cmd,
+        "census" | "info" | "dump" | "hash" | "hashall" | "doo" | "shd" | "map" | "ter"
+            | "w3i"
+    ) {
+        eprintln!("unknown command {cmd}");
+        eprintln!("usage: mapx <census|info|dump|hash|hashall|doo|shd|map|ter|w3i> ...");
+        return ExitCode::from(2);
+    }
     let dir = install_dir();
 
     let mut set = match pcx_mpq::MpqSet::open_wc3(&dir) {

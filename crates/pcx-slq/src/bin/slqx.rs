@@ -16,10 +16,19 @@ use pcx_slq::{Severity, Table};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: slqx info|dump|hash <file.slk> [args]";
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("{usage}");
+        return ExitCode::SUCCESS;
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         eprintln!("{usage}");
         return ExitCode::from(2);
     };
+    if !matches!(cmd, "info" | "dump" | "hash") {
+        eprintln!("unknown command {cmd}");
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    }
     if args.len() < 2 {
         eprintln!("{usage}");
         return ExitCode::from(2);

@@ -99,6 +99,10 @@ fn digest(world: &World) -> u64 {
 fn main() {
     let timing = match std::env::args().nth(1).as_deref() {
         None => false,
+        Some("-h" | "--help" | "help") => {
+            println!("usage: peacecraft-perf [--timing]");
+            return;
+        }
         Some("--timing") => true,
         _ => {
             eprintln!("usage: peacecraft-perf [--timing]");

@@ -13,6 +13,11 @@
       "type": "string",
       "enum": ["json", "text"],
       "default": "json"
+    },
+    {
+      "name": "--version",
+      "type": "flag",
+      "description": "Print version and exit 0."
     }
   ],
   "commands": [

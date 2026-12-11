@@ -322,20 +322,32 @@ fn show_value(v: &Value) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!(
+            "usage: objx <census|editor|unit|diff|info|dump|hash> <install_dir> [map.w3m] [war3map.w3u]"
+        );
+        return ExitCode::SUCCESS;
+    }
     let dir = install_dir();
     let result = match args.first().map(String::as_str).unwrap_or("census") {
         "census" => cmd_census(&dir),
         "editor" => cmd_editor(&dir),
         "unit" => match args.get(3).or_else(|| args.get(2)) {
             Some(rc) => cmd_unit(&dir, rc),
-            None => Err("usage: objx unit <install_dir> <rawcode>".into()),
+            None => {
+                eprintln!("usage: objx unit <install_dir> <rawcode>");
+                return ExitCode::from(2);
+            }
         },
         "diff" => {
             let map = args.get(2);
             let only = args.get(3).map(String::as_str);
             match map {
                 Some(m) => cmd_diff(&dir, m, only),
-                None => Err("usage: objx diff <install_dir> [map.w3m] [war3map.w3u]".into()),
+                None => {
+                    eprintln!("usage: objx diff <install_dir> [map.w3m] [war3map.w3u]");
+                    return ExitCode::from(2);
+                }
             }
         }
         "info" | "dump" | "hash" => {

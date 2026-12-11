@@ -52,6 +52,15 @@ fn ascii(data: &[u8]) -> String {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("info");
+    if matches!(cmd, "-h" | "--help" | "help") {
+        println!("usage: mdlx <rank|info|dump> <install_dir> [model.mdx] [TAG] [bytes]");
+        return ExitCode::SUCCESS;
+    }
+    if !matches!(cmd, "rank" | "info" | "dump") {
+        eprintln!("unknown command {cmd}");
+        eprintln!("usage: mdlx <rank|info|dump> ...");
+        return ExitCode::from(2);
+    }
     let dir = install_dir();
 
     let mut set = match open_set(&dir) {

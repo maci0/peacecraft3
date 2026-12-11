@@ -16,6 +16,11 @@
         "text"
       ],
       "default": "json"
+    },
+    {
+      "name": "--version",
+      "type": "flag",
+      "description": "Print version and exit 0."
     }
   ],
   "commands": [
@@ -476,7 +481,10 @@
             "const": false
           }
         }
-      }
+      },
+      "outcomes": [
+        "images_differ"
+      ]
     },
     {
       "name": "rng-plan",
@@ -542,7 +550,7 @@
     },
     {
       "name": "rng-compare",
-      "description": "Compare exact serial RNG records from 2..8 independent original and recreation receipts each. Exit 0 matches,1 differs,2 refuses. Never certifies world/render lockstep.",
+      "description": "Compare exact serial RNG records from 2..8 independent original and recreation receipts each. Exit 0 matches,3 differs (rng_differ outcome),2 refuses. Never certifies world/render lockstep.",
       "effects": "non_idempotent",
       "output_kind": "data",
       "cardinality": "single",
@@ -611,7 +619,10 @@
             "const": false
           }
         }
-      }
+      },
+      "outcomes": [
+        "rng_differ"
+      ]
     }
   ],
   "errors": [
@@ -633,6 +644,11 @@
       "name": "images_differ",
       "description": "Completed paired captures differ. Structured comparison data is on stdout; this does not establish a cause or deterministic parity.",
       "code": 1
+    },
+    {
+      "name": "rng_differ",
+      "description": "Completed RNG fixture comparison differs. Structured comparison data is on stdout; this does not establish deterministic parity.",
+      "code": 3
     }
   ],
   "extensions": {

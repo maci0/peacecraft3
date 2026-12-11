@@ -37,6 +37,10 @@ fn usage() -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn execute() -> Result<(), (u8, String)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("{}", usage());
+        return Ok(());
+    }
     match args.first().map(String::as_str) {
         Some("record") => record(&args[1..]),
         Some("compare") => compare(&args[1..]),

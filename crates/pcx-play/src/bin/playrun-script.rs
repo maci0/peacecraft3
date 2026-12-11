@@ -3,6 +3,12 @@
 fn main() -> std::process::ExitCode {
     use pcx_play::scripts::{AssetIdentity, MapScripts, ScriptAsset};
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!(
+            "usage: playrun-script <edition> <version> <asset-source> <common.j> <Blizzard.j> <war3map.j> [war3map.wts]"
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
     if !(args.len() == 6 || args.len() == 7) {
         eprintln!(
             "usage: playrun-script <edition> <version> <asset-source> <common.j> <Blizzard.j> <war3map.j> [war3map.wts]"

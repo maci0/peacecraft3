@@ -110,7 +110,7 @@ class CampaignAgentTests(unittest.TestCase):
                 self.assertEqual(arg['type'], kind, f'{name} {arg["name"]}')
         globals_declared = schema['global_args']
         format_action = parser._option_string_actions['--format']
-        self.assertEqual([arg['name'] for arg in globals_declared], ['--format'])
+        self.assertEqual([arg['name'] for arg in globals_declared], ['--format', '--version'])
         self.assertEqual(globals_declared[0]['enum'], list(format_action.choices))
         self.assertEqual(globals_declared[0]['default'], format_action.default)
 

@@ -55,11 +55,20 @@ const USAGE: &str = "usage: tgax info|dump|pixels|hash|export <file.tga> [arg] [
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let Some(cmd) = args.first().map(String::as_str) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
     if args.len() < 2 {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    if !matches!(cmd, "info" | "dump" | "pixels" | "hash" | "export") {
+        eprintln!("unknown command {cmd}");
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }

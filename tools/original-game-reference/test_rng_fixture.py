@@ -129,7 +129,7 @@ class RngFixtureTests(unittest.TestCase):
             record['files']['observation']['sha256'] = rng.digest(trace.read_bytes())
             receipts[-1].write_bytes(rng.encoded(record))
             result = self.compare(fixture, receipts, root / 'difference')
-            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.returncode, 3, result.stderr)
             self.assertFalse(result.stderr)
             self.assertEqual(json.loads(result.stdout)['first_divergence']['step'], 2)
 

@@ -3,17 +3,19 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     use std::io::Write;
-    match execute().and_then(|source| {
-        std::io::stdout()
-            .lock()
-            .write_all(source.as_bytes())
-            .map_err(|e| e.to_string())
-    }) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+    match execute() {
         Err(error) => {
             eprintln!("playgen: {error}");
-            std::process::ExitCode::from(2)
+            return std::process::ExitCode::from(2);
         }
+        Ok(source) if source.is_empty() => return std::process::ExitCode::SUCCESS,
+        Ok(source) => match std::io::stdout().lock().write_all(source.as_bytes()) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("playgen: {error}");
+                std::process::ExitCode::from(2)
+            }
+        },
     }
 }
 
@@ -27,6 +29,10 @@ fn execute() -> Result<String, String> {
         generator::{ActionKind, Limits, MovementSpec, generate},
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("usage: playgen SEED TICKS UNITS ACTIONS MIN_X MAX_X MIN_Y MAX_Y MAX_WORK MAX_BYTES OWNER [OWNER ...]");
+        return Ok(String::new());
+    }
     if args.len() < 11 {
         return Err("usage: playgen SEED TICKS UNITS ACTIONS MIN_X MAX_X MIN_Y MAX_Y MAX_WORK MAX_BYTES OWNER [OWNER ...]".into());
     }

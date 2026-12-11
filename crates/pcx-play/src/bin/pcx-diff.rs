@@ -14,6 +14,13 @@ fn main() {
 #[cfg(not(target_arch = "wasm32"))]
 fn run() {
     let args: Vec<String> = std::env::args().collect();
+    if args
+        .get(1)
+        .is_some_and(|arg| matches!(arg.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("usage: pcx-diff <left.trace> <right.trace> | pcx-diff minimize <left.rpl> <right.rpl> <original-seed> <max-oracles> <max-inspections> [candidate-seed ...]");
+        return;
+    }
     if args.get(1).is_some_and(|arg| arg == "minimize") {
         match minimize(&args[2..]) {
             Ok(summary) => println!("{summary}"),

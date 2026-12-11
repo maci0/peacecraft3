@@ -17,7 +17,12 @@ fn execute() -> Result<(), (u8, String)> {
     use pcx_play::{Rpl, Trace, first_divergence};
     let usage = "usage: playrun <scenario.rpl> <output.trace> [--runs <count>] [--baseline <baseline.trace>] [--max-work <count>]";
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or((2, usage.into()))?;
+    let first = args.next();
+    if first.as_deref().is_some_and(|a| matches!(a, "-h" | "--help" | "help")) {
+        println!("{usage}");
+        return Ok(());
+    }
+    let path = first.ok_or((2, usage.into()))?;
     let output = args.next().ok_or((2, usage.into()))?;
     let mut runs = 1usize;
     let mut baseline = None;
