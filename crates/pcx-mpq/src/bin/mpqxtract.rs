@@ -16,6 +16,7 @@
 
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pcx_mpq::MpqArchive;
 
@@ -263,19 +264,26 @@ fn main() -> ExitCode {
                         // previous extraction up front, so an interrupted rerun
                         // leaves a partial file where a complete one stood.
                         // Stage beside the destination, then rename over it.
+                        // The counter makes the staging name unique per call:
+                        // concurrent processes extracting to one destination
+                        // must not share (and rename away) each other's stage.
+                        static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+                        let stage = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
                         let parent = destination.parent().filter(|p| !p.as_os_str().is_empty());
                         let staging = match parent {
                             Some(dir) => dir.join(format!(
-                                ".mpqxtract-{}-{}.tmp",
+                                ".mpqxtract-{}-{}-{}.tmp",
                                 std::process::id(),
+                                stage,
                                 destination
                                     .file_name()
                                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                             )),
                             None => {
                                 std::path::PathBuf::from(format!(
-                                    ".mpqxtract-{}-{}.tmp",
+                                    ".mpqxtract-{}-{}-{}.tmp",
                                     std::process::id(),
+                                    stage,
                                     destination
                                         .file_name()
                                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
