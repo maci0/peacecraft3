@@ -750,6 +750,20 @@ def append_jsonl(path, value):
     line = json.dumps(value, sort_keys=True)
     if len(line) > MAX_RESPONSE_BYTES:
         raise Failure('campaign journal line exceeds 2 MiB')
+    # Campaign steps carry a unique `step` index; a rerun/retry that re-appends
+    # the same step must converge, not duplicate the journal row (and the
+    # action it records) a second time.
+    step = value.get('step') if isinstance(value, dict) else None
+    if type(step) is int and path.is_file():
+        for existing in path.read_text().splitlines():
+            if not existing.strip():
+                continue
+            try:
+                row = json.loads(existing)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and row.get('step') == step:
+                return
     with path.open('a') as output:
         output.write(line + '\n')
 

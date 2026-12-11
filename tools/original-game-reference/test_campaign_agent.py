@@ -340,6 +340,17 @@ class CampaignAgentTests(unittest.TestCase):
             self.assertEqual(first['label'], 'campaign-0000')
             self.assertEqual(first['step'], 0)
 
+    def test_append_jsonl_same_step_twice_converges_to_one_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / 'steps.ndjson'
+            record = {'step': 0, 'act': 'left_click', 'x': 1, 'y': 2}
+            agent.append_jsonl(journal, record)
+            agent.append_jsonl(journal, record)
+            agent.append_jsonl(journal, {'step': 1, 'act': 'wait'})
+            rows = journal.read_text().splitlines()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(agent.prior_actions(journal), ['left_click 1 2', 'wait'])
+
     def test_play_right_click_uses_button_three(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
