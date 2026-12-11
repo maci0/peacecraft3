@@ -6545,7 +6545,6 @@ mod clid {
     }
 }
 
-// ===========================================================================
 // PRE2 — particle emitters (v2)
 //
 // Everything from this line to the end of the file belongs to the `PRE2`
@@ -6587,7 +6586,6 @@ mod clid {
 // into named floats, which is the same line this crate draws for `PRE2`'s
 // fields in `MDLPARTICLEEMITTER2` where the reforged PDB gives names but the
 // vanilla bytes give only widths.
-// ===========================================================================
 
 /// Byte width of the fixed prelude inside a `PRE2` record's body.
 ///

@@ -385,7 +385,6 @@ pub fn control_items_for(
     Ok((items, unsupported))
 }
 
-// ---------------------------------------------------------------------------
 // Bevy UI.
 
 use bevy::ecs::system::SystemParam;

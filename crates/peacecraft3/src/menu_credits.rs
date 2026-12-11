@@ -184,9 +184,7 @@ pub struct CreditsContent {
     pub sections: Vec<CreditSection>,
 }
 
-// ---------------------------------------------------------------------------
 // MiscUI selection
-// ---------------------------------------------------------------------------
 
 fn strip_line_comment(line: &str) -> &str {
     match line.find("//") {
@@ -264,9 +262,7 @@ pub fn select_map_path(misc_ui: &[u8], edition: u32) -> Result<String, CreditsEr
     }
 }
 
-// ---------------------------------------------------------------------------
 // war3map.wts
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 /// Parse shipped `war3map.wts` bytes into an id → text map. `pcx-trig`
@@ -280,9 +276,7 @@ pub fn parse_wts<'a>(bytes: &'a [u8]) -> Result<pcx_trig::Wts<'a>, CreditsError>
     })
 }
 
-// ---------------------------------------------------------------------------
 // war3map.j sequence scan
-// ---------------------------------------------------------------------------
 
 /// One token of the small JASS surface this reader understands. Anything
 /// outside this surface inside a credits action is an error, so the scan
@@ -624,9 +618,7 @@ pub fn parse_sequence(
     Ok(sections)
 }
 
-// ---------------------------------------------------------------------------
 // Install read (non-WASM; the browser path supplies bytes separately)
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 /// Build content from already-extracted map bytes. This is the seam the

@@ -679,21 +679,7 @@ mod tests {
         let key: u32 = 0xE10010;
         let prefix: u32 = 0xE10020;
         let fmt: u32 = 0xE10030;
-        // FontTexture lookup caller
-        put(
-            &mut m,
-            0x42eeda,
-            &[
-                0x68,
-                sec.to_le_bytes()[0],
-                sec.to_le_bytes()[1],
-                sec.to_le_bytes()[2],
-                sec.to_le_bytes()[3],
-            ],
-        );
-        // NOTE: swapped order below is corrected by dedicated puts:
-        // 0x42eeda must be FontTexture, 0x42eedf Misc. Rebuild correctly:
-        m.remove(&0x42eeda);
+        // FontTexture lookup caller: 0x42eeda is FontTexture, 0x42eedf is Misc.
         put(
             &mut m,
             0x42eeda,
@@ -716,8 +702,6 @@ mod tests {
                 sec.to_le_bytes()[3],
             ],
         );
-        put(&mut m, 0x42eee4, &[0xe8, 0x00, 0x00, 0x00, 0x00]); // call target checked separately; patch below
-        m.remove(&0x42eee4);
         let disp = (0x430570u32).wrapping_sub(0x42eee4 + 5);
         put(
             &mut m,

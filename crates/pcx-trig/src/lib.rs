@@ -339,9 +339,7 @@ pub enum Error {
     BadTriggerDataLine { line: usize, text: String },
 }
 
-// ---------------------------------------------------------------------------
 // TriggerData.txt arity table
-// ---------------------------------------------------------------------------
 
 /// How many parameters each editor function takes.
 ///
@@ -447,9 +445,7 @@ impl TriggerArity {
     }
 }
 
-// ---------------------------------------------------------------------------
 // war3map.wts
-// ---------------------------------------------------------------------------
 
 /// One `STRING <n>` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -677,9 +673,7 @@ impl WtsFraming {
     }
 }
 
-// ---------------------------------------------------------------------------
 // war3map.wct
-// ---------------------------------------------------------------------------
 
 /// One custom-text block: the exact `L` bytes of one trigger's custom JASS
 /// (the trailing NUL of a non-empty text is inside those bytes).
@@ -880,9 +874,7 @@ impl WctFraming {
     }
 }
 
-// ---------------------------------------------------------------------------
 // war3map.wtg
-// ---------------------------------------------------------------------------
 
 /// One trigger category record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1597,9 +1589,7 @@ fn read_cstring(data: &[u8], p: &mut usize) -> Result<Vec<u8>, Error> {
     Ok(s)
 }
 
-// ---------------------------------------------------------------------------
 // cross-file relations
-// ---------------------------------------------------------------------------
 
 /// The measured relations between one WCT file and its map's WTG file.
 ///
@@ -1640,9 +1630,7 @@ pub fn wct_wtg_violations(wct: &Wct<'_>, wtg: &Wtg<'_>) -> Vec<String> {
     out
 }
 
-// ---------------------------------------------------------------------------
 // install helpers
-// ---------------------------------------------------------------------------
 
 /// Every `.w3m` / `.w3n` path in an install, from the union of every member
 /// archive's `(listfile)`.

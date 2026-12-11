@@ -141,17 +141,7 @@ pub fn route_ok_options(
     witness: &Weak<()>,
     committed: Result<(), String>,
 ) -> bool {
-    if committed.is_err() {
-        return false;
-    }
-    if !route.bound(witness) {
-        return false;
-    }
-    nav.selected_offer = None;
-    route.state = InGameRoute::Escape;
-    route.session = None;
-    nav.open(Screen::Main);
-    true
+    committed.is_ok() && close_to_escape(route, nav, witness, true)
 }
 
 /// Minimal registration. Events are plain types; main can register them with
