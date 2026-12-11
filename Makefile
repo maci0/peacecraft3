@@ -1,0 +1,66 @@
+# Contributor entry points. Every target wraps a command that already
+# exists in CI (tools/build-desktop.py) or the release gates recorded in
+# TRACKER.md / PLAN.md; this file only enumerates them in one place.
+# Run `make` (or `make help`) to list targets.
+#
+# Test isolation (AGENTS.md): run tests headless and muted. The Rust test
+# harness itself needs no display/audio server (`--offline` avoids network
+# fetches); do not run the game binary from `make test`.
+
+CARGO ?= cargo
+LOCKED := --locked --offline
+# Workspace gate recorded in PLAN.md §Tier C / TRACKER merged-tree runs:
+# inventory/ECS fixtures plus the session-server tests. The narrower
+# `test` target below covers the common edit loop; `test-full` is the
+# pre-push check.
+FULL_FEATURES := pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/session-server
+
+.DEFAULT_GOAL := help
+
+.PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full verify build-desktop-selftest
+
+help: ## List these targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-22s %s\n", $$1, $$2}'
+
+doctor: ## Preflight: toolchain channel, components, sysdeps, ffmpeg (names the fix)
+	@printf 'toolchain: '; rustup show active-toolchain 2>/dev/null || echo MISSING-rustup
+	@printf 'rustc:     '; rustc --version 2>/dev/null || echo MISSING-rustc
+	@printf 'cargo:     '; cargo --version 2>/dev/null || echo MISSING-cargo
+	@rustup component list --installed 2>/dev/null | grep -qx 'rustfmt-.*' || echo 'MISSING component rustfmt: run `rustup component add rustfmt clippy`'
+	@rustup component list --installed 2>/dev/null | grep -qx 'clippy-.*' || echo 'MISSING component clippy: run `rustup component add rustfmt clippy`'
+	@command -v ffmpeg >/dev/null 2>&1 || echo 'MISSING ffmpeg on PATH: the startup cinematic needs it (game menu opens without it); install ffmpeg to enable playback'
+	@command -v wasmtime >/dev/null 2>&1 || echo 'MISSING wasmtime on PATH: needed only for `cargo test --target wasm32-wasip1` (see .cargo/config.toml); native tests do not need it'
+	@for p in alsa wayland-client xkbcommon libudev x11; do pkg-config --exists $$p 2>/dev/null || echo "MISSING pkg-config $$p: see README 'Contributor setup' for the Linux packages (libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev)"; done
+	@echo 'doctor: done (lines above name missing pieces; silence means preflight passed)'
+
+fmt: ## Format the workspace (cargo fmt)
+	$(CARGO) fmt --all
+
+fmt-check: ## Fail if formatting drifts (cargo fmt --check)
+	$(CARGO) fmt --all -- --check
+
+clippy: ## Strict native clippy, warnings denied (workspace, all targets)
+	$(CARGO) clippy --workspace --all-targets $(LOCKED) --features $(FULL_FEATURES) -- -D warnings
+
+clippy-wasm: ## Strict WASM clippy for the browser-testable crates
+	$(CARGO) clippy -p pcx-play -p pcx-sim -p pcx-mpq --lib --target wasm32-unknown-unknown $(LOCKED) -- -D warnings
+
+check: ## Fast native type-check of the workspace
+	$(CARGO) check --workspace --all-targets $(LOCKED) --features $(FULL_FEATURES)
+
+check-wasm: ## WASM library check (browser target)
+	$(CARGO) check -p pcx-play -p pcx-sim --lib --target wasm32-unknown-unknown $(LOCKED)
+
+test: ## Common loop: test one package, e.g. `make test PKG=pcx-mpq TEST=header`
+	$(CARGO) test $(if $(PKG),-p $(PKG),--workspace) $(LOCKED) $(if $(FEATURES),--features $(FEATURES),) $(if $(TEST),-- $(TEST),)
+# For an integration-test file, use cargo directly so the file is selected:
+#   cargo test -p pcx-mdl --test pose_sampling --locked --offline
+# TEST above is a name filter for lib/bin/integration harnesses alike.
+
+test-full: ## Full workspace gate (PLAN.md): features + all tests, local-input gates ignored
+	$(CARGO) test --workspace $(LOCKED) --features $(FULL_FEATURES)
+
+verify: fmt-check clippy test-full ## Everything CI/gates check, in one step (pre-push)
+
+build-desktop-selftest: ## Packaging-helper self-test (the CI desktop job runs this first)
+	python3 tools/build-desktop.py --self-test

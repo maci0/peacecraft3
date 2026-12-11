@@ -67,6 +67,29 @@ in progress.
 
 ## Quick start
 
+Requirements (machine-readable where the ecosystem has a file for it):
+
+- **Rust**: edition 2024, `rust-version = 1.99` (`Cargo.toml`).
+  [`rust-toolchain.toml`](rust-toolchain.toml) pins the `stable` channel
+  with `rustfmt` + `clippy` and the `wasm32-unknown-unknown` /
+  `wasm32-wasip1` targets, so `rustup` selects them on a fresh clone
+  instead of failing with `feature edition2024 is required` on an older
+  default toolchain. Warnings are denied (`[workspace.lints]`).
+- **Linux only** (Bevy `x11`/`wayland` + ALSA link at build time; discovered
+  only through linker errors otherwise):
+
+  ```sh
+  sudo apt install pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libudev-dev libx11-dev
+  ```
+
+  Windows needs the MSVC build tools / Windows SDK and macOS needs
+  `xcode-select --install` (see [docs/build-desktop.md](docs/build-desktop.md)).
+- **`ffmpeg` on `PATH`** for the startup cinematic only; the game menu opens
+  without it. **`wasmtime`** only for `cargo test --target wasm32-wasip1`
+  (`.cargo/config.toml`); native tests do not need it.
+- **`make doctor`** runs the preflight above and names each missing piece
+  instead of letting it surface as a linker or toolchain error.
+
 Set the path to your own Legacy 1.29.2.9231 installation, then run the app:
 
 ```sh
@@ -93,6 +116,31 @@ The compatibility tree contains a `1.26.0.6401` Game.dll and serves parser
 cross-checks. These versions identify the executables. See the
 [artifact evidence](docs/re-notes/glue-coordinate-runtime.md#exact-artifacts)
 for archive and installer scope.
+
+### Tests (no original assets needed)
+
+`make` lists every contributor target (`make help`). The common edit loop
+and the pre-push gate are:
+
+```sh
+make doctor                              # preflight: toolchain, sysdeps, ffmpeg
+make test PKG=pcx-mpq TEST=header        # one package, one name filter
+cargo test -p pcx-mdl --test pose_sampling --locked --offline  # one integration-test file
+make test-full                           # workspace gate (PLAN.md features)
+make verify                              # fmt --check + strict clippy + test-full
+```
+
+Run tests headless and muted (AGENTS.md). `--locked --offline` avoids
+network fetches; no display or audio server is needed for the Rust harness.
+Tests that need your own install are `#[ignore]`d by default and name their
+env var in the ignore message (`PEACECRAFT3_INSTALL`,
+`PEACECRAFT3_LEGACY_DIR`, `PCX_WC3_INSTALL`, …); run one with
+`-- --ignored` once you have set it. A test that skips because its local
+input is absent is not coverage — see the local-input notes below.
+
+Regeneration: `Cargo.lock` is committed (`--locked` everywhere); refresh it
+only via cargo (`cargo update`), never by hand. `cargo fmt` reformats;
+`cargo fmt -- --check` is the gate above.
 
 Run `cargo test -p pcx-mpq` for archive tests. Local-input checks use these
 paths independently of `PEACECRAFT3_INSTALL`.
