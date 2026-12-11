@@ -4,7 +4,8 @@
 The archive ships the executable plus the licence texts and run notes its
 recipients need: the workspace licence (`MIT OR Apache-2.0`), the embedded
 DejaVu font licence, the MPL-2.0 text covering the Symphonia MP3 decoder
-linked into the binary, and a README naming the project version, the
+linked into the binary, a CycloneDX SBOM generated from the committed
+`Cargo.lock`, and a README naming the project version, the
 target, and the `PEACECRAFT3_INSTALL` / `ffmpeg` runtime requirements.
 Version and licence are read from the workspace `Cargo.toml`, never
 restated here.
@@ -15,6 +16,7 @@ import datetime
 import gzip
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import tomllib
 import zipfile
 
 
@@ -365,6 +368,50 @@ def self_test():
     assert readme.startswith(f"PeaceCraft III {version} ({TARGETS[0]})")
     assert "PEACECRAFT3_INSTALL" in readme and "ffmpeg" in readme
     assert "innoextract" in readme
+    assert "sbom.cyclonedx.json" in readme
+    # SBOM: synthetic lock entries cover registry/local/git origins,
+    # duplicate versions stay distinct, order is deterministic, and
+    # malformed entries are refused instead of silently dropped.
+    fixture = [
+        {"name": "zeta", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index",
+         "checksum": "a" * 64},
+        {"name": "alpha", "version": "2.0.0"},
+        {"name": "zeta", "version": "1.1.0", "source": "registry+https://github.com/rust-lang/crates.io-index",
+         "checksum": "b" * 64},
+        {"name": "gitty", "version": "0.1.0", "source": "git+https://example.invalid/repo?rev=abc#abc"},
+    ]
+    doc = sbom_document(fixture, version, license_expr)
+    assert doc["bomFormat"] == "CycloneDX" and doc["specVersion"] == "1.5"
+    assert [c["name"] for c in doc["components"]] == ["gitty", "alpha", "zeta", "zeta"]
+    assert doc["components"][1]["purl"] == "pkg:cargo/alpha@2.0.0"
+    assert "hashes" not in doc["components"][1]
+    assert doc["components"][3]["hashes"] == [{"alg": "SHA-256", "content": "b" * 64}]
+    assert doc["components"][0]["externalReferences"][0]["type"] == "vcs"
+    assert sbom_document(list(reversed(fixture)), version, license_expr) == doc
+    for bad in (
+        [{"version": "1.0.0"}],
+        [{"name": "x", "version": "1.0.0", "checksum": "short"}],
+        [{"name": "x", "version": "1.0.0"}, {"name": "x", "version": "1.0.0"}],
+        ["not-a-table"],
+    ):
+        try:
+            sbom_document(bad, version, license_expr)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("accepted a malformed SBOM entry: " + repr(bad))
+    sbom_name, sbom_bytes = sbom_file(root)
+    assert sbom_name == "sbom.cyclonedx.json" and sbom_bytes.endswith(b"\n")
+    real = json.loads(sbom_bytes)
+    lock_packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    assert len(real["components"]) == len(lock_packages)
+    assert real["serialNumber"].startswith("urn:uuid:")
+    assert sbom_file(root)[1] == sbom_bytes
+    by_purl = {c.get("purl"): c for c in real["components"]}
+    assert by_purl["pkg:cargo/symphonia@0.6.1"]["properties"][0]["value"] == "registry"
+    registry = [c for c in real["components"]
+                if c["properties"][0]["value"] == "registry"]
+    assert registry and all("hashes" in c for c in registry)
     # Checksum publish: staged rename leaves a complete pair, overwrites a
     # stale pair atomically, and never truncates the target in place.
     import tempfile
@@ -417,6 +464,103 @@ def license_files(root):
     )
 
 
+def sbom_document(packages, version, license_expr):
+    """CycloneDX 1.5 inventory derived only from `Cargo.lock` entries.
+
+    The lockfile carries name/version/source/checksum but no licence
+    fields, so components carry no invented licence data: the licence
+    texts shipped beside this SBOM cover the project's own terms and
+    the MPL-2.0 decoder, and scanners match components by purl and
+    SHA-256 (present for every registry entry). Local/vendored patch
+    entries have no lock checksum and say so in their source property.
+    Output is sorted and timestamp-free so archives stay reproducible.
+    """
+    components = []
+    seen = set()
+    for package in packages:
+        if not isinstance(package, dict):
+            raise RuntimeError("Cargo.lock package entry is not a table")
+        name, pkg_version = package.get("name"), package.get("version")
+        if not isinstance(name, str) or not name or not isinstance(pkg_version, str) or not pkg_version:
+            raise RuntimeError("Cargo.lock package entry lacks name/version")
+        source = package.get("source", "")
+        checksum = package.get("checksum", "")
+        if not isinstance(source, str) or not isinstance(checksum, str):
+            raise RuntimeError(f"Cargo.lock entry for {name} has a non-string source/checksum")
+        if checksum and re.fullmatch(r"[0-9a-f]{64}", checksum) is None:
+            raise RuntimeError(f"Cargo.lock checksum for {name} {pkg_version} is not SHA-256 hex")
+        if source.startswith("registry+"):
+            origin, purl = "registry", f"pkg:cargo/{name}@{pkg_version}"
+        elif source.startswith("git+"):
+            origin, purl = "git", None
+        elif source:
+            origin, purl = "other", None
+        else:
+            origin, purl = "local", f"pkg:cargo/{name}@{pkg_version}"
+        bom_ref = purl or f"{name}@{pkg_version}#{origin}"
+        if bom_ref in seen:
+            raise RuntimeError(f"Duplicate Cargo.lock component: {bom_ref}")
+        seen.add(bom_ref)
+        component = {"type": "library", "bom-ref": bom_ref, "name": name, "version": pkg_version}
+        if purl:
+            component["purl"] = purl
+        if checksum:
+            component["hashes"] = [{"alg": "SHA-256", "content": checksum}]
+        properties = [{"name": "peacecraft3:source", "value": origin}]
+        if source.startswith("git+"):
+            component["externalReferences"] = [{"type": "vcs", "url": source}]
+        elif source and origin != "registry":
+            properties.append({"name": "peacecraft3:source-detail", "value": source})
+        component["properties"] = properties
+        components.append(component)
+    components.sort(key=lambda item: item["bom-ref"])
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "serialNumber": "urn:uuid:00000000-0000-5000-8000-000000000000",
+        "version": 1,
+        "metadata": {
+            "component": {
+                "type": "application",
+                "bom-ref": "peacecraft3@workspace",
+                "name": "peacecraft3",
+                "version": version,
+                "licenses": [{"expression": license_expr}],
+            },
+            "lifecycles": [{"phase": "build"}],
+        },
+        "components": components,
+    }
+
+
+def sbom_file(root):
+    """(`sbom.cyclonedx.json`, bytes) generated from the committed lockfile."""
+    version, license_expr = workspace_metadata(root)
+    lock_bytes = (root / "Cargo.lock").read_bytes()
+    try:
+        lock = tomllib.loads(lock_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise RuntimeError(f"Cargo.lock is not valid TOML: {error}") from error
+    if not isinstance(lock.get("package"), list) or not lock["package"]:
+        raise RuntimeError("Cargo.lock has no package entries")
+    document = sbom_document(lock["package"], version, license_expr)
+    # Deterministic serial derived from the inventory itself, not the clock.
+    digest = hashlib.sha256(
+        json.dumps(document["components"], sort_keys=True, separators=(",", ":")).encode()
+    ).digest()
+    serial = bytearray(digest[:16])
+    serial[6] = (serial[6] & 0x0F) | 0x50
+    serial[8] = (serial[8] & 0x3F) | 0x80
+    hexed = serial.hex()
+    document["serialNumber"] = (
+        f"urn:uuid:{hexed[:8]}-{hexed[8:12]}-{hexed[12:16]}-{hexed[16:20]}-{hexed[20:]}"
+    )
+    return (
+        "sbom.cyclonedx.json",
+        (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+
+
 def archive_readme(version, license_expr, target):
     return (
         f"PeaceCraft III {version} ({target})\n"
@@ -434,6 +578,8 @@ def archive_readme(version, license_expr, target):
         "extracted directories and Battle.net folders do not. See\n"
         "LICENSE-MIT.txt, LICENSE-APACHE.txt, FONT-LICENSE.txt and\n"
         "LICENSE-MPL-2.0.txt for the licences covering this build.\n"
+        "sbom.cyclonedx.json lists every Cargo.lock component in this\n"
+        "build for vulnerability scanning.\n"
     ).encode("utf-8")
 
 
@@ -500,6 +646,7 @@ def build(target):
     suffix = ".zip" if "windows" in target else ".tar.gz"
     sidecars = license_files(root) + (
         ("README.txt", archive_readme(version, license_expr, target)),
+        sbom_file(root),
     )
     # Stage next to the destination and rename over it: writing the archive
     # in place truncates the previous good archive, so a crash mid-packaging

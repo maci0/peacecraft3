@@ -41,14 +41,14 @@ pcx-sim.workspace = true
 pcx-mpq.workspace = true
 pcx-map.workspace = true
 thiserror.workspace = true
-crc32fast = "1.5.2"
+crc32fast = "1.5.6"
 unicode-normalization = "0.1.26"
 sha1 = "0.11.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
+tungstenite = { version = "0.30.0", optional = true, default-features = false, features = ["handshake"] }
 sha2 = { workspace = true, optional = true }
-serde_json = { version = "1.0.154", optional = true }
+serde_json = { version = "1.0.157", optional = true }
 pcx-play = { workspace = true, optional = true }
 pcx-script = { workspace = true, optional = true }
 # Diagnostics only: the host emits `tracing` events; only `session_server`

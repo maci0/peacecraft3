@@ -47,7 +47,7 @@ pcx-sim = { path = "crates/pcx-sim" }
 pcx-play = { path = "crates/pcx-play" }
 pcx-gfx = { path = "crates/pcx-gfx" }
 
-bevy = { version = "0.20", default-features = false, features = [
+bevy = { version = "0.20.1", default-features = false, features = [
     "default_app",
     "bevy_animation",
     "bevy_curve",
@@ -63,12 +63,12 @@ bevy = { version = "0.20", default-features = false, features = [
     "x11",
     "wayland",
 ] }
-thiserror = "2"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-flate2 = "1"
-implode = "0.1"
-sha2 = { version = "0.11.1", default-features = false }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+flate2 = "1.1.11"
+implode = "0.1.1"
+sha2 = { version = "0.11.3", default-features = false }
 
 [patch.crates-io]
 num-traits = { path = "vendor/num-traits" }

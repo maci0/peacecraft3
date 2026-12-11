@@ -32,22 +32,22 @@ pcx-tera.workspace = true
 bevy = { workspace = true, features = ["bevy_audio", "bevy_ui_widgets", "ui_picking", "mp3", "wav"] }
 thiserror.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha2.workspace = true
 tracing.workspace = true
-getrandom = "0.4.3"
+getrandom = "0.4.4"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.4.3", features = ["wasm_js"] }
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
 
 # The browser target (PLAN.md §3.8). A wasm build needs glue to call into and out
 # of JavaScript, which only exists for wasm32 — not a gate to make a desktop
 # build compile, and it changes nothing for one.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
+wasm-bindgen = "0.2.130"
 # `Window`, for the one capability question the browser entry point asks: is
 # there a DOM to attach a canvas to?
-web-sys = { version = "0.3", features = ["Window"] }
+web-sys = { version = "0.3.107", features = ["Window"] }
 
 [dev-dependencies]
 pcx-play = { workspace = true, features = ["test-fixtures"] }
@@ -55,7 +55,7 @@ bevy = { workspace = true, features = ["sprite_picking"] }
 flate2.workspace = true
 # Only the cfg(test) span-profile bench uses this directly; production
 # logging arrives via bevy_log's own tracing-subscriber.
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
