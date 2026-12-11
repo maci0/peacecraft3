@@ -34,13 +34,15 @@ cinematic, `innoextract` for ISO staging), and the LAN discovery protocols
 ## Claims this project does not make
 
 - The session host has no accounts, TLS, or token enrolment/expiry; it
-  is local-development only (`docs/browser-online.md`). Browser `Origin`
-  is gated at handshake (loopback and operator `--allowed-origin` only),
-  but origin-less clients are admitted by design — that gate is not
+  is local-development only (`docs/browser-online.md`). Browser WebSocket
+  `Origin` is gated at handshake (loopback and operator
+  `--allowed-origin` only, threat model T3), but origin-less
+  non-browser clients are admitted by design — that gate is not
   authentication.
-- Release artifacts carry SHA-256 checksums and a CycloneDX SBOM, not
-  signatures; nothing here proves an artifact's provenance beyond its
-  checksum. Shipped builds are locked/offline, symbol-stripped and
+- Release artifacts carry SHA-256 checksums and a lockfile-derived
+  CycloneDX SBOM (`sbom.cyclonedx.json`), not signatures; nothing here
+  proves an artifact's provenance beyond its checksum and inventory.
+  Shipped builds are locked/offline, symbol-stripped and
   checkout-path-remapped, which bounds drift but is not signing.
 - Developer tools under `tools/` that call third-party LLM APIs are not
   part of shipped game builds and hold contributor API keys; they are not
