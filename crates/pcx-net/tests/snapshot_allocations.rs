@@ -98,7 +98,7 @@ fn case(index: u32) -> u32 {
     ACTIVE.store(true, Ordering::Relaxed);
     let result = decode_world_payload(1, &bytes);
     ACTIVE.store(false, Ordering::Relaxed);
-    let invalid = !matches!(index, 4 | 6 | 7);
+    let invalid = !matches!(index, 4 | 6);
     let mut failure = u32::from(invalid && EVENTS.load(Ordering::Relaxed) != 0);
     let correct = match &result {
         Err(CodecError::PayloadTooShort { kind: 3, need, got }) => {
@@ -120,13 +120,7 @@ fn case(index: u32) -> u32 {
                 && encode_world_payload(world) == bytes
         }
         Ok(world) if index == 6 => world.units.is_empty() && world.next_unit_id == u32::MAX,
-        Ok(world) if index == 7 => {
-            let mut canonical = bytes.clone();
-            canonical[21] = 1;
-            world.units.len() == 1
-                && world.units[0].move_target == Some((13, -17))
-                && encode_world_payload(world) == canonical
-        }
+        Err(CodecError::BadMoveTargetFlag { record: 0, flag: 128 }) if index == 7 => true,
         _ => false,
     };
     failure |= u32::from(!correct) << 1;

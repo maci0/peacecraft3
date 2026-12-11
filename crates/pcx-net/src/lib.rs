@@ -572,6 +572,15 @@ impl Server {
     /// malicious client.
     pub fn accept(&mut self, input: Input) -> Result<(), ValidateError> {
         validate_input(&self.world, &input).map_err(ValidateError::from_sim)?;
+        // A second input for a tick already buffered must not silently
+        // replace the first: the earlier commands would be lost and the
+        // later ones applied in their place, with no signal to either.
+        if self.pending.contains_key(&input.tick) {
+            return Err(ValidateError::Sim(format!(
+                "input for tick {} already accepted",
+                input.tick
+            )));
+        }
         self.pending.insert(input.tick, input);
         Ok(())
     }
@@ -786,6 +795,13 @@ impl Client {
     /// The state *before* the step is retained first, because that is the frame
     /// a rollback to this tick needs.
     pub fn predict(&mut self, input: Input) {
+        // `step` only debug-asserts the tick match, so in a release build a
+        // stale or future input would advance the prediction by the wrong
+        // number of ticks and desync every later correction. Refuse it here,
+        // on this library's own boundary, where the predicted clock is known.
+        if input.tick != self.predicted.tick {
+            return;
+        }
         self.history
             .record(self.predicted.tick, &self.predicted, &self.rng);
         let tick = input.tick;
@@ -1148,6 +1164,58 @@ mod tests {
         let far = order(0, vec![Command::Nop], MAX_INPUT_LEAD + 1);
         assert!(server.accept(far).is_err(), "horizon must be enforced");
         assert!(server.input_lead() == 0);
+    }
+
+    #[test]
+    fn a_second_input_for_a_buffered_tick_is_refused_not_applied_twice() {
+        let mut world = World::empty();
+        world.spawn(0, 0, 0);
+        let mut server = Server::new(world, 0);
+        server
+            .accept(order(
+                0,
+                vec![Command::Move {
+                    x: FX_ONE,
+                    y: 0,
+                }],
+                0,
+            ))
+            .unwrap();
+        assert!(
+            server.accept(order(0, vec![Command::Stop], 0)).is_err(),
+            "duplicate tick must be refused"
+        );
+        assert!(server.advance(), "the first input runs");
+        assert!(
+            server.world().unit(1).unwrap().move_target.is_some(),
+            "the refused second batch must not replace the first"
+        );
+    }
+
+    #[test]
+    fn predict_refuses_an_input_for_the_wrong_tick() {
+        let mut world = World::empty();
+        world.spawn(0, 0, 0);
+        let mut client = Client::from_world(world, 1);
+        client.predict(order(
+            0,
+            vec![Command::Move {
+                x: FX_ONE,
+                y: 0,
+            }],
+            5,
+        ));
+        assert_eq!(client.predicted().tick, 0, "future input must not advance");
+        assert_eq!(client.pending_inputs(), 0, "future input must not be retained");
+        client.predict(order(
+            0,
+            vec![Command::Move {
+                x: FX_ONE,
+                y: 0,
+            }],
+            0,
+        ));
+        assert_eq!(client.predicted().tick, 1, "matching input must predict");
     }
 
     #[test]
