@@ -96,12 +96,18 @@ def codec_source(root: Path) -> bytes:
     if "upstream/LICENSE" not in files:
         raise ValueError("Codec license is missing from pinned source manifest")
     output = io.BytesIO()
-    with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as compressed:
+    # Explicit zeroed metadata (not tarfile defaults): mtime/uid/gid/
+    # uname/gname must stay pinned so a rebuilt source archive is
+    # byte-identical regardless of the host user or stdlib defaults.
+    with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as archive:
             for name, data in sorted(files.items()):
                 member = tarfile.TarInfo(f"freearc-codec/{name}")
                 member.size = len(data)
                 member.mode = 0o755 if name == "build.sh" else 0o644
+                member.mtime = 0
+                member.uid = member.gid = 0
+                member.uname = member.gname = ""
                 archive.addfile(member, io.BytesIO(data))
     return output.getvalue()
 

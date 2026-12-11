@@ -5,7 +5,7 @@
 #   tools/rq.sh fn    <binary> <symbol>    full function dossier
 #   tools/rq.sh decomp <binary> <symbol>   pseudocode only
 #   tools/rq.sh raw   <binary> <address> <len>   hexdump provider bytes
-set -uo pipefail
+set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export GHIDRA_INSTALL_DIR="$ROOT/.tools/ghidra"

@@ -91,6 +91,10 @@ incremental = true
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+# Shipped binaries carry no symbol table by default; the profiling
+# profile below re-enables symbols explicitly. (Perf harness in
+# tools/perf/ has its own profile with debug=true.)
+strip = true
 panic = "abort"
 
 [profile.dev]

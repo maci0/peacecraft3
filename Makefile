@@ -21,10 +21,16 @@ FULL_FEATURES := pcx-play/test-fixtures,peacecraft3/test-fixtures,pcx-net/sessio
 export LC_ALL := C
 export TZ := UTC
 export SOURCE_DATE_EPOCH ?= 315532800
+# Remap the checkout path out of local artifacts too (debug info / panic
+# locations embed it; a build in another directory must not differ).
+# Shipped builds add the same remap via tools/build-desktop.py.
+ROOT_ABS := $(CURDIR)
+REMAP := --remap-path-prefix=$(ROOT_ABS)=.
+export RUSTFLAGS ?= -Dwarnings $(REMAP)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full verify build-desktop-selftest
+.PHONY: help doctor fmt fmt-check clippy clippy-wasm check check-wasm test test-full verify build-desktop-selftest build-wasm build-pages
 
 help: ## List these targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-22s %s\n", $$1, $$2}'
@@ -77,3 +83,19 @@ verify: ## Everything CI/gates check, in one step (pre-push)
 
 build-desktop-selftest: ## Packaging-helper self-test (the CI desktop job runs this first)
 	python3 tools/build-desktop.py --self-test
+
+# Shipped browser level (docs/pages-demo.md): generic wasm32, locked +
+# offline, checkout path remapped. Ambient raises refused by the self-test.
+WASM_ENCODED := -Dwarnings$(shell printf '\037')-C$(shell printf '\037')target-cpu=generic$(shell printf '\037')$(REMAP)
+
+build-wasm: ## Reproducible shipped WASM (generic, locked, remapped) into web/pkg/
+	@CARGO_ENCODED_RUSTFLAGS="$(WASM_ENCODED)" $(CARGO) build $(LOCKED) --release -p peacecraft3 --target wasm32-unknown-unknown
+	wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir web/pkg target/wasm32-unknown-unknown/release/peacecraft3.wasm
+	wasm-opt web/pkg/peacecraft3_bg.wasm -Oz -o web/pkg/peacecraft3_bg.optimized.wasm && mv web/pkg/peacecraft3_bg.optimized.wasm web/pkg/peacecraft3_bg.wasm
+
+build-pages: ## Full demo package (codec + WASM + package-pages.py) into .scratch/pages-release/
+	tools/freearc-codec/build.sh wasm
+	@mkdir -p web/pkg/freearc && cp tools/freearc-codec/build/freearc-codec.mjs tools/freearc-codec/build/freearc-codec.wasm web/pkg/freearc/
+	$(MAKE) --no-print-directory build-wasm
+	python3 tools/package-pages.py --self-test
+	python3 tools/package-pages.py --output .scratch/pages-release

@@ -457,7 +457,11 @@ def build(target):
         raise RuntimeError("build on the target OS with its native Rust toolchain")
     print(version, flush=True)
     cargo = ["rustup", "run", toolchain, "cargo"]
-    args = ["--locked", "-p", "peacecraft3", "--bin", "peacecraft3", "--target", target]
+    # --offline: a shipped build must honor the committed lockfile +
+    # vendored patches exactly, never fetch whatever the registry
+    # serves that day. CI restores the registry cache before this runs;
+    # a cache miss fails loudly instead of drifting.
+    args = ["--locked", "--offline", "-p", "peacecraft3", "--bin", "peacecraft3", "--target", target]
     environment = shipped_build_env(os.environ, root)
     encoded = environment.get("CARGO_ENCODED_RUSTFLAGS")
     if encoded is not None:

@@ -94,7 +94,7 @@ Set the path to your own Legacy 1.29.2.9231 installation, then run the app:
 
 ```sh
 export PEACECRAFT3_INSTALL="/path/to/Warcraft III (Legacy)"
-cargo run --locked -p peacecraft3
+cargo run --locked --offline -p peacecraft3
 ```
 
 The PeaceCraft settings screen opens first. Choose **Main menu** to play the
