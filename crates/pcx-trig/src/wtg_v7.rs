@@ -9,6 +9,9 @@ use pcx_trig::TriggerArity;
 pub const WTG_MAGIC: [u8; 4] = *b"WTG!";
 pub const WTG_V7_VERSION: u32 = 7;
 
+/// Deepest ECA/parameter nesting accepted; see [].
+pub const MAX_WTG_V7_NESTING: usize = 256;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("truncated {what} at {at}: need {need}, have {have}")]
@@ -34,6 +37,8 @@ pub enum Error {
     BadSubFlag { got: u32, at: usize },
     #[error("trailing bytes: consumed {end} of {len}")]
     Trailing { end: usize, len: usize },
+    #[error("WTG v7 nesting at {at} exceeds {MAX_WTG_V7_NESTING} levels")]
+    NestingTooDeep { at: usize },
 }
 
 fn ru32(data: &[u8], p: &mut usize, what: &'static str) -> Result<u32, Error> {
@@ -287,7 +292,7 @@ impl<'a> WtgV7<'a> {
             let eca_count = ru32(data, &mut p, "ECA count")? as usize;
             let mut ecas = Vec::with_capacity(eca_count.min(1 << 16));
             for _ in 0..eca_count {
-                ecas.push(read_eca(data, &mut p, arity, false)?);
+                ecas.push(read_eca(data, &mut p, arity, false, 0)?);
             }
             triggers.push(Trigger {
                 name,
@@ -387,7 +392,11 @@ impl<'a> WtgV7<'a> {
     }
 }
 
-fn read_eca(data: &[u8], p: &mut usize, arity: &TriggerArity, child: bool) -> Result<Eca, Error> {
+fn read_eca(data: &[u8], p: &mut usize, arity: &TriggerArity, child: bool, depth: usize) -> Result<Eca, Error> {
+    let at = *p;
+    if depth > MAX_WTG_V7_NESTING {
+        return Err(Error::NestingTooDeep { at });
+    }
     let kind_word = ru32(data, p, "ECA kind")?;
     let kind = EcaKind::of(kind_word).ok_or(Error::BadEcaKind {
         got: kind_word,
@@ -403,12 +412,12 @@ fn read_eca(data: &[u8], p: &mut usize, arity: &TriggerArity, child: bool) -> Re
     let n = arity.get(&name).ok_or_else(|| Error::UnknownFunction {
         name: String::from_utf8_lossy(&name).into_owned(),
     })?;
-    let params = read_params(data, p, arity, n)?;
+    let params = read_params(data, p, arity, n, depth)?;
     let child_branch = ru32(data, p, "ECA child_branch")?;
     let child_count = ru32(data, p, "ECA child count")? as usize;
     let mut child_ecas = Vec::with_capacity(child_count.min(1 << 16));
     for _ in 0..child_count {
-        child_ecas.push(read_eca(data, p, arity, true)?);
+        child_ecas.push(read_eca(data, p, arity, true, depth + 1)?);
     }
     Ok(Eca {
         kind,
@@ -426,16 +435,20 @@ fn read_params(
     p: &mut usize,
     arity: &TriggerArity,
     n: usize,
+    depth: usize,
 ) -> Result<Vec<Param>, Error> {
     let mut out = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n {
-        out.push(read_param(data, p, arity)?);
+        out.push(read_param(data, p, arity, depth)?);
     }
     Ok(out)
 }
 
-fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param, Error> {
+fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity, depth: usize) -> Result<Param, Error> {
     let at = *p;
+    if depth > MAX_WTG_V7_NESTING {
+        return Err(Error::NestingTooDeep { at });
+    }
     let type_word = ru32(data, p, "param type")? as i32;
     let kind = ParamKind::of(type_word).ok_or(Error::BadParamType { got: type_word, at })?;
     let value = rcstr(data, p, "param value")?;
@@ -448,7 +461,7 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
         });
     }
     let sub = if has_sub {
-        Some(Box::new(read_sub(data, p, arity)?))
+        Some(Box::new(read_sub(data, p, arity, depth)?))
     } else {
         None
     };
@@ -462,7 +475,7 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
         }
         None
     } else if trailer == 1 {
-        Some(Box::new(read_param(data, p, arity)?))
+        Some(Box::new(read_param(data, p, arity, depth + 1)?))
     } else if trailer == 0 {
         None
     } else {
@@ -481,8 +494,11 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
     })
 }
 
-fn read_sub(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Sub, Error> {
+fn read_sub(data: &[u8], p: &mut usize, arity: &TriggerArity, depth: usize) -> Result<Sub, Error> {
     let at = *p;
+    if depth > MAX_WTG_V7_NESTING {
+        return Err(Error::NestingTooDeep { at });
+    }
     let kind_word = ru32(data, p, "sub kind")?;
     let kind = SubKind::of(kind_word).ok_or(Error::BadSubKind { got: kind_word, at })?;
     let name = rcstr(data, p, "sub name")?;
@@ -497,7 +513,7 @@ fn read_sub(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Sub, Err
     let n = arity.get(&name).ok_or_else(|| Error::UnknownFunction {
         name: String::from_utf8_lossy(&name).into_owned(),
     })?;
-    let params = read_params(data, p, arity, n)?;
+    let params = read_params(data, p, arity, n, depth + 1)?;
     Ok(Sub {
         kind,
         name,

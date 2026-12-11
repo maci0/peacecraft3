@@ -63,6 +63,37 @@ fn parses_and_round_trips() {
     assert_eq!(w.canonical_bytes(), b);
 }
 
+/// 10,000 nested child ECAs must be refused by the depth cap, not
+/// recurse until the stack overflows.
+#[test]
+fn deeply_nested_child_ecas_are_refused() {
+    let mut a = arity();
+    a.insert(b"Wrapper", 0).unwrap();
+    // Build from base()'s prefix up to (not including) its lone ECA:
+    // find the DoNothing ECA by its kind word position.
+    let mut b = base();
+    let pos = b.windows(9).position(|w| w == b"DoNothing").unwrap();
+    b.truncate(pos - 4); // drop kind word + name + enabled + branch + count tail
+    b.extend_from_slice(&2u32.to_le_bytes()); // kind action
+    b.extend_from_slice(b"Wrapper\0");
+    b.extend_from_slice(&1u32.to_le_bytes()); // enabled
+    b.extend_from_slice(&0u32.to_le_bytes()); // child_branch
+    b.extend_from_slice(&1u32.to_le_bytes()); // child count 1
+    for _ in 0..10_000 {
+        b.extend_from_slice(&2u32.to_le_bytes()); // kind action
+        b.extend_from_slice(&1u32.to_le_bytes()); // group (child)
+        b.extend_from_slice(b"Wrapper\0");
+        b.extend_from_slice(&1u32.to_le_bytes()); // enabled
+        b.extend_from_slice(&0u32.to_le_bytes()); // child_branch
+        b.extend_from_slice(&1u32.to_le_bytes()); // child count 1
+    }
+    let got = wtg_v7::WtgV7::parse(&b, &a);
+    assert!(
+        matches!(got, Err(wtg_v7::Error::NestingTooDeep { .. })),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn rejects_bad_version() {
     let mut b = base();

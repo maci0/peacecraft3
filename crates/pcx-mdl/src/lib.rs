@@ -2741,13 +2741,13 @@ const SCALAR_SUB_BLOCK: usize = 4;
 /// a stride in the same sense, because a trailer follows it.
 fn sub_block_width(tag: &[u8; 4], count: u32) -> Option<usize> {
     match &tag[..] {
-        b"VRTX" | b"NRMS" => Some(count as usize * 12),
-        b"UVBS" => Some(count as usize * 8),
-        b"PVTX" => Some(count as usize * 2),
+        b"VRTX" | b"NRMS" => (count as usize).checked_mul(12),
+        b"UVBS" => (count as usize).checked_mul(8),
+        b"PVTX" => (count as usize).checked_mul(2),
         b"GNDX" => Some(count as usize),
         b"PTYP" | b"PCNT" => Some(SCALAR_SUB_BLOCK),
         b"UVAS" => Some(0),
-        b"MTGC" => Some(count as usize * 4),
+        b"MTGC" => (count as usize).checked_mul(4),
         _ => None,
     }
 }
@@ -3261,8 +3261,21 @@ impl Mdlx {
                 //   +0x28 u32    seqBoundsCount
                 //   +0x2c 28     each: { f32, f32[3], f32[3] }
                 let body_start = at + 8;
-                let body_len = count as usize * 4;
-                let body_end = body_start + body_len;
+                // Checked: on 32-bit targets an unchecked count*4 wraps
+                // small, slips past the bounds guard, and the trailer
+                // reads then slice out of range.
+                let body_len = (count as usize).checked_mul(4).ok_or(Error::Truncated {
+                    what: "MATS node indices",
+                    at: body_start,
+                    need: usize::MAX,
+                    have: g.data.len().saturating_sub(body_start),
+                })?;
+                let body_end = body_start.checked_add(body_len).ok_or(Error::Truncated {
+                    what: "MATS node indices",
+                    at: body_start,
+                    need: body_len,
+                    have: g.data.len().saturating_sub(body_start),
+                })?;
                 if body_end > g.data.len() {
                     return Err(Error::Truncated {
                         what: "MATS node indices",
@@ -3281,7 +3294,11 @@ impl Mdlx {
                     .iter()
                     .map(|c| u32::from_le_bytes(*c))
                     .collect();
-                let want: usize = mesh.matrix_groups.iter().map(|&c| c as usize).sum();
+                let want: usize = mesh
+                    .matrix_groups
+                    .iter()
+                    .map(|&c| c as usize)
+                    .fold(0usize, usize::saturating_add);
                 mesh.matrix_span_u32s = node_indices.len();
                 mesh.matrix_indices = node_indices.into_iter().take(want).collect();
 
@@ -3320,28 +3337,20 @@ impl Mdlx {
                 mesh.maximum_extent = ext(28)?;
                 let seq_count = read_u32(&g.data, bounds_base + 40)? as usize;
                 let seq_start = bounds_base + MATS_TRAILER_FIXED;
-                let seq_len = if has_lod {
-                    seq_count
-                        .checked_mul(SEQ_BOUNDS_STRIDE)
-                        .ok_or(Error::Truncated {
-                            what: "MATS seqBounds",
-                            at: seq_start,
-                            need: usize::MAX,
-                            have: g.data.len().saturating_sub(seq_start),
-                        })?
-                } else {
-                    seq_count * SEQ_BOUNDS_STRIDE
-                };
-                let seq_end = if has_lod {
-                    seq_start.checked_add(seq_len).ok_or(Error::Truncated {
+                let seq_len = seq_count
+                    .checked_mul(SEQ_BOUNDS_STRIDE)
+                    .ok_or(Error::Truncated {
                         what: "MATS seqBounds",
                         at: seq_start,
-                        need: seq_len,
+                        need: usize::MAX,
                         have: g.data.len().saturating_sub(seq_start),
-                    })?
-                } else {
-                    seq_start + seq_len
-                };
+                    })?;
+                let seq_end = seq_start.checked_add(seq_len).ok_or(Error::Truncated {
+                    what: "MATS seqBounds",
+                    at: seq_start,
+                    need: seq_len,
+                    have: g.data.len().saturating_sub(seq_start),
+                })?;
                 if seq_end > g.data.len() {
                     return Err(Error::Truncated {
                         what: "MATS seqBounds",

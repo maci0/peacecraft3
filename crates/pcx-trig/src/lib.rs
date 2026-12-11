@@ -217,6 +217,12 @@ pub const WTG_MAGIC: [u8; 4] = *b"WTG!";
 /// The only WTG version measured in shipped files.
 pub const WTG_VERSION: u32 = 4;
 
+/// Deepest parameter/sub/ECA nesting the WTG readers accept. Each level
+/// costs ~13 bytes, so an uncapped 2.6 MiB file already recursed 200,000
+/// deep and overflowed the stack; shipped files nest a handful of levels
+/// and lowering (lower.rs) caps expression nesting at 64 regardless.
+pub const MAX_WTG_NESTING: usize = 256;
+
 /// The names to look for in a map archive, canonical spellings first.
 pub const FILE_NAMES: [&str; 3] = ["war3map.wts", "war3map.wtg", "war3map.wct"];
 
@@ -317,6 +323,8 @@ pub enum Error {
     UnsupportedFunctionArray { got: u32, at: usize },
     #[error("parameter word at +{at:#x} is {got}; has-sub is measured as 0 or 1")]
     UnsupportedHasSub { got: u32, at: usize },
+    #[error("WTG nesting at +{at:#x} exceeds {MAX_WTG_NESTING} levels")]
+    WtgNestingTooDeep { at: usize },
 
     // ---- arity ----
     #[error("function {name:?} is not in the TriggerData arity table")]
@@ -1377,7 +1385,7 @@ fn read_eca(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Eca, Err
     let n = arity_of(arity, &name)?;
     let mut params = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n {
-        params.push(read_param(data, p, arity)?);
+        params.push(read_param(data, p, arity, 0)?);
     }
     Ok(Eca {
         kind,
@@ -1393,8 +1401,11 @@ fn arity_of(arity: &TriggerArity, name: &[u8]) -> Result<usize, Error> {
     })
 }
 
-fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param, Error> {
+fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity, depth: usize) -> Result<Param, Error> {
     let at = *p;
+    if depth > MAX_WTG_NESTING {
+        return Err(Error::WtgNestingTooDeep { at });
+    }
     let type_word = read_u32(data, p, "parameter type")? as i32;
     let kind = ParamKind::of(type_word).ok_or(Error::BadParamType { got: type_word, at })?;
     let value = read_cstring(data, p)?;
@@ -1402,7 +1413,7 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
     let has_sub = read_u32(data, p, "has-sub")?;
     let sub = match has_sub {
         0 => None,
-        1 => Some(read_sub(data, p, arity)?),
+        1 => Some(read_sub(data, p, arity, depth)?),
         got => {
             return Err(Error::UnsupportedHasSub {
                 got,
@@ -1421,7 +1432,7 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
         }
         None
     } else if trailer == 1 {
-        Some(Box::new(read_param(data, p, arity)?))
+        Some(Box::new(read_param(data, p, arity, depth + 1)?))
     } else if trailer == 0 {
         None
     } else {
@@ -1438,8 +1449,11 @@ fn read_param(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Param,
     })
 }
 
-fn read_sub(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Sub, Error> {
+fn read_sub(data: &[u8], p: &mut usize, arity: &TriggerArity, depth: usize) -> Result<Sub, Error> {
     let at = *p;
+    if depth > MAX_WTG_NESTING {
+        return Err(Error::WtgNestingTooDeep { at });
+    }
     let kind_word = read_u32(data, p, "sub kind")?;
     let kind = SubKind::of(kind_word).ok_or(Error::BadSubKind { got: kind_word, at })?;
     let name = read_cstring(data, p)?;
@@ -1454,7 +1468,7 @@ fn read_sub(data: &[u8], p: &mut usize, arity: &TriggerArity) -> Result<Sub, Err
     let n = arity_of(arity, &name)?;
     let mut params = Vec::with_capacity(n.min(1 << 12));
     for _ in 0..n {
-        params.push(read_param(data, p, arity)?);
+        params.push(read_param(data, p, arity, depth + 1)?);
     }
     Ok(Sub {
         kind,
@@ -2238,6 +2252,49 @@ mod tests {
         v.extend_from_slice(b"MapInitializationEvent\0");
         v.extend_from_slice(&1u32.to_le_bytes());
         v
+    }
+
+    /// 100,000 nested array-index parameters (13 bytes each) must be
+    /// refused by the depth cap, not recurse until the stack overflows.
+    #[test]
+    fn deeply_nested_param_chain_is_refused() {
+        let mut v = Vec::new();
+        v.extend_from_slice(&WTG_MAGIC);
+        v.extend_from_slice(&WTG_VERSION.to_le_bytes());
+        v.extend_from_slice(&0u32.to_le_bytes()); // categories
+        v.extend_from_slice(&0u32.to_le_bytes()); // unknown root
+        v.extend_from_slice(&0u32.to_le_bytes()); // variables
+        v.extend_from_slice(&1u32.to_le_bytes()); // one trigger
+        v.extend_from_slice(b"T\0");
+        v.extend_from_slice(b"\0");
+        for _ in 0..5 {
+            v.extend_from_slice(&0u32.to_le_bytes());
+        }
+        v.extend_from_slice(&1u32.to_le_bytes()); // one ECA
+        v.extend_from_slice(&2u32.to_le_bytes()); // action
+        v.extend_from_slice(b"SetVariable\0");
+        v.extend_from_slice(&1u32.to_le_bytes()); // enabled
+        // First param: nested 100,000 deep via trailer=1 array indexes.
+        for _ in 0..100_000 {
+            v.extend_from_slice(&1u32.to_le_bytes()); // variable
+            v.extend_from_slice(b"\0");
+            v.extend_from_slice(&0u32.to_le_bytes()); // no sub
+            v.extend_from_slice(&1u32.to_le_bytes()); // trailer: array index follows
+        }
+        v.extend_from_slice(&1u32.to_le_bytes());
+        v.extend_from_slice(b"\0");
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&0u32.to_le_bytes()); // innermost trailer
+        // Second SetVariable param (plain).
+        v.extend_from_slice(&1u32.to_le_bytes());
+        v.extend_from_slice(b"\0");
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&0u32.to_le_bytes());
+        let err = Wtg::parse(&v, &tiny_arity()).unwrap_err();
+        assert!(
+            matches!(err, Error::WtgNestingTooDeep { .. }),
+            "{err}"
+        );
     }
 
     #[test]

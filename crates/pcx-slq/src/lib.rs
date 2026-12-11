@@ -665,9 +665,16 @@ impl Table {
         for (&column, name) in &self.headers {
             self.columns.entry(name.clone()).or_insert(column);
         }
-        let named: Vec<u32> = self.headers.keys().copied().collect();
-        let unnamed: Vec<u32> = (1..=self.max_column)
-            .filter(|c| !named.contains(c))
+        // Only columns that actually carry cells can be reported: walking
+        // 1..=max_column would let one far-out X coordinate turn a tiny file
+        // into billions of gap anomalies (and the allocation to hold them).
+        let mut present: Vec<u32> = self.cells.iter().map(|(&(_, c), _)| c).collect();
+        present.sort_unstable();
+        present.dedup();
+        let headers = &self.headers;
+        let unnamed: Vec<u32> = present
+            .into_iter()
+            .filter(|c| !headers.contains_key(c))
             .collect();
         for column in unnamed {
             self.push_anomaly(Anomaly {
@@ -1587,6 +1594,24 @@ mod tests {
             Table::parse(b"ID;PWXL;N;E\r\nB;X1;Y1;D0\r\nE\r\n"),
             Err(Error::Unsupported { .. })
         ));
+    }
+
+    /// One far-out coordinate must not turn the unnamed-column pass into a
+    /// walk over every gap up to it: a 39-byte file once hung `Table::parse`
+    /// (and every `slqx` invocation) for minutes building billions of
+    /// anomalies, one per empty column below 4,294,967,295.
+    #[test]
+    fn a_far_column_does_not_flood_the_unnamed_pass() {
+        let t = Table::parse(b"ID;PWXL;N;E\r\nC;X1;Y1;K\"name\"\r\nC;X4294967295;Y2;K\"a\"\r\nE\r\n")
+            .expect("parses promptly");
+        assert_eq!(t.column_count(), u32::MAX);
+        let unnamed: Vec<u32> = t
+            .anomalies()
+            .iter()
+            .filter(|a| a.kind == AnomalyKind::UnnamedColumn)
+            .map(|a| a.column.expect("unnamed carries its column"))
+            .collect();
+        assert_eq!(unnamed, [u32::MAX]);
     }
 
     #[test]
