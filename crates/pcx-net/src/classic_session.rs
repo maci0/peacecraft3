@@ -122,6 +122,8 @@ pub enum LobbyPhase {
     Countdown {
         /// When the countdown began.
         started_ms: u64,
+        /// Whether `poll` already reported the elapsed countdown.
+        finished_reported: bool,
     },
     /// The game is running; discovery is not answered.
     Playing,
@@ -351,7 +353,10 @@ impl ClassicLobby {
         if !self.all_ready() {
             return Err("countdown needs every player map-verified");
         }
-        self.phase = LobbyPhase::Countdown { started_ms: now_ms };
+        self.phase = LobbyPhase::Countdown {
+            started_ms: now_ms,
+            finished_reported: false,
+        };
         Ok(())
     }
 
@@ -479,9 +484,14 @@ impl ClassicLobby {
                 pids: ping_due,
             });
         }
-        if let LobbyPhase::Countdown { started_ms } = self.phase
-            && now_ms.saturating_sub(started_ms) >= self.timing.countdown_ms
+        if let LobbyPhase::Countdown {
+            started_ms,
+            finished_reported,
+        } = &mut self.phase
+            && !*finished_reported
+            && now_ms.saturating_sub(*started_ms) >= self.timing.countdown_ms
         {
+            *finished_reported = true;
             events.push(LobbyEvent::CountdownFinished);
         }
         events
@@ -766,5 +776,77 @@ mod tests {
             }),
             "expected saturated lag entry, got {events:?}"
         );
+    }
+
+    #[test]
+    fn countdown_finished_is_reported_once_across_repeated_polls() {
+        let timing = TimingPolicy {
+            peer_timeout_ms: 60_000,
+            lag_threshold_ms: 60_000,
+            ping_interval_ms: 60_000,
+            countdown_ms: 5_000,
+            ..TimingPolicy::default()
+        };
+        let mut lobby = ClassicLobby::new(
+            NegotiatedBuild {
+                edition: "roc".into(),
+                version: "1.29b".into(),
+            },
+            NegotiatedMap {
+                protocol_path: b"Maps\\test.w3m".to_vec(),
+                fingerprints: Fingerprints {
+                    size: 1,
+                    crc32: 0,
+                    xoro: 0,
+                    sha1: [0; 20],
+                },
+            },
+            7,
+            9,
+            8,
+            timing,
+        );
+        let pid = lobby
+            .join(
+                &IncomingJoin {
+                    host_counter: 7,
+                    entry_key: 9,
+                    unknown: 0,
+                    listen_port: 6112,
+                    peer_key: 42,
+                    player_name: b"peer",
+                    address_tail: &[0; 10],
+                },
+                0,
+            )
+            .unwrap();
+        lobby
+            .report_map_size(
+                pid,
+                &MapSizeReport {
+                    prefix: [0; 4],
+                    map_size: 1,
+                    size_flag: crate::classic_frame::lobby::MAPSIZE_HAVE_MAP,
+                },
+                0,
+            )
+            .unwrap();
+        lobby.begin_countdown(0).unwrap();
+        let first = lobby.poll(4_999, 1);
+        assert!(!first.contains(&LobbyEvent::CountdownFinished));
+        for now_ms in [5_000, 5_001, 10_000] {
+            let events = lobby.poll(now_ms, 1);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| **e == LobbyEvent::CountdownFinished)
+                    .count(),
+                u32::from(now_ms == 5_000) as usize,
+                "countdown finish must fire exactly once, got {events:?} at {now_ms}"
+            );
+        }
+        assert!(lobby.finish_countdown([1, 2, 3, 4]).is_ok());
+        assert!(lobby.finish_countdown([5, 6, 7, 8]).is_err());
+        assert_eq!(lobby.seed(), Some([1, 2, 3, 4]));
     }
 }
