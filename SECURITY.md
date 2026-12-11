@@ -26,8 +26,10 @@ Highest-value report areas, per the threat model: file parsers fed
 untrusted data (allocation sized from declared counts/sizes is the
 recurring class), the local session host (`crates/pcx-net`), map script
 execution (`crates/pcx-script`, `crates/pcx-play` hosts), browser asset
-import (`web/iso/`), and release-artifact integrity
-(`tools/build-desktop.py`).
+import (`web/iso/`), release-artifact integrity
+(`tools/build-desktop.py`), subprocess spawning (`ffmpeg` for the intro
+cinematic, `innoextract` for ISO staging), and the LAN discovery protocols
+(`crates/pcx-net/src/transport.rs`).
 
 ## Claims this project does not make
 
@@ -37,7 +39,10 @@ import (`web/iso/`), and release-artifact integrity
   proves an artifact's provenance beyond its checksum.
 - Developer tools under `tools/` that call third-party LLM APIs are not
   part of shipped game builds and hold contributor API keys; they are not
-  covered by any game-side guarantee.
+  covered by any game-side guarantee. Known gap (threat model T8): the Jev
+  harness browser backend strips only display variables before spawning its
+  Node subprocess, so API keys present in the parent environment are
+  forwarded to that subprocess.
 
 Security fixes land through the normal gates in `CONTRIBUTING.md`
 (`make verify`, affected builds). There is no separate security-release
