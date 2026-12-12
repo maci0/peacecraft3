@@ -160,7 +160,10 @@ def paired_refusal(mode: str, report: dict, *, require_variant: bool = True) -> 
         ticks = mode.split()[1] if len(mode.split()) > 1 else None
         if ticks is not None and require_variant and 'ticks' not in report:
             return f'mode {mode!r} paired with a human03 report naming no ticks: refusing a mispaired run'
-        if ticks is not None and 'ticks' in report and report.get('ticks') != int(ticks):
+        # Exact int only, as for tick_reached below: True == 1 and
+        # 4096.0 == 4096 in Python, so an equality-only check pairs a
+        # bool/float discriminator with the ticked budget.
+        if ticks is not None and 'ticks' in report and (type(report.get('ticks')) is not int or report.get('ticks') != int(ticks)):
             return f'mode {mode!r} paired with human03 report for ticks {report.get("ticks")!r}: refusing a mispaired run'
         if ticks is not None and require_variant and 'tick_reached' not in report:
             return f'mode {mode!r} paired with a human03 report naming no tick_reached: refusing a mispaired run'
@@ -179,7 +182,9 @@ def paired_refusal(mode: str, report: dict, *, require_variant: bool = True) -> 
         expected = mode.split()[1] if len(mode.split()) > 1 else None
         if expected is not None and require_variant and 'executed' not in report:
             return f'mode {mode!r} paired with a script-vm report naming no executed flag: refusing a mispaired run'
-        if expected is not None and 'executed' in report and report.get('executed') != ('run' == expected):
+        # Exact bool only: 1 == True in Python, so an equality-only check
+        # pairs an integer flag with the run variant's budget.
+        if expected is not None and 'executed' in report and (type(report.get('executed')) is not bool or report.get('executed') != ('run' == expected)):
             return f'mode {mode!r} paired with script-vm report executed={report.get("executed")!r}: refusing a mispaired run'
     elif name == 'sim-script-front-end-v1':
         expected = mode.split()[1] if len(mode.split()) > 1 else None

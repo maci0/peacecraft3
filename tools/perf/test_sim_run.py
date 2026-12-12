@@ -140,6 +140,22 @@ class BudgetTests(unittest.TestCase):
         failures = self.check([self.human03('human03 0', tick_reached=4096)], ['human03 0'])
         self.assertTrue(any('mispaired' in failure for failure in failures), failures)
 
+    def test_a_human03_report_with_a_bool_or_float_ticks_is_refused(self):
+        # True == 1 and 4096.0 == 4096, so an equality-only pairing would
+        # judge this report against the ticked budget it did not ask for.
+        for ticks in (True, 4096.0):
+            with self.subTest(ticks=ticks):
+                failures = self.check([self.human03('human03 4096', ticks=ticks)], ['human03 4096'])
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn('mispaired', failures[0])
+
+    def test_a_script_vm_report_with_an_integer_executed_flag_is_refused(self):
+        # 1 == True, so an equality-only pairing would judge the baseline
+        # flag against the run variant's budget.
+        failures = self.check([report(executed=1)], ['script-vm run'])
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('mispaired', failures[0])
+
     def test_a_human03_report_without_tick_reached_is_refused(self):
         bare = self.human03('human03 4096')
         del bare['tick_reached']

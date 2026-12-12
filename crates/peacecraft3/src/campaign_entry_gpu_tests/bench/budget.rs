@@ -36,8 +36,11 @@ pub(super) fn check(
     }
     // A run where every counter is zero did no counted work (the workload
     // never reached App::update): it would pass every bound. A single zero
-    // counter is a legitimately idle counter and still gated above.
-    if !observed.is_empty() && observed.values().all(|value| *value == 0) {
+    // counter is a legitimately idle counter and still gated above. An
+    // empty observed set is also no counted work (all() on an empty
+    // iterator is vacuously true): with an empty budget file it would
+    // otherwise pass every bound while gating nothing.
+    if observed.is_empty() || observed.values().all(|value| *value == 0) {
         failures.push("every counter is zero; the run did no counted work".to_owned());
     }
     for (name, limit) in &budget.limits {
@@ -111,6 +114,17 @@ mod tests {
     fn an_all_zero_run_did_no_work_and_fails() {
         let observed = counters(&[("a", 0), ("b", 0)]);
         let failures = check("w", &observed, &render("w", &observed)).unwrap_err();
+        assert_eq!(
+            failures,
+            ["every counter is zero; the run did no counted work"]
+        );
+    }
+
+    #[test]
+    fn an_empty_run_did_no_work_and_fails_even_against_an_empty_budget() {
+        // No counters at all gates nothing: an empty observed set against
+        // an empty budget file must not pass vacuously.
+        let failures = check("w", &counters(&[]), &render("w", &counters(&[]))).unwrap_err();
         assert_eq!(
             failures,
             ["every counter is zero; the run did no counted work"]
