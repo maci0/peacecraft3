@@ -183,9 +183,8 @@ fn check_table(t: &Table) {
 }
 
 fn check(data: &[u8]) {
-    match Table::parse(data) {
-        Ok(t) => check_table(&t),
-        Err(_) => {}
+    if let Ok(t) = Table::parse(data) {
+        check_table(&t)
     }
     let tight = CoordinateLimits {
         max_row: 4,

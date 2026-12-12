@@ -6,9 +6,9 @@ fn main() -> std::process::ExitCode {
     match execute() {
         Err(error) => {
             eprintln!("playgen: {error}");
-            return std::process::ExitCode::from(2);
+            std::process::ExitCode::from(2)
         }
-        Ok(source) if source.is_empty() => return std::process::ExitCode::SUCCESS,
+        Ok(source) if source.is_empty() => std::process::ExitCode::SUCCESS,
         Ok(source) => match std::io::stdout().lock().write_all(source.as_bytes()) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {

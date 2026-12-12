@@ -407,7 +407,7 @@ mod tests {
         assert_eq!(read(&filename, 8).unwrap(), Some(vec![]));
         // `b""` is not a valid profile, so no backup was rotated for it;
         // the earlier valid saves left exactly one `.bak` generation.
-        assert_eq!(std::fs::read(&backup_path(&filename)).unwrap(), b"replaced");
+        assert_eq!(std::fs::read(backup_path(&filename)).unwrap(), b"replaced");
         // A corrupt primary leaves the retained generation intact: it is
         // not rotated over, and is the fallback `LocalStorage::load`
         // returns once the primary fails profile validation.
@@ -416,7 +416,7 @@ mod tests {
             read(&filename, 64).unwrap(),
             Some(b"corrupt-primary".to_vec())
         );
-        assert_eq!(std::fs::read(&backup_path(&filename)).unwrap(), b"replaced");
+        assert_eq!(std::fs::read(backup_path(&filename)).unwrap(), b"replaced");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
         std::fs::remove_dir_all(directory).unwrap();
     }

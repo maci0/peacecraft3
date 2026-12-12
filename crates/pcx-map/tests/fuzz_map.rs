@@ -257,7 +257,7 @@ fn check_terrain(data: &[u8]) {
         }
         assert_eq!(t.raw(), data);
         assert_eq!(t.canonical_bytes().as_slice(), data);
-        assert_eq!(t.slot_nibbles_used().len() <= 16, true);
+        assert!(t.slot_nibbles_used().len() <= 16);
         let _ = t.height_index_range();
         let _ = (
             t.version(),

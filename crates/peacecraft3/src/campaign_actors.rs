@@ -311,15 +311,14 @@ impl DecodedTextures {
     }
 }
 
+/// Actor transforms, excluding the scene and sky cameras.
+type ActorTransforms<'w, 's> =
+    Query<'w, 's, &'static mut Transform, (Without<CampaignSceneCamera>, Without<sky::SkyCamera>)>;
+
 #[derive(SystemParam)]
 struct ActorQueries<'w, 's> {
     visibility: Query<'w, 's, &'static mut Visibility>,
-    transforms: Query<
-        'w,
-        's,
-        &'static mut Transform,
-        (Without<CampaignSceneCamera>, Without<sky::SkyCamera>),
-    >,
+    transforms: ActorTransforms<'w, 's>,
     actors: Query<'w, 's, Entity, With<CampaignActor>>,
     cameras: Query<
         'w,
@@ -1450,10 +1449,7 @@ impl Actor {
         visual: Visual,
         now: f64,
         assets: &mut DrawAssets,
-        (visibility, transforms): (
-            &mut Query<&mut Visibility>,
-            &mut Query<&mut Transform, (Without<CampaignSceneCamera>, Without<sky::SkyCamera>)>,
-        ),
+        (visibility, transforms): (&mut Query<&mut Visibility>, &mut ActorTransforms<'_, '_>),
         terrain: &pcx_map::Terrain,
         (light, view): (
             Option<(

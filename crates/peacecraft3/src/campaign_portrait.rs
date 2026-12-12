@@ -467,6 +467,10 @@ fn project(
         state.scene = Some(scene);
     }
 }
+// Eight independent inputs (resolver, member, definition, fallback, layout,
+// team color, palette, lighting) with three call sites; a carrier struct
+// would only rename them.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     reader: &pcx_assets::Resolver,
     model_member: &str,
@@ -1014,10 +1018,10 @@ fn advance(
             c.blue * scene.plan.tint[2],
             c.alpha,
         );
-        if current.base.base_color != wanted {
-            if let Some(mut material) = assets.materials.get_mut(handle) {
-                material.base.base_color = wanted;
-            }
+        if current.base.base_color != wanted
+            && let Some(mut material) = assets.materials.get_mut(handle)
+        {
+            material.base.base_color = wanted;
         }
     }
     scene.plan.lighting.apply(
