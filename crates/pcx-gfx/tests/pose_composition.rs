@@ -154,15 +154,17 @@ fn compare(bones: &[Bone], pivots: &Pivots, poses: &[Pose]) {
     );
 }
 fn run_cases() -> u32 {
+    // Unit rotations: the track oracle normalizes sampled keys (4b69af1c), while
+    // supplied poses compose as given, so the paths agree only on unit input.
     let poses = [
         Pose {
             translation: [3.0, -4.0, 5.0],
-            rotation: [0.0, 0.0, 0.5, 0.75],
+            rotation: [0.0, 0.0, 0.6, 0.8],
             scale: [2.0, 3.0, 4.0],
         },
         Pose {
             translation: [-6.0, 7.0, 8.0],
-            rotation: [0.25, 0.5, 0.0, 0.75],
+            rotation: [0.48, 0.6, 0.0, 0.64],
             scale: [5.0, 6.0, 7.0],
         },
         Pose {
