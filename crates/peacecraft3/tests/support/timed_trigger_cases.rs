@@ -348,7 +348,7 @@ fn timed_callback_failure_cleans_context_and_candidate_replacement_keeps_previou
 }
 
 #[test]
-fn timer_delivery_cursor_keeps_condition_snapshot_and_skips_retired_subscription() {
+fn timer_delivery_cursor_reaches_appended_condition_and_skips_retired_subscription() {
     let source = "\
 globals
 trigger first = CreateTrigger()
@@ -405,7 +405,9 @@ endfunction
         .world_mut()
         .resource_mut::<MapScriptSession<MapStartupHost>>();
     assert_eq!(session.advance_timers(10.5, 1).unwrap(), 1);
-    assert_eq!(session.global("seen"), Some(Value::Int(123)));
+    // `added`, appended while `accept` is pending, runs in this evaluation
+    // (live cursor, docs/re-notes/script-trigger-admission.md).
+    assert_eq!(session.global("seen"), Some(Value::Int(1293)));
     assert_eq!(session.global("context_ok"), Some(Value::Bool(true)));
     assert_eq!(session.advance_timers(20.0, 0).unwrap(), 0);
 }
@@ -601,7 +603,7 @@ pub fn browser_timed_trigger_gate() -> u32 {
     timed_trigger_disabled_phase_and_destroy_before_firing_are_retained();
     timer_subscription_runs_actions_then_restores_context_for_direct_handler();
     timed_callback_failure_cleans_context_and_candidate_replacement_keeps_previous_state();
-    timer_delivery_cursor_keeps_condition_snapshot_and_skips_retired_subscription();
+    timer_delivery_cursor_reaches_appended_condition_and_skips_retired_subscription();
     timer_delivery_cursor_failure_retires_expiry_before_next_callback();
     timer_subscription_replacement_selects_current_direct_handler();
     timer_subscription_null_replacement_omits_direct_handler();
