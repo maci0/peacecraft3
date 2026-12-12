@@ -88,8 +88,12 @@ jobs:
           fetch-depth: 1
       - name: Install pinned native Rust
         run: rustup toolchain install "${PCX_RUST_TOOLCHAIN}-${{ matrix.target }}" --profile minimal
-      - name: Cache Rust dependencies
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      # Restore and save are split so a failed or timed-out job still saves:
+      # a combined cache saves only on success, and a cold macos-15-intel
+      # build alone outlasts the job timeout, so its cache never warmed.
+      - name: Restore Rust dependencies
+        id: rust-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry
@@ -109,8 +113,20 @@ jobs:
           echo "SOURCE_DATE_EPOCH=$sde"
       - name: Check packaging helper
         run: ${{ matrix.python }} tools/build-desktop.py --self-test
+      # Ten minutes inside the job limit: a slow build fails here instead of
+      # cancelling the job, so the cache save below still runs.
       - name: Build, test, and package
+        timeout-minutes: 80
         run: ${{ matrix.python }} tools/build-desktop.py '${{ matrix.target }}'
+      - name: Save Rust dependencies
+        if: always() && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       # Verify before publishing: upload-artifact copies dist/ verbatim, so
       # a checksum-mismatched pair must fail here, before it is uploaded as
       # a job artifact a reader could download as a verified release.
