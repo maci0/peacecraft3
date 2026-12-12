@@ -48,7 +48,7 @@ export function installMapConfiguration({ api, root = document, requestFrame = r
       archiveOutput.textContent = handle.status() === 'selected'
         ? `Archive ${handle.index()} at revision ${handle.committed_revision()}: ${handle.archive_name()} (${handle.archive_bytes()} bytes). Version and member policy must be supplied in your JSON.`
         : `${handle.kind()}: ${handle.diagnostic()}`;
-    } catch (error) { archiveOutput.textContent = `Archive inspection failed: ${message(error)}`; }
+    } catch (error) { archiveOutput.textContent = `Archive inspection failed: ${message(error)}`; ordinalInput.setAttribute('aria-invalid', 'true'); ordinalInput.focus({ preventScroll: false }); }
     finally { handle?.free(); }
   }
   function schedule() { if (!stopped && frame === undefined && pendingId !== undefined) frame = requestFrame(poll); }
@@ -82,7 +82,7 @@ export function installMapConfiguration({ api, root = document, requestFrame = r
       limit = explicitInteger(byteInput.value, 'Metadata byte limit');
       if (!file) throw new Error('Choose a local metadata JSON file.');
       if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > limit) throw new Error(`Metadata file has ${file.size} bytes; your limit is ${limit}. Choose a smaller file or change the explicit limit.`);
-    } catch (error) { loading.error(message(error)); return; }
+    } catch (error) { loading.error(message(error)); const bad = !file ? fileInput : (message(error).startsWith('Metadata byte limit') ? byteInput : (/^Metadata file/.test(message(error)) ? byteInput : fileInput)); bad.setAttribute('aria-invalid', 'true'); bad.focus({ preventScroll: false }); return; }
     reading = true; updateControls();
     loading.update({ phase: 'Reading local configuration metadata' });
     let handle;
@@ -110,7 +110,7 @@ export function installMapConfiguration({ api, root = document, requestFrame = r
     finally { handle?.free(); reading = false; updateControls(); }
   }
   function onSubmit(event) { event.preventDefault(); void submit(); }
-  function onInput() { updateControls(); }
+  function onInput() { byteInput.removeAttribute('aria-invalid'); fileInput.removeAttribute('aria-invalid'); ordinalInput.removeAttribute('aria-invalid'); updateControls(); }
   form.addEventListener('submit', onSubmit);
   inspectButton.addEventListener('click', inspect);
   for (const element of [fileInput, byteInput, ordinalInput]) element.addEventListener('input', onInput);

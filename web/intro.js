@@ -5,8 +5,18 @@ let finished = false;
 let reason = null;
 let section = null;
 let video = null;
+let pauseButton = null;
 let previousCanvasHidden = false;
 let loadTimer = null;
+
+const prefersReducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+function syncPauseButton() {
+  if (!pauseButton || !video) return;
+  const paused = video.paused;
+  pauseButton.textContent = paused ? 'Play cinematic' : 'Pause cinematic';
+  pauseButton.setAttribute('aria-pressed', String(paused));
+}
 
 function finish(why) {
   if (!active) return;
@@ -39,15 +49,34 @@ function mount() {
   video.muted = globalThis.peacecraft3Audio?.status?.().enabled === false;
   video.preload = 'auto';
   video.setAttribute('aria-label', 'Opening cinematic');
+  const caption = document.createElement('p');
+  caption.className = 'intro-caption';
+  caption.id = 'intro-video-description';
+  caption.textContent = 'Opening cinematic from your local game files. This copy carries no spoken-dialogue track and no captions; pause or skip it with the controls below.';
+  video.setAttribute('aria-describedby', caption.id);
+  const controls = document.createElement('div');
+  controls.className = 'intro-controls';
   const skip = document.createElement('button');
   skip.type = 'button';
   skip.className = 'intro-skip';
   skip.textContent = 'Skip cinematic (Esc)';
   skip.addEventListener('click', () => finish('skipped'));
+  pauseButton = document.createElement('button');
+  pauseButton.type = 'button';
+  pauseButton.className = 'intro-toggle';
+  pauseButton.textContent = 'Pause cinematic';
+  pauseButton.setAttribute('aria-pressed', 'false');
+  pauseButton.addEventListener('click', () => {
+    if (video.paused) video.play().catch(() => syncPauseButton());
+    else video.pause();
+  });
+  video.addEventListener('play', syncPauseButton);
+  video.addEventListener('pause', syncPauseButton);
+  controls.append(skip, pauseButton);
   video.addEventListener('ended', () => finish('ended'));
   video.addEventListener('error', () => finish('unavailable'));
   video.addEventListener('playing', () => clearTimeout(loadTimer));
-  section.append(video, skip);
+  section.append(video, caption, controls);
   stage.append(section);
   return true;
 }
@@ -70,6 +99,12 @@ globalThis.peacecraft3Intro = {
       active = false;
       finished = true;
       reason = 'unavailable';
+      return false;
+    }
+    if (prefersReducedMotion()) {
+      active = false;
+      finished = true;
+      reason = 'reduced-motion';
       return false;
     }
     if (!mount()) { active = false; finished = true; reason = 'unavailable'; return false; }

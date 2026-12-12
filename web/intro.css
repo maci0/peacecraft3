@@ -33,3 +33,15 @@
 }
 .intro-skip:hover { color: #fff8ce; border-color: #fcd313; }
 .intro-skip:focus-visible { outline: 2px solid #fcd313; outline-offset: 4px; }
+
+.intro-controls { display: flex; flex: none; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: center; }
+.intro-toggle { min-height: 2.875rem; padding: .6rem 1rem; font: inherit; color: #fcd313; background: #101214; border: 1px solid #9a865c; cursor: pointer; }
+.intro-toggle:hover { color: #fff8ce; border-color: #fcd313; }
+.intro-toggle:focus-visible { outline: 2px solid #fcd313; outline-offset: 4px; }
+@media (forced-colors: active) {
+  .intro-skip, .intro-toggle { border: 1px solid ButtonText; }
+  .intro-skip:focus-visible, .intro-toggle:focus-visible { outline: 2px solid Highlight; }
+}
+.intro-caption { flex: none; margin: 0; max-width: 65ch; color: #e8dcbb; font: inherit; text-align: center; }
+
+@media (prefers-reduced-motion: reduce) { .intro-player { scroll-behavior: auto; } }

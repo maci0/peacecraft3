@@ -39,9 +39,13 @@ test('entry pages keep the logo-derived identity with no template decoration', a
   assert.equal(pages['index.html'].match(/#101214/g)?.length ?? 0, 1, 'launcher field ink must be defined once as --field');
   assert.doesNotMatch(pages['index.html'], /background:\s*#(?:101214|24231d)/, 'launcher fields must use var(--field), not raw hex');
   assert.doesNotMatch(pages['index.html'], /#c9b58e|#ebd9ab/, 'launcher stage text must match the demo tokens');
+  // WCAG 1.4.11: control borders at >=3:1 on their panel/field backgrounds.
+  // --edge #655738 is 2.6:1 there; the strong edge token is the visible border.
+  assert.match(pages['index.html'], /--edge-strong: #9a865c/, 'launcher strong edge must meet 3:1 control contrast');
   assert.doesNotMatch(pages['demo.html'], /#796225|#d9c9a0/, 'demo must not restate selection/hover colours');
   // The logo is the heading; a second text rendering is duplicate identity.
-  assert.equal((pages['demo.html'].match(/alt="PeaceCraft III"/g) ?? []).length, 1);
+  assert.equal((pages['demo.html'].match(/alt=""/g) ?? []).length, 1, 'brand logo image is decorative; the h1 carries a text equivalent');
+  assert.match(pages['demo.html'], /<span class="visually-hidden">PeaceCraft III<\/span>/, 'demo h1 must expose a text equivalent for the logo image');
   assert.doesNotMatch(pages['demo.html'], /<h1>PeaceCraft III<\/h1>/);
 });
 
@@ -66,6 +70,7 @@ test('native launcher shares the web ink/gold tokens with square corners', async
 test('intro skin keeps the launcher gold treatment and no template motion', async () => {
   const css = await readFile(new URL('../../web/intro.css', import.meta.url), 'utf8');
   assert.match(css, /\.intro-skip \{[^}]*#fcd313/, 'skip button must carry the launcher gold');
+  assert.match(css, /prefers-reduced-motion/, 'intro must honour prefers-reduced-motion');
   assert.match(css, /\.intro-skip \{[^}]*#655738/, 'skip button must carry the launcher edge');
   assert.doesNotMatch(css, /linear-gradient|radial-gradient|backdrop-filter|box-shadow|border-radius|@keyframes|animation\s*:|transition\s*:/);
 });

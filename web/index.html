@@ -36,15 +36,20 @@
         --selection-text: #fff7dc;
         --hover-text: #fff8ce;
         --field: #101214;
-        --field-edge: #655738;
+        --field-edge: #9a865c;
+        --edge-strong: #9a865c;</atem:parameter
       }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
       body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 Warcraft, Georgia, serif; overflow: hidden; }
       ::selection { background: var(--selection-bg); color: var(--selection-text); }
-      :focus-visible:not(canvas) { outline: 2px solid var(--gold); outline-offset: 4px; }
+      :focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+      #stage:focus-visible, #launcher-canvas:focus-visible { outline-offset: -3px; }
+      .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+      .skip { position: absolute; top: .75rem; left: 1rem; z-index: 10; padding: .5rem 1rem; background: var(--field); color: var(--gold); transform: translateY(-220%); }
+      .skip:focus-visible { transform: translateY(0); }
       #layout { width: 100%; height: 100vh; height: 100dvh; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0; min-height: 0; }
-      #stage { order: -1; position: relative; overflow: hidden; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: var(--bg); }
+      #stage { position: relative; overflow: hidden; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: var(--bg); }
       #launcher-canvas, .intro-player { grid-area: 1 / 1; min-width: 0; min-height: 0; }
       #launcher-canvas { position: absolute; left: 0; top: 0; transform-origin: top left; display: block; width: 100%; height: 100%; }
       #launcher-canvas[hidden] { visibility: hidden; }
@@ -53,26 +58,37 @@
       #stage-placeholder { grid-area: 1 / 1; align-self: center; justify-self: center; margin: 0; padding: 1rem 1.5rem; max-width: 60ch; text-align: center; color: var(--dim); }
       #stage-placeholder[data-state="error"] { color: var(--error-on-stage); }
       #stage:fullscreen { width: 100vw; height: 100vh; border: 0; }
-      fieldset { order: 1; flex: 0 1 auto; max-height: 22dvh; overflow: auto; min-width: 0; border: 2px solid var(--edge); background: var(--panel) url('./assets/bg.png'); background-blend-mode: multiply; padding: 18px 22px; margin: 0; }
-      legend { padding: 0 10px; color: var(--gold); font-size: 20px; }
-      .hint { color: var(--dim); font-size: 14px; margin: 0 0 14px; max-width: 68ch; }
+      fieldset { flex: 0 1 auto; max-height: 22dvh; overflow: auto; min-width: 0; border: 2px solid var(--edge-strong); background: var(--panel) url('./assets/bg.png'); background-blend-mode: multiply; padding: 18px 22px; margin: 0; }
+      legend { padding: 0 10px; color: var(--gold); font-size: 1.125rem; }
+      .hint { color: var(--dim); font-size: .875rem; margin: 0 0 14px; max-width: 68ch; }
+      summary { min-height: 44px; padding: .5rem 0; display: flex; align-items: center; cursor: pointer; }
       #layout > p.hint { flex: 0 0 auto; margin: 0; padding: 4px 12px; max-width: none; }
       .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-      button, input[type="file"] { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--edge); padding: 10px 16px; max-width: 100%; }
+      button, input[type="file"] { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--edge-strong); padding: 10px 16px; max-width: 100%; min-height: 44px; }
       button { min-height: 46px; color: var(--gold); cursor: pointer; background: var(--field) url('./assets/button.png') center / 100% 100% no-repeat; padding-left: 28px; }
       button:hover { color: var(--hover-text); border-color: var(--gold); }
       button:active { transform: translateY(1px); }
       button[disabled] { opacity: .55; cursor: default; }
-      input::file-selector-button { font: inherit; color: var(--gold); background: var(--field); border: 1px solid var(--field-edge); padding: 6px 10px; margin-right: 12px; cursor: pointer; }
-      #log { margin: 14px 0 0; padding: 0; list-style: none; font: 13px/1.7 Warcraft, Georgia, serif; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
+      input::file-selector-button { font: inherit; color: var(--gold); background: var(--field); border: 1px solid var(--field-edge); padding: 6px 10px; margin-right: 12px; cursor: pointer; min-height: 44px; }
+      #iso-candidates input[type="checkbox"], #iso-candidates input[type="radio"] { width: 24px; height: 24px; flex: none; accent-color: var(--gold); }
+      #log { margin: 14px 0 0; padding: 0; list-style: none; font-size: .8125rem; line-height: 1.7; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
       #log li.bad { color: var(--error-on-stage); }
       a { color: var(--gold); text-underline-offset: .2em; }
-      * { scrollbar-color: var(--edge) var(--panel); scrollbar-width: thin; }
-      @media (max-width: 600px) { fieldset { padding: 14px; max-height: 28dvh; } button { flex: 1; } }
+      * { scrollbar-color: var(--edge-strong) var(--panel); scrollbar-width: thin; }
+      @media (prefers-reduced-motion: reduce) { button:active { transform: none; } }
+      @media (forced-colors: active) {
+        button, input[type="file"], input::file-selector-button, fieldset { border: 1px solid ButtonText; }
+        .skip, .visually-hidden { border: 0; }
+        :focus-visible { outline: 3px solid Highlight; }
+      }
+      @media (max-width: 600px) { fieldset { padding: 14px; max-height: 28dvh; } button { flex: 1 1 auto; } }
     </style>
   </head>
   <body>
-    <div id="layout">
+    <a class="skip" href="#archives">Skip to archive selection</a>
+    <main id="layout">
+      <h1 class="visually-hidden">PeaceCraft III launcher</h1>
+      <div id="stage" tabindex="-1" role="region" aria-labelledby="stage-title"><h2 id="stage-title" class="visually-hidden">Menu preview viewport</h2><p id="stage-placeholder" role="status">Loading PeaceCraft III… When it finishes, choose your local archives or ISO in the panel below.</p><canvas id="launcher-canvas" tabindex="0" aria-label="PeaceCraft III game menu and asset launcher" aria-describedby="canvas-hint"></canvas><p id="canvas-hint" class="visually-hidden">The menu is drawn on this canvas from your local files. Press Tab to reach it, then use the keyboard shortcuts shown in the menu. Canvas controls have no text alternative; the archive panel above the preview provides the file controls.</p></div>
       <fieldset>
         <legend>Local game archives</legend>
         <p class="hint">Open your Warcraft III MPQ files in this browser. You can also choose one optional client file. It is used for source display choices when that file is supported. Desktop asset staging is available in the native launcher.</p>
@@ -94,17 +110,16 @@
           <button id="iso-cancel" type="button" disabled>Cancel import</button>
         </div>
         <p class="hint">ISO contents stay on this device. Unsupported installers are diagnosed locally. Archive order and edition are never inferred from filenames.</p>
-        <progress id="iso-byte-progress" hidden></progress>
+        <label class="visually-hidden" for="iso-byte-progress">Local file processing</label>
+        <progress id="iso-byte-progress" aria-describedby="iso-progress" hidden></progress>
         <output id="iso-progress" role="status" aria-live="polite">Loading PeaceCraft III…</output>
-        <div id="iso-candidates" class="row"></div>
+        <div id="iso-candidates" class="row" role="group" aria-label="Archives found in the ISO"></div>
         <details><summary>Local source provenance and diagnostics</summary><pre id="iso-provenance" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:16em;overflow:auto"></pre></details>
         <ul id="log" role="status" aria-live="polite"></ul>
       </fieldset>
 
       <p class="hint">Select Actual size and scroll inside the preview for readable controls in a narrow window.</p>
-      <div id="stage" tabindex="0" role="region" aria-label="Menu preview viewport"><p id="stage-placeholder" role="status">Loading PeaceCraft III… When it finishes, choose your local archives or ISO in the panel below.</p><canvas id="launcher-canvas" aria-label="PeaceCraft III game menu and asset launcher"></canvas></div>
-    </div>
-
+    </main>
     <script type="module">
       const button = document.querySelector('#fullscreen');
       button.disabled = !document.fullscreenEnabled;
