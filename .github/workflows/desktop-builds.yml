@@ -88,9 +88,17 @@ jobs:
           fetch-depth: 1
       - name: Install pinned native Rust
         run: rustup toolchain install "${PCX_RUST_TOOLCHAIN}-${{ matrix.target }}" --profile minimal
-      # Restore and save are split so a failed or timed-out job still saves:
-      # a combined cache saves only on success, and a cold macos-15-intel
-      # build alone outlasts the job timeout, so its cache never warmed.
+      # Cargo judges the vendored [patch] path crates fresh by mtime, and a
+      # fresh checkout makes every one newer than the cached build, which
+      # rebuilt them and the whole Bevy graph above them on every run. Pin
+      # their mtimes; the cache prefix carries the vendor/ content hash, so
+      # a vendor change never restores a target built from older sources.
+      - name: Pin vendored source mtimes
+        run: find vendor -type f -exec touch -t 200001010000 {} +
+      # Restore and save are split so a failed or timed-out job still saves.
+      # Each run saves under its own key and restores the newest by prefix:
+      # an exact-key hit would skip the save and never keep what this run
+      # added (the test build's artifacts).
       - name: Restore Rust dependencies
         id: rust-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -99,8 +107,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-strict-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-strict-
+          key: desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-vendor-${{ hashFiles('vendor/**') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-vendor-${{ hashFiles('vendor/**') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}-
+            desktop-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-vendor-${{ hashFiles('vendor/**') }}-
       # restore-keys can bring back a registry older than Cargo.lock; the
       # offline build then misses new crates. --locked fetches exactly the
       # lockfile's checksummed versions.
@@ -119,7 +129,7 @@ jobs:
         timeout-minutes: 80
         run: ${{ matrix.python }} tools/build-desktop.py '${{ matrix.target }}'
       - name: Save Rust dependencies
-        if: always() && steps.rust-cache.outputs.cache-hit != 'true'
+        if: always()
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
