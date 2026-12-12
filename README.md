@@ -55,8 +55,7 @@ compared with the original client.
 
 ## Status
 
-Current release: [0.25.0](docs/releases/0.25.0.md) (unreleased; see
-[Unreleased](docs/releases/unreleased.md) for the pending notes).
+Current release: [0.25.0](docs/releases/0.25.0.md).
 Previous release: [0.24.0](docs/releases/0.24.0.md).
 
 The 0.6.0 runs reached authored Victory in Human01 and Human02. See the
@@ -135,7 +134,7 @@ make verify                              # fmt --check + strict clippy + test-fu
 Run tests headless and muted (AGENTS.md). `--locked --offline` avoids
 network fetches; no display or audio server is needed for the Rust harness.
 On a fresh clone with an empty Cargo cache the first `--offline` run fails
-`failed to download` — run `cargo fetch --locked` once (network) to populate
+`failed to download`: run `cargo fetch --locked` once (network) to populate
 the shared cache (the `vendor/` patches are local; everything else comes
 from the registry cache), then `--offline` works. `make test` with no
 `PKG=` runs the workspace with the full gate features, and `PKG=pcx-play` /
@@ -148,7 +147,7 @@ Tests that need your own install are `#[ignore]`d by default and name their
 env var in the ignore message (`PEACECRAFT3_INSTALL`,
 `PEACECRAFT3_LEGACY_DIR`, `PCX_WC3_INSTALL`, …); run one with
 `-- --ignored` once you have set it. A test that skips because its local
-input is absent is not coverage — see the local-input notes below.
+input is absent is not coverage; see the local-input notes below.
 
 Regeneration: `Cargo.lock` is committed (`--locked` everywhere); refresh it
 only via cargo (`cargo update`), never by hand. `cargo fmt` reformats;
