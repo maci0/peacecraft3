@@ -106,6 +106,16 @@ mod tests {
     }
     #[test]
     fn audio_wall_sample_declares_its_actual_platform_origin() {
+        let supported = cfg!(any(
+            target_arch = "wasm32",
+            target_os = "windows",
+            all(target_os = "linux", target_pointer_width = "64")
+        ));
+        if !supported {
+            // No boot-relative clock here (macOS): refused, never faked.
+            assert!(sample().is_err());
+            return;
+        }
         let value = sample().unwrap();
         if cfg!(target_arch = "wasm32") {
             assert_eq!(value.origin, "browser-page");
