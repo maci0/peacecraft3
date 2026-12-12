@@ -14,6 +14,8 @@ fn mode() -> pcx_assets::GameMode {
 }
 fn source_limit(error: &BindingError) -> bool {
     match error {
+        // Bounded resolve reports a source limit as Budget (b68c8a12).
+        BindingError::Budget { .. } => true,
         BindingError::Resolve {
             source:
                 pcx_assets::Error::Source {
