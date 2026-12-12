@@ -18,7 +18,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import struct
 import subprocess
@@ -75,9 +75,14 @@ def shipped_build_env(environment, root):
     env["LC_ALL"] = "C"
     env["TZ"] = "UTC"
     prior = env.get("BUILD_PATH_PREFIX_MAP", "")
-    mapping = str(root) + "=."
+    mapping = _prefix_map_encode(str(root)) + "=."
     env["BUILD_PATH_PREFIX_MAP"] = mapping + (":" + prior if prior else "")
     return env
+
+
+def _prefix_map_encode(path):
+    """BUILD_PATH_PREFIX_MAP escaping, so a Windows drive colon does not split the pair."""
+    return path.replace("%", "%#").replace("=", "%+").replace(":", "%.")
 
 
 def deterministic_member(name, size, mode, epoch):
@@ -312,12 +317,14 @@ def self_test():
             pass
         else:
             raise AssertionError("accepted non-integer SOURCE_DATE_EPOCH: " + bad_sde)
-    env_probe = shipped_build_env({"SOURCE_DATE_EPOCH": "1700000001"}, Path("/some/checkout"))
+    # PurePosixPath keeps the probe root spelled the same on Windows runners.
+    env_probe = shipped_build_env({"SOURCE_DATE_EPOCH": "1700000001"}, PurePosixPath("/some/checkout"))
     assert env_probe["SOURCE_DATE_EPOCH"] == "1700000000"
     assert env_probe["LC_ALL"] == "C" and env_probe["TZ"] == "UTC"
     assert "/some/checkout=." in env_probe["BUILD_PATH_PREFIX_MAP"]
-    assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({}, Path("/some/checkout"))
-    assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=generic"}, Path("/some/checkout"))
+    assert shipped_build_env({}, PurePosixPath("C:/a=b%c"))["BUILD_PATH_PREFIX_MAP"] == "C%./a%+b%#c=."
+    assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({}, PurePosixPath("/some/checkout"))
+    assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=generic"}, PurePosixPath("/some/checkout"))
     member = deterministic_member("x", 3, 0o755, _ZIP_EPOCH_FLOOR)
     assert (member.mtime, member.uid, member.gid, member.uname, member.gname) == (_ZIP_EPOCH_FLOOR, 0, 0, "", "")
     # Baseline enables cannot widen the level and stay accepted.
