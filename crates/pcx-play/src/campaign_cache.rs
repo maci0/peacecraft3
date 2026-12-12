@@ -397,17 +397,24 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("pc3-cache-test-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let filename = directory.join("profile.bin");
-        assert_eq!(read(&filename, 8).unwrap(), None);
-        write(&filename, b"old").unwrap();
-        write(&filename, b"replaced").unwrap();
-        assert_eq!(read(&filename, 8).unwrap(), Some(b"replaced".to_vec()));
-        assert!(read(&filename, 7).is_err());
-        assert!(read(&directory, 8).is_err());
+        // Rotation keeps only a validated previous profile, so the saves
+        // that should leave a `.bak` must be real encoded profiles.
+        let mut profile = crate::game_cache::Profile::default();
+        let old = profile.encode(BUDGET).unwrap();
+        profile.open("synthetic", BUDGET).unwrap();
+        let replaced = profile.encode(BUDGET).unwrap();
+        let size = replaced.len();
+        assert_eq!(read(&filename, size).unwrap(), None);
+        write(&filename, &old).unwrap();
+        write(&filename, &replaced).unwrap();
+        assert_eq!(read(&filename, size).unwrap(), Some(replaced.clone()));
+        assert!(read(&filename, size - 1).is_err());
+        assert!(read(&directory, size).is_err());
         write(&filename, b"").unwrap();
-        assert_eq!(read(&filename, 8).unwrap(), Some(vec![]));
+        assert_eq!(read(&filename, size).unwrap(), Some(vec![]));
         // `b""` is not a valid profile, so no backup was rotated for it;
         // the earlier valid saves left exactly one `.bak` generation.
-        assert_eq!(std::fs::read(backup_path(&filename)).unwrap(), b"replaced");
+        assert_eq!(std::fs::read(backup_path(&filename)).unwrap(), replaced);
         // A corrupt primary leaves the retained generation intact: it is
         // not rotated over, and is the fallback `LocalStorage::load`
         // returns once the primary fails profile validation.
@@ -416,7 +423,7 @@ mod tests {
             read(&filename, 64).unwrap(),
             Some(b"corrupt-primary".to_vec())
         );
-        assert_eq!(std::fs::read(backup_path(&filename)).unwrap(), b"replaced");
+        assert_eq!(std::fs::read(backup_path(&filename)).unwrap(), replaced);
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
         std::fs::remove_dir_all(directory).unwrap();
     }
