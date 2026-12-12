@@ -480,7 +480,7 @@ fn the_inventory_is_measured_not_remembered() {
     let e = open(&dir);
     let c = e.census();
     assert_eq!(c.slk_files, 59, "1.28c union listfile .slk");
-    assert_eq!(c.txt_files, 159);
+    assert_eq!(c.txt_files, 158);
     assert_eq!(c.units_slk, 15);
     assert_eq!(c.units_txt, 48);
     assert_eq!(c.doodads_slk, 2);
@@ -516,9 +516,9 @@ fn legacy_build_measures_differently_and_agrees_on_units() {
     let e = open(&dir);
     let c = e.census();
     assert_eq!(c.slk_files, 65, "1.29b union listfile .slk");
-    assert_eq!(c.txt_files, 192);
+    assert_eq!(c.txt_files, 189);
     assert_eq!(c.units_slk, 17);
-    assert_eq!(c.units_txt, 49);
+    assert_eq!(c.units_txt, 48);
     assert_eq!(c.doodads_slk, 2);
     // The two builds carry the same 837-row unit tables; the difference is in
     // the schema tables and in where each build puts the files.

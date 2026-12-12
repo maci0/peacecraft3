@@ -11,14 +11,15 @@
 //! Counted from [`pcx_mpq::MpqSet::file_list`], the union of every shipped
 //! archive's own listfile — never a single `(listfile)` read. `.slk` in that
 //! union is **59 on 1.28c and 65 on 1.29b**, matching what `pcx-slq` measures
-//! on the same union; `.txt` is **159** and **192**.
+//! on the same union; `.txt` is **158** and **189** (case and NFC spellings
+//! of one member count once).
 //!
 //! The object-editor data is the top-level `Units\` directory plus `Doodads\`,
 //! plus the World Editor's own working copies. **Measured per build:**
 //!
 //! | group | 1.28c slk | 1.28c txt | 1.29b slk | 1.29b txt |
 //! |-------|:---------:|:---------:|:---------:|:---------:|
-//! | `Units\` (top level — what the engine reads)  | 15 | 48 | 17 | 49 |
+//! | `Units\` (top level — what the engine reads)  | 15 | 48 | 17 | 48 |
 //! | `Doodads\`                                     |  2 |  0 |  2 |  0 |
 //! | `Melee_V0\Units\` (editor working copy)       |  7 | 23 |  9 | 23 |
 //! | `Custom_V0\Units\` (editor working copy)      |  7 | 23 |  9 | 23 |
