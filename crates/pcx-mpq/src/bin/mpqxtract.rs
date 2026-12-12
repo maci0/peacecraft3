@@ -325,16 +325,14 @@ fn main() -> ExitCode {
                                     .file_name()
                                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                             )),
-                            None => {
-                                std::path::PathBuf::from(format!(
-                                    ".mpqxtract-{}-{}-{}.tmp",
-                                    std::process::id(),
-                                    stage,
-                                    destination
-                                        .file_name()
-                                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-                                ))
-                            }
+                            None => std::path::PathBuf::from(format!(
+                                ".mpqxtract-{}-{}-{}.tmp",
+                                std::process::id(),
+                                stage,
+                                destination
+                                    .file_name()
+                                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                            )),
                         };
                         let staged = || -> std::io::Result<()> {
                             std::fs::write(&staging, &bytes)?;

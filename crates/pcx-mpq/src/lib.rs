@@ -1768,10 +1768,8 @@ mod memory_tests {
             raw.resize(0x90, 0);
             raw
         }
-        let path = std::env::temp_dir().join(format!(
-            "pcx-mpq-read-past-end-{}.mpq",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("pcx-mpq-read-past-end-{}.mpq", std::process::id()));
         std::fs::write(&path, minimal_archive()).unwrap();
         let mut archive = MpqArchive::open(&path).expect("minimal archive opens");
         let ok = archive.read_at(0, 4);
@@ -1806,7 +1804,9 @@ mod memory_tests {
         raw.extend_from_slice(&[0u8; 16]);
         assert!(matches!(
             MpqArchive::from_bytes(raw, "oversized-tables"),
-            Err(Error::Unsupported("header tables exceed the load byte limit"))
+            Err(Error::Unsupported(
+                "header tables exceed the load byte limit"
+            ))
         ));
     }
 

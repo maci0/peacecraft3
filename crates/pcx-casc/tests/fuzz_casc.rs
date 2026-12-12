@@ -304,7 +304,9 @@ fn resign_encoding(data: &mut [u8]) {
             None => break,
         }
     }
-    offset = offset.saturating_add(cdir).saturating_add(ckey_pages.saturating_mul(ckey_page_size));
+    offset = offset
+        .saturating_add(cdir)
+        .saturating_add(ckey_pages.saturating_mul(ckey_page_size));
     let edir = offset;
     let ekey_offset = edir.saturating_add(ekey_pages.saturating_mul(32));
     for i in 0..ekey_pages {
@@ -398,7 +400,10 @@ fn check_index(data: &[u8]) {
                 } else {
                     (1u64 << idx.header.segment_bits) - 1
                 };
-                assert_eq!(e.segment << idx.header.segment_bits | e.offset & mask, e.packed_offset);
+                assert_eq!(
+                    e.segment << idx.header.segment_bits | e.offset & mask,
+                    e.packed_offset
+                );
                 assert!(e.index_offset >= idx.table_offset);
                 assert!(e.index_offset + width <= data.len());
             }
@@ -423,7 +428,9 @@ fn check_encoding(data: &[u8]) {
                 prev = Some(*k);
             }
             for c in en.contents.values() {
-                assert!(c.page < en.header.ckey_page_count.max(1) || en.header.ckey_page_count == 0);
+                assert!(
+                    c.page < en.header.ckey_page_count.max(1) || en.header.ckey_page_count == 0
+                );
                 assert!(c.page_offset < en.header.ckey_page_size);
             }
             assert_eq!(en.evidence.size, data.len() as u64);
@@ -520,7 +527,9 @@ fn fuzz_blte_resigned_mutations_never_panic_and_keep_limits() {
     let key = md5::compute(&header).0;
     header.extend_from_slice(&raw);
     assert!(matches!(
-        blte::decode(&header, key, provenance("bomb"), tight).unwrap_err().kind,
+        blte::decode(&header, key, provenance("bomb"), tight)
+            .unwrap_err()
+            .kind,
         Failure::Limit { .. }
     ));
 }
@@ -623,13 +632,7 @@ fn oversized_mutations_are_refused_before_allocation() {
     data.extend_from_slice(&u32::MAX.to_be_bytes());
     data.extend_from_slice(&[0x0f, 0, 0, 1]);
     data.resize(4096, 0);
-    assert!(blte::decode(
-        &data,
-        [0; 16],
-        provenance("fuzz"),
-        limits()
-    )
-    .is_err());
+    assert!(blte::decode(&data, [0; 16], provenance("fuzz"), limits()).is_err());
     // Acoustic index widths: resize table_bytes to a huge multiple-of-width
     // shape on a short file (re-signed) — must refuse, not allocate.
     let mut idx = index_seed();

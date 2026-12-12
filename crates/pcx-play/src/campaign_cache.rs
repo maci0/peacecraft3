@@ -423,10 +423,8 @@ mod tests {
 
     #[test]
     fn local_load_falls_back_to_backup_when_primary_bytes_are_invalid() {
-        let directory = std::env::temp_dir().join(format!(
-            "pc3-cache-fallback-test-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("pc3-cache-fallback-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let primary = directory.join("campaign-cache.bin");

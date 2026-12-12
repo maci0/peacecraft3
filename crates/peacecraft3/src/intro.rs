@@ -341,9 +341,7 @@ mod native {
                                         Ok(()) => {}
                                         Err(mpsc::TrySendError::Full(_)) => {}
                                         Err(mpsc::TrySendError::Disconnected(_)) => {
-                                            return Err(
-                                                "intro consumer disconnected".into()
-                                            );
+                                            return Err("intro consumer disconnected".into());
                                         }
                                     }
                                 }

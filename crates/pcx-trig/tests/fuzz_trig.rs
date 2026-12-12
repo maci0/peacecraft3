@@ -25,7 +25,7 @@
 //! * deeply nested / maximal-count inputs are refused, not recursed
 //!   or pre-allocated.
 use pcx_trig::wts::Table as WtsTable;
-use pcx_trig::{TriggerArity, MAX_WTG_NESTING, WTG_MAGIC, WTG_VERSION, Wct, Wtg, Wts};
+use pcx_trig::{MAX_WTG_NESTING, TriggerArity, WTG_MAGIC, WTG_VERSION, Wct, Wtg, Wts};
 
 /// SplitMix64 PRNG (no dependency; identical stream on every platform).
 struct Rng(u64);

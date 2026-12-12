@@ -1839,10 +1839,7 @@ fn save_preferences(text: &str) -> Result<(), String> {
         && decode_preferences(&previous).is_ok()
     {
         if let Err(e) = write_preferences_at(&backup, &previous) {
-            bevy::log::warn!(
-                "settings backup {} rotation failed: {e}",
-                backup.display()
-            );
+            bevy::log::warn!("settings backup {} rotation failed: {e}", backup.display());
         }
     }
     let result = write_temporary().and_then(|_| std::fs::rename(&temporary, &path));
