@@ -148,6 +148,9 @@ class NativeAppTests(unittest.TestCase):
                 self.assertNotIn('-c', argv)
                 self.assertNotIn('-resize', argv)
                 self.assertFalse(any('should-not-leak' in part for part in argv))
+                if 'xprop' in argv:
+                    self.assertEqual(argv[argv.index('xprop'):], ['xprop', '-id', '42', '-len', '257', '_PCX_FRAME_CLOCK'])
+                    return '_PCX_FRAME_CLOCK:  no such atom on any window.'
                 tool = next(part for part in argv if part in {'xdpyinfo', 'xrandr', 'xdotool', 'import'})
                 args = argv[argv.index(tool):]
                 if args == ['xdpyinfo']:
@@ -175,7 +178,9 @@ class NativeAppTests(unittest.TestCase):
                 if args[0] == 'import':
                     self.assertEqual(args[:3], ['import', '-window', '42'])
                     self.assertTrue(args[3].startswith('png:'))
-                    Path(args[3].removeprefix('png:')).write_bytes(png(*state['png']))
+                    extent = state['png']
+                    assert isinstance(extent, tuple)
+                    Path(args[3].removeprefix('png:')).write_bytes(png(*extent))
                     return ''
                 if args[1] in {'keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove'}:
                     return ''

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import TypedDict
 
 HERE = Path(__file__).resolve().parent
 LABEL = 'org.peacecraft.original-reference'
@@ -20,6 +21,12 @@ MAX_METADATA = 2 * 1024 * 1024
 
 class Failure(Exception):
     pass
+
+
+class SourceFile(TypedDict):
+    path: str
+    bytes: int
+    sha256: str
 
 
 def command(argv, *, timeout=30, check=True):
@@ -115,8 +122,10 @@ def prepare(args):
     paths = sorted(source.rglob('*'))
     if any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in paths):
         raise Failure('source contains a symlink or special file; refusing ambiguous copy')
-    files = [{'path': str(p.relative_to(source)), 'bytes': p.stat().st_size,
-              'sha256': digest(p)} for p in paths if p.is_file()]
+    files: list[SourceFile] = [
+        {'path': str(p.relative_to(source)), 'bytes': p.stat().st_size, 'sha256': digest(p)}
+        for p in paths if p.is_file()
+    ]
     record = {'source': str(source), 'executable_sha256': digest(executable), 'files': files}
     if len(json.dumps(record).encode()) > MAX_METADATA:
         raise Failure('source manifest exceeds 2 MiB metadata bound')
@@ -310,42 +319,53 @@ def report(args):
     target.mkdir(parents=True, mode=0o700)
     for _, path, name in images:
         shutil.copyfile(path, target / name)
-    # Offline derived artifacts from the same exact RGB pair: amplified
-    # difference, binary change mask, and 50/50 averaged overlay. No
-    # thresholding beyond exact decoded RGB inequality (any channel != 0).
-    with Image.open(reference) as ref_im, Image.open(recreation) as rec_im:
+
+    def save_mask(difference, filename):
+        r, g, b = difference.split()
+        changed = ImageChops.lighter(ImageChops.lighter(r, g), b)
+        changed.point(lambda v: 255 if v else 0).save(target / filename)
+
+    with Image.open(target / 'reference.png') as ref_im, Image.open(target / 'recreation.png') as rec_im:
         ref_rgb, rec_rgb = ref_im.convert('RGB'), rec_im.convert('RGB')
         diff = ImageChops.difference(ref_rgb, rec_rgb)
         diff.save(target / 'diff.png')
-        r, g, b = diff.split()
-        changed = ImageChops.lighter(ImageChops.lighter(r, g), b)
-        changed.point(lambda v: 255 if v else 0).save(target / 'mask.png')
+        save_mask(diff, 'mask.png')
+        if native:
+            with Image.open(target / 'native.png') as native_im:
+                native_rgb = native_im.convert('RGB')
+                save_mask(ImageChops.difference(ref_rgb, native_rgb), 'original-native-mask.png')
+                save_mask(ImageChops.difference(native_rgb, rec_rgb), 'native-wasm-mask.png')
         ImageChops.add(ref_rgb, rec_rgb, scale=2, offset=0).save(target / 'overlay.png')
-        width, height = size
+        width, height = ref_rgb.size
         side = Image.new('RGB', (width * 2, height))
         side.paste(ref_rgb, (0, 0))
         side.paste(rec_rgb, (width, 0))
         side.save(target / 'side-by-side.png')
-    receipt = {'reference': str(reference), 'reference_sha256': digest(reference),
-               'recreation': str(recreation), 'recreation_sha256': digest(recreation),
+    receipt = {'reference': str(reference), 'reference_sha256': digest(target / 'reference.png'),
+               'recreation': str(recreation), 'recreation_sha256': digest(target / 'recreation.png'),
                'extent': size, 'note': args.note, 'pixel_policy': PIXEL_POLICY,
                'claim': 'Wine reference comparison; no parity claim'}
     if native:
-        receipt.update(native=str(native), native_sha256=digest(native),
+        receipt.update(native=str(native), native_sha256=digest(target / 'native.png'),
                        targets=['original-wc3', 'pc3-native', 'pc3-wasm'],
                        provenance='caller-supplied PNGs; application execution identities require the replay receipt')
     write_json(target / 'receipt.json', receipt)
     metadata = html.escape(json.dumps(receipt, indent=2))
     figures = ''.join('<figure><figcaption>' + label + '</figcaption><img src="' + name + '"></figure>'
                       for label, _, name in images)
+    pair = 'Original / WASM' if native else 'Original / candidate'
+    panels = [(f'{pair} side by side', 'side-by-side.png'),
+              (f'{pair} overlay (50/50 average)', 'overlay.png'),
+              (f'{pair} absolute RGB difference', 'diff.png'),
+              (f'{pair} change mask', 'mask.png')]
+    if native:
+        panels.extend([('Original / native change mask', 'original-native-mask.png'),
+                       ('Native / WASM change mask', 'native-wasm-mask.png')])
     figures += ''.join('<figure><figcaption>' + label + '</figcaption><img src="' + name + '"></figure>'
-                       for label, name in [('Side-by-side (original | candidate)', 'side-by-side.png'),
-                                           ('Overlay (50/50 average)', 'overlay.png'),
-                                           ('RGB difference (amplified)', 'diff.png'),
-                                           ('Binary change mask', 'mask.png')])
+                       for label, name in panels)
     (target / 'index.html').write_text('<!doctype html><meta charset="utf-8"><title>Local original comparison</title>'
         '<style>body{font-family:system-ui;background:#17191c;color:#eee;margin:24px}main{display:flex;gap:16px;flex-wrap:wrap}'
-        'figure{margin:0;flex:1;min-width:0}img{width:100%;height:auto}pre{white-space:pre-wrap}</style>'
+        'figure{margin:0;flex:1 1 30%;min-width:min(280px,100%)}img{width:100%;height:auto}pre{white-space:pre-wrap}</style>'
         '<h1>Local original comparison</h1><main>' + figures + '</main><pre>' + metadata + '</pre>')
     return {'report': str(target / 'index.html'), 'extent': size}
 

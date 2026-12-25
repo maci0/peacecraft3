@@ -43,7 +43,7 @@ test('capture samples geometry and state together using two renderer evaluations
       async evaluate(_fn, includeState) {
         evaluations++;
         assert.equal(includeState, true);
-        return {observed: {...observed}, state: {phase}};
+        return {observed: {...observed}, state: {phase}, stamp: phase};
       },
       async screenshot() {assert.fail('Canvas capture must not prepare DOM fonts or styles');},
     },
@@ -60,6 +60,7 @@ test('capture samples geometry and state together using two renderer evaluations
   });
   const capture = await adapter.capture(join(output, 'sample.png'));
   assert.equal(evaluations, 2);
+  assert.deepEqual(capture.frame_samples, ['before', 'after']);
   assert.deepEqual(capture.state_before, {phase: 'before'});
   assert.deepEqual(capture.state_after, {phase: 'after'});
   assert.equal(capture.state_changed_during_capture, true);

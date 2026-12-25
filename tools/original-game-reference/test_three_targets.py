@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -13,6 +14,52 @@ import replay
 
 
 class ThreeTargetTests(unittest.TestCase):
+    def test_clock_requires_same_frame_and_both_image_digests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'frame.png'
+            image = Image.new('RGB', (3, 2), (3, 7, 11))
+            image.save(path)
+            digest = ref.digest(path)
+            rgb = hashlib.sha256(image.tobytes()).hexdigest()
+            stamp = f'v1 test-start 5 43 10000000 {2**54 + 1} {rgb}'
+            capture: dict = {'sha256': digest, 'frame_samples': [stamp, stamp]}
+            replay.bind_frame_clock(capture, path, digest)
+            self.assertEqual(capture['frame_clock']['animation_ns'], 2**54 + 1)
+            self.assertEqual(capture['frame_clock']['png_sha256'], digest)
+            moved = {'sha256': digest, 'frame_samples': [stamp, stamp.replace(' 5 ', ' 6 ')]}
+            replay.bind_frame_clock(moved, path, digest)
+            self.assertTrue(moved['state_changed_during_capture'])
+            self.assertNotIn('frame_clock', moved)
+            with self.assertRaisesRegex(ValueError, 'digest'):
+                replay.bind_frame_clock(capture, path, '0' * 64)
+            image.putpixel((2, 1), (3, 7, 12))
+            image.save(path)
+            capture = {'sha256': ref.digest(path), 'frame_samples': [stamp, stamp]}
+            with self.assertRaisesRegex(ValueError, 'pixels'):
+                replay.bind_frame_clock(capture, path, ref.digest(path))
+
+    def test_frame_alignment_checks_each_clock_independently_of_host_time(self):
+        hashes = {'original': 'a' * 64, 'recreation': 'b' * 64, 'pc3_native': 'c' * 64}
+        captures = {name: {'started_ns': i * 1000, 'frame_clock': {
+            'png_sha256': digest, 'epoch': 'fixture-start', 'tick': 42,
+            'tick_period_ns': 10_000_000, 'animation_ns': 2**54}}
+            for i, (name, digest) in enumerate(hashes.items())}
+        self.assertEqual(replay.frame_alignment(captures, hashes)['status'], 'aligned')
+        stamp = captures['pc3_native']['frame_clock']
+        for key, value in [('tick', 43), ('animation_ns', 2**54 + 1),
+                           ('epoch', 'restart'), ('tick_period_ns', 10_000_001)]:
+            with self.subTest(key=key), patch.dict(stamp, {key: value}):
+                self.assertEqual(replay.frame_alignment(captures, hashes),
+                                 {'status': 'mismatch', 'differing': [key]})
+        with patch.dict(captures['recreation'], state_changed_during_capture=True):
+            self.assertEqual(replay.frame_alignment(captures, hashes)['status'], 'unstable')
+        for key, value in [('png_sha256', hashes['original']), ('tick', True), ('animation_ns', -1)]:
+            with patch.dict(stamp, {key: value}), self.assertRaisesRegex(ValueError, 'pc3_native'):
+                replay.frame_alignment(captures, hashes)
+        del captures['original']['frame_clock']
+        self.assertEqual(replay.frame_alignment(captures, hashes),
+                         {'status': 'unobserved', 'missing': ['original']})
+
     def test_browser_timeout_allows_process_cleanup_before_forced_kill(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -27,6 +74,7 @@ class ThreeTargetTests(unittest.TestCase):
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=browser.log)
             process = browser.process
             try:
+                assert process.stdout is not None
                 self.assertTrue(replay.select.select([process.stdout], [], [], 5)[0])
                 self.assertEqual(process.stdout.readline(), b'ready\n')
                 real_wait, limits = process.wait, iter([0.01, 10])
@@ -38,7 +86,8 @@ class ThreeTargetTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill(); process.wait(timeout=10)
                 for stream in [process.stdin, process.stdout, browser.log]:
-                    stream.close()
+                    if stream is not None:
+                        stream.close()
 
     def test_report_cli_accepts_native_and_preserves_stdout_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -72,9 +121,11 @@ class ThreeTargetTests(unittest.TestCase):
             report = (root / 'report/index.html').read_text()
             positions = [report.index(label) for label in ['Original WC3 / Wine', 'PC3 native app', 'PC3 WASM app']]
             self.assertEqual(positions, sorted(positions))
-            # Three target columns plus the four derived panels (side-by-side,
-            # overlay, RGB difference, binary mask) reference.report adds.
-            self.assertEqual(report.count('<figure>'), 7)
+            for name, value in [('mask.png', 0), ('original-native-mask.png', 255),
+                                ('native-wasm-mask.png', 255)]:
+                self.assertIn(f'src="{name}"', report)
+                with Image.open(root / 'report' / name) as mask:
+                    self.assertEqual(mask.getextrema(), (value, value))
             for source, name in zip(images, ['reference.png', 'native.png', 'recreation.png'], strict=True):
                 self.assertEqual(source.read_bytes(), (root / 'report' / name).read_bytes())
             receipt = json.loads((root / 'report/receipt.json').read_text())
@@ -84,8 +135,28 @@ class ThreeTargetTests(unittest.TestCase):
                 ref.report(args)
             self.assertFalse(args.output.exists())
 
+    def test_masks_distinguish_native_and_browser_corner_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = Image.new('RGB', (3, 2))
+            original.save(root / 'original.png')
+            for name, point, color in [('native', (0, 0), (0, 1, 0)), ('wasm', (2, 1), (0, 0, 1))]:
+                image = original.copy()
+                image.putpixel(point, color)
+                image.save(root / f'{name}.png')
+            ref.report(SimpleNamespace(reference=root / 'original.png', native=root / 'native.png',
+                                       recreation=root / 'wasm.png', output=root / 'report', note='corners'))
+            for name, expected in [('mask.png', {5}), ('original-native-mask.png', {0}),
+                                   ('native-wasm-mask.png', {0, 5})]:
+                with Image.open(root / 'report' / name) as mask:
+                    self.assertEqual(mask.size, original.size)
+                    self.assertEqual(mask.tobytes(), bytes(255 if i in expected else 0 for i in range(6)))
+
     def test_replay_sends_the_same_journal_to_all_apps_and_checks_every_pair(self):
         self.run_three()
+
+    def test_browser_state_change_precedes_native_pixel_mismatch(self):
+        self.run_three(changed=True)
 
     def test_native_failure_releases_inputs_and_closes_both_adapters(self):
         self.run_three(fail=True)
@@ -96,7 +167,7 @@ class ThreeTargetTests(unittest.TestCase):
     def test_oversized_code_refuses_before_adapters_launch(self):
         self.run_three(oversize=True)
 
-    def run_three(self, fail=False, mismatch=False, oversize=False):
+    def run_three(self, fail=False, mismatch=False, oversize=False, changed=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); run = root / 'original'; (run / 'game').mkdir(parents=True)
             executable = run / 'game/Warcraft III.exe'; executable.write_bytes(b'synthetic executable')
@@ -125,7 +196,7 @@ class ThreeTargetTests(unittest.TestCase):
                     if op == 'input': wasm_inputs.append(kw['event']); return {}
                     if op == 'capture':
                         path = Path(kw['path']); Image.new('RGB', (80, 60), (10, 20, 30)).save(path)
-                        return {'path': str(path), 'state_changed_during_capture': False}
+                        return {'path': str(path), 'state_changed_during_capture': changed}
                     return {}
                 def close(self): closed.append('wasm')
             class Native:
@@ -170,7 +241,16 @@ class ThreeTargetTests(unittest.TestCase):
                     self.assertEqual(native_inputs, wasm_inputs)
                     receipt = json.loads((root / 'report/comparison.json').read_text())
                     self.assertEqual(receipt['targets'], ['original-wc3', 'pc3-native', 'pc3-wasm'])
+                    for event in receipt['events']:
+                        calls = event['host_calls_ns']
+                        self.assertEqual(set(calls), {'original', 'recreation', 'pc3_native'})
+                        for start, end in calls.values():
+                            self.assertLessEqual(event['dispatch_ns'], start)
+                            self.assertLessEqual(start, end)
+                            self.assertLessEqual(end, event['finished_ns'])
                     for checkpoint in receipt['checkpoints']:
+                        self.assertEqual(checkpoint['frame_alignment']['status'], 'unstable' if changed else 'unobserved')
+                        self.assertEqual(checkpoint['kind'], 'frame_time' if changed else 'pixel_mismatch')
                         pairs = checkpoint['pairwise_difference']
                         self.assertFalse(pairs['wc3_vs_pc3_native']['equal'])
                         self.assertTrue(pairs['wc3_vs_pc3_wasm']['equal'])

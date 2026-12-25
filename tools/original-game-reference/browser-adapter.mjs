@@ -82,12 +82,14 @@ export function createBrowserAdapter({page, cdp, width, height}) {
         const observed = {box: {x: box.x, y: box.y, width: box.width, height: box.height}, bitmap: [canvas.width, canvas.height], client: [canvas.clientWidth, canvas.clientHeight], viewport: [innerWidth, innerHeight], screen: [screen.width, screen.height], dpr: devicePixelRatio,
           insets: ['borderLeftWidth', 'borderRightWidth', 'borderTopWidth', 'borderBottomWidth', 'paddingLeft', 'paddingRight', 'paddingTop', 'paddingBottom'].map(name => parseFloat(style[name]))};
         const raw = includeState ? globalThis.peacecraft3?.menu_state?.() : null;
-        return {observed, state: raw ? JSON.parse(raw) : null};
+        const stamp = includeState ? canvas.dataset.pcxFrameClock ?? null : null;
+        return {observed, state: raw ? JSON.parse(raw) : null, stamp: stamp?.slice(0, 257) ?? null};
       }, captureState), cdp.send('Page.getLayoutMetrics')]);
       requireValue(snapshot, 'CANVAS_MISSING', 'Launcher canvas is absent');
       const {observed, state} = snapshot;
       observed.visual = metrics.cssVisualViewport ?? metrics.visualViewport;
-      return {geometry: {...checkedGeometry(observed, extent), observed}, state};
+      requireValue(!snapshot.stamp || snapshot.stamp.length <= 256, 'INVALID_CLOCK', 'Frame clock exceeds 256 characters');
+      return {geometry: {...checkedGeometry(observed, extent), observed}, state, stamp: snapshot.stamp ?? null};
     });
   }
   async function state() {
@@ -131,7 +133,7 @@ export function createBrowserAdapter({page, cdp, width, height}) {
       return bounded('key', () => page.keyboard[event.phase](physicalKey(event.key)));
     },
     async capture(path) {
-      const {geometry: geometryBefore, state: stateBefore} = await observe(true);
+      const {geometry: geometryBefore, state: stateBefore, stamp: before} = await observe(true);
       return bounded('capture', async () => {
         // A new CDP session otherwise resets screen bounds to Chromium's defaults on capture.
         const measured = geometryBefore.observed;
@@ -141,13 +143,14 @@ export function createBrowserAdapter({page, cdp, width, height}) {
         const capture = await cdp.send('Page.captureScreenshot', {format: 'png', clip: geometryBefore.clip, captureBeyondViewport: false});
         const bytes = Buffer.from(capture.data, 'base64');
         requireValue(bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) && bytes.readUInt32BE(16) === extent[0] && bytes.readUInt32BE(20) === extent[1], 'CAPTURE_EXTENT_MISMATCH', 'Captured PNG does not match requested physical extent');
-        const {geometry: geometryAfter, state: stateAfter} = await observe(true);
+        const {geometry: geometryAfter, state: stateAfter, stamp: after} = await observe(true);
         requireValue(JSON.stringify(geometryBefore.clip) === JSON.stringify(geometryAfter.clip) && JSON.stringify(geometryBefore.origin) === JSON.stringify(geometryAfter.origin), 'GEOMETRY_CHANGED', 'Canvas geometry changed during capture');
         requireValue(JSON.stringify(measured.screen) === JSON.stringify(geometryAfter.observed.screen), 'SCREEN_CHANGED', 'Screen bounds changed during capture');
         await writeFile(path, bytes, {flag: 'wx'});
         return {path, sha256: createHash('sha256').update(bytes).digest('hex'), geometry: geometryBefore,
           state_before: stateBefore, state_after: stateAfter,
-          state_changed_during_capture: JSON.stringify(stateBefore) !== JSON.stringify(stateAfter)};
+          frame_samples: [before, after],
+          state_changed_during_capture: before !== after || JSON.stringify(stateBefore) !== JSON.stringify(stateAfter)};
       }, 90000);
     },
   };

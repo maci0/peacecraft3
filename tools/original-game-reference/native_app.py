@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import re
+import shutil
 import time
 
 import replay
@@ -330,6 +331,21 @@ class NativeApp:
             held.remove(item)
         return {**self.start, 'event': dict(event), 'started_ns': started, 'finished_ns': time.monotonic_ns()}
 
+    def _frame_sample(self):
+        # Optional read-only property on the already verified X11 window.
+        if not shutil.which('xprop'):
+            return None
+        env = ['env', '-i', f'DISPLAY={self.display}', 'LC_ALL=C']
+        if self.xauthority is not None:
+            env.append(f'XAUTHORITY={self.xauthority}')
+        raw = self.ref.command([*env, 'xprop', '-id', self.window, '-len', '257', '_PCX_FRAME_CLOCK'])
+        if raw.startswith(('_PCX_FRAME_CLOCK:  no such atom', '_PCX_FRAME_CLOCK:  not found')):
+            return None
+        match = re.fullmatch(r'_PCX_FRAME_CLOCK\(STRING\) = "([a-zA-Z0-9 _.-]{1,256})"', raw)
+        if not match:
+            raise self.ref.Failure('invalid native frame clock property')
+        return match[1]
+
     def capture(self, path):
         started = time.monotonic_ns()
         target = Path(path)
@@ -339,7 +355,9 @@ class NativeApp:
         if self.output not in resolved.parents:
             raise self.ref.Failure('capture must stay inside the output directory')
         self._ready()
+        before = self._frame_sample()
         self._x(['import', '-window', self.window, 'png:' + str(resolved)])
+        after = self._frame_sample()
         try:
             if resolved.stat().st_size > 64 << 20:
                 raise self.ref.Failure('capture exceeds 64 MiB')
@@ -354,8 +372,9 @@ class NativeApp:
             raise self.ref.Failure('capture extent differs; no rescaling is allowed')
         return {'path': str(resolved), 'sha256': self.ref.digest(resolved),
                 'started_ns': started, 'finished_ns': time.monotonic_ns(),
-                'state_changed_during_capture': None,
-                'qualification': 'native frame state unobserved'}
+                'frame_samples': [before, after],
+                'state_changed_during_capture': None if before is after is None else before != after,
+                'qualification': 'native frame state unobserved' if before is after is None else 'sampled renderer clock'}
 
     def close(self):
         keys, buttons = sorted(self.held_keys), sorted(self.held_buttons)

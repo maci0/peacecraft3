@@ -153,7 +153,38 @@ from replay input. Startup protocol waiting is bounded to 300 seconds to include
 import, preparation and the existing Main-menu readiness check. Failed startup
 is retained and closed; a new attempt requires a fresh output directory.
 
-The journal records both targets' actual operation times and scheduling lateness.
+Each event waits for all participating host workers at a barrier before dispatch.
+The journal records monotonic host call intervals (`host_calls_ns`) and their
+start spread (`host_start_skew_ns`). These include transport and collection time.
+They do not measure when a renderer displayed the frame.
+
+Checkpoint `frame_alignment` covers all targets. With three targets,
+`application_alignment` separately compares the desktop and browser pair.
+The original has no verified frame clock. Missing clocks are `unobserved`,
+and captures that cross a frame transition are `unstable`.
+
+An instrumented renderer can publish this ASCII record on the browser canvas
+as `data-pcx-frame-clock` or on its own X11 window as the STRING property
+`_PCX_FRAME_CLOCK` (read with an existing `xprop`):
+
+```text
+v1 EPOCH FRAME TICK TICK_PERIOD_NS ANIMATION_NS RGB_SHA256
+```
+
+Use a shared epoch identifier (1 to 64 ASCII letters, digits, dots, underscores
+or hyphens), a renderer-local frame serial that advances on presentation, and
+unsigned decimal integers up to 20 digits. Hash the displayed row-major RGB8
+bytes from top left without row padding. Publish the record for the presented
+frame, not the next update. Both samples around the screenshot must agree,
+and the retained PNG must match both its capture hash and the renderer RGB hash.
+Frame serials need only agree within a capture. No time is derived from FPS.
+
+An adapter supplying a `frame_clock` must bind it to the captured PNG via
+`png_sha256` and identify a shared logical start (`epoch`), the simulation
+`tick`, its positive `tick_period_ns` and elapsed `animation_ns` at render.
+Times and ticks are exact nonnegative integers. A changed capture is unstable
+even with matching stamps. Matching clock data alone cannot prove equal pixels,
+input delivery, RNG state or lockstep between checkpoints.
 Browser capture receipts retain snapshots before and after the screenshot and
 flag changes during capture. Slow rendering can advance the UI while a screenshot
 is pending; neither snapshot independently attests the image's simulation tick.
@@ -276,9 +307,12 @@ python tools/original-game-reference/reference.py report \
   --note "Observed application captures; clocks and RNG are uncontrolled"
 ```
 
-A static report displays three caller-supplied PNGs. Its difference image,
-mask and overlay still compare the original and recreation inputs. Use the
-replay receipt for execution provenance. The native application's frame state is currently unobserved,
+A static report displays three caller-supplied PNGs. The absolute RGB difference,
+overlay and `mask.png` compare the original and WASM inputs. The other two
+masks are `original-native-mask.png` and `native-wasm-mask.png`. Each white
+pixel marks a difference in at least one RGB channel. A stable replay checkpoint
+requires all three pairs to agree for a `match` label. Use the
+replay receipt for execution provenance. The stock native application lacks a frame stamp,
 and the browser's before/after state does not control animation phase. Three-way
 visual replay still refuses a non-null seed. It is a visual diagnostic until
 application seed acknowledgments, shared logical ticks, all consumers and repeated

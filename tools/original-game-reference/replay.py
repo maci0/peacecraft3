@@ -1,5 +1,7 @@
 """One input journal across original and application targets; observation is not lockstep."""
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from threading import Barrier
 from pathlib import Path
 import hashlib
 import html
@@ -111,6 +113,7 @@ class Browser:
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
 
     def receive(self, timeout):
+        assert self.process.stdout is not None
         deadline = time.monotonic() + timeout
         while b'\n' not in self.buffer:
             remaining = deadline - time.monotonic()
@@ -131,6 +134,7 @@ class Browser:
         return result
 
     def request(self, op, **arguments):
+        assert self.process.stdin is not None
         self.serial += 1
         message = {'id': self.serial, 'op': op, **arguments}
         self.process.stdin.write((json.dumps(message) + '\n').encode())
@@ -141,6 +145,7 @@ class Browser:
         return result.get('data')
 
     def close(self):
+        assert self.process.stdin is not None and self.process.stdout is not None
         try:
             self.process.stdin.close()
             self.process.wait(timeout=10)
@@ -173,12 +178,18 @@ def image_difference(reference, recreation, extent):
                 'max_channel_error': maximum, 'mean_absolute_channel_error': absolute / (pixels * 3)}
 
 
-def comparison_kind(difference, state_changed_during_capture):
+def images_equal(checkpoint):
+    if 'pairwise_difference' in checkpoint:
+        return all(pair['equal'] for pair in checkpoint['pairwise_difference'].values())
+    return checkpoint['difference']['equal']
+
+
+def comparison_kind(checkpoint, state_changed_during_capture):
     if type(state_changed_during_capture) is not bool:
         raise ValueError('state_changed_during_capture must be the browser capture boolean')
     if state_changed_during_capture:
         return 'frame_time'
-    return 'match' if difference['equal'] else 'pixel_mismatch'
+    return 'match' if images_equal(checkpoint) else 'pixel_mismatch'
 
 
 def native_window(ref, run, scenario):
@@ -238,6 +249,83 @@ def native_input(ref, run, event):
     if event['kind'] == 'pointer' and event['phase'] == 'move':
         check_native_pointer(ref, run, event['x'], event['y'])
     return ref.mark(run, 'paired_input', {'event': event, 'started_ns': started, 'finished_ns': time.monotonic_ns()})
+
+
+def dispatch_together(pool, requests, journal):
+    """Release all adapters together. These timestamps bound host calls only."""
+    ready = Barrier(len(requests), timeout=30)
+    intervals = {}
+    journal['host_calls_ns'] = intervals
+
+    def invoke(name, request):
+        ready.wait()
+        start = time.monotonic_ns()
+        try:
+            return request()
+        finally:
+            intervals[name] = [start, time.monotonic_ns()]
+
+    pending = {name: pool.submit(invoke, name, request) for name, request in requests.items()}
+    for name, future in pending.items():
+        journal[name] = future.result()
+    journal['host_start_skew_ns'] = max(t[0] for t in intervals.values()) - min(t[0] for t in intervals.values())
+
+
+def bind_frame_clock(capture, png, digest):
+    """Bind a stable renderer sample to the retained image, never to a host timestamp."""
+    from PIL import Image
+
+    samples = capture.get('frame_samples')
+    if samples is None or samples == [None, None]:
+        return
+    capture.pop('frame_clock', None)
+    if not isinstance(samples, list) or len(samples) != 2:
+        raise ValueError('expected two renderer clock samples')
+    before, after = samples
+    if before != after or capture.get('state_changed_during_capture'):
+        capture['state_changed_during_capture'] = True
+        return
+    match = re.fullmatch(
+        r'v1 ([A-Za-z0-9_.-]{1,64}) ([0-9]{1,20}) ([0-9]{1,20}) ([1-9][0-9]{0,19}) '
+        r'([0-9]{1,20}) ([0-9a-f]{64})', before if isinstance(before, str) else '')
+    if not match:
+        raise ValueError('invalid renderer clock sample')
+    epoch, frame, tick, period, animation, rgb = match.groups()
+    if capture.get('sha256') != digest:
+        raise ValueError('capture digest differs from retained PNG')
+    with Image.open(png) as image:
+        if hashlib.sha256(image.convert('RGB').tobytes()).hexdigest() != rgb:
+            raise ValueError('renderer clock pixels differ from retained PNG')
+    capture['frame_clock'] = dict(epoch=epoch, frame=int(frame), tick=int(tick),
+                                  tick_period_ns=int(period), animation_ns=int(animation),
+                                  png_sha256=digest)
+
+
+def frame_alignment(captures, hashes):
+    """Compare image-bound renderer acknowledgments, never host or process time."""
+    if len(hashes) < 2:
+        raise ValueError('frame comparison requires at least two targets')
+    missing = []
+    clocks = []
+    for name, digest in hashes.items():
+        stamp = captures[name].get('frame_clock')
+        if stamp is None:
+            missing.append(name)
+            continue
+        if (not isinstance(stamp, dict) or stamp.get('png_sha256') != digest
+                or not isinstance(stamp.get('epoch'), str) or not stamp['epoch'].strip()
+                or any(type(stamp.get(k)) is not int or stamp[k] < 0
+                       for k in ('tick', 'tick_period_ns', 'animation_ns'))
+                or not stamp['tick_period_ns']):
+            raise ValueError(f'invalid frame clock or wrong PNG for {name}')
+        clocks.append(stamp)
+    if any(captures[name].get('state_changed_during_capture') is True for name in hashes):
+        return {'status': 'unstable'}
+    if missing:
+        return {'status': 'unobserved', 'missing': missing}
+    differing = [key for key in ('epoch', 'tick_period_ns', 'tick', 'animation_ns')
+                 if any(c[key] != clocks[0][key] for c in clocks[1:])]
+    return {'status': 'mismatch' if differing else 'aligned', 'differing': differing}
 
 
 def wait_after(previous_finished, delay_ms, clock=time.monotonic_ns, sleep=time.sleep):
@@ -344,12 +432,13 @@ def compare(args, ref):
                 result['events'].append(journal)
                 if event['kind'] == 'checkpoint':
                     label = f'paired-{hashlib.sha256(str(output).encode()).hexdigest()[:12]}-{index}'
-                    native = pair.submit(ref.capture, SimpleNamespace(run_dir=str(run), label=label))
-                    recreation = pair.submit(browser.request, 'capture', path=str(output / f'{event["name"]}-recreation.png'))
-                    desktop = pair.submit(native_app.capture, str(output / f'{event["name"]}-native.png')) if native_app else None
-                    journal['original'], journal['recreation'] = native.result(), recreation.result()
-                    if desktop:
-                        journal['pc3_native'] = desktop.result()
+                    requests = {
+                        'original': partial(ref.capture, SimpleNamespace(run_dir=str(run), label=label)),
+                        'recreation': partial(browser.request, 'capture', path=str(output / f'{event["name"]}-recreation.png')),
+                    }
+                    if native_app:
+                        requests['pc3_native'] = partial(native_app.capture, str(output / f'{event["name"]}-native.png'))
+                    dispatch_together(pair, requests, journal)
                     changed = journal['recreation'].get('state_changed_during_capture')
                     if type(changed) is not bool:
                         raise ref.Failure('browser capture must include boolean state_changed_during_capture')
@@ -359,39 +448,47 @@ def compare(args, ref):
                     if changed:
                         note += ' This capture is unqualified for stable comparison.'
                     if native_app:
-                        note += ' Native application frame state is unobserved; no stable-frame claim.'
+                        note += ' See comparison.json for native clock evidence.'
                     target = output / event['name']
                     report = ref.report(SimpleNamespace(reference=journal['original']['capture'],
                         recreation=journal['recreation']['path'], output=str(target), note=note,
                         native=journal['pc3_native']['path'] if native_app else None))
+                    receipt = document(target / 'receipt.json')
+                    hashes = {'original': receipt['reference_sha256'], 'recreation': receipt['recreation_sha256']}
+                    if native_app:
+                        hashes['pc3_native'] = receipt['native_sha256']
+                    bind_frame_clock(journal['recreation'], target / 'recreation.png', hashes['recreation'])
+                    if native_app:
+                        bind_frame_clock(journal['pc3_native'], target / 'native.png', hashes['pc3_native'])
                     ref.write_json(target / 'browser-capture.json', journal['recreation'])
                     journal['recreation'] = {key: value for key, value in journal['recreation'].items() if key not in ('state_before', 'state_after')}
                     metrics = image_difference(target / 'reference.png', target / 'recreation.png', scenario['extent'])
                     checkpoint = {'name': event['name'], 'report': report, 'difference': metrics,
-                        'state_changed_during_capture': changed, 'kind': comparison_kind(metrics, changed)}
+                        'state_changed_during_capture': changed, 'frame_alignment': frame_alignment(journal, hashes)}
                     if native_app:
                         checkpoint['pairwise_difference'] = {
                             'wc3_vs_pc3_native': image_difference(target / 'reference.png', target / 'native.png', scenario['extent']),
                             'wc3_vs_pc3_wasm': metrics,
                             'pc3_native_vs_pc3_wasm': image_difference(target / 'native.png', target / 'recreation.png', scenario['extent'])}
-                        checkpoint['native_state_changed_during_capture'] = None
+                        checkpoint['native_state_changed_during_capture'] = journal['pc3_native'].get('state_changed_during_capture')
+                        checkpoint['application_alignment'] = frame_alignment(
+                            journal, {k: hashes[k] for k in ('recreation', 'pc3_native')})
+                    checkpoint['kind'] = comparison_kind(
+                        checkpoint, changed or checkpoint.get('native_state_changed_during_capture') is True)
                     result['checkpoints'].append(checkpoint)
                 else:
-                    native = pair.submit(native_input, ref, run, event)
-                    recreation = pair.submit(browser.request, 'input', event=event)
-                    desktop = pair.submit(native_app.input, event) if native_app else None
-                    journal['original'], journal['recreation'] = native.result(), recreation.result()
-                    if desktop:
-                        journal['pc3_native'] = desktop.result()
+                    requests = {'original': partial(native_input, ref, run, event),
+                                'recreation': partial(browser.request, 'input', event=event)}
+                    if native_app:
+                        requests['pc3_native'] = partial(native_app.input, event)
+                    dispatch_together(pair, requests, journal)
                 journal['finished_ns'] = time.monotonic_ns()
                 previous_finished = journal['finished_ns']
                 ref.write_json(output / 'comparison.json', result)
         result['browser_end'] = browser.request('summary')
-        result['observed_images_equal'] = all(
-            all(d['equal'] for d in c['pairwise_difference'].values()) if native_app else c['difference']['equal']
-            for c in result['checkpoints'])
+        result['observed_images_equal'] = all(images_equal(c) for c in result['checkpoints'])
         links = ''.join(f'<li><a href="{html.escape(c["name"])}/index.html">{html.escape(c["name"])}</a>: '
-                        f'{html.escape(c["kind"])}; state_changed_during_capture='
+                        f'{html.escape(c["kind"])}; frame clocks {c["frame_alignment"]["status"]}; state_changed_during_capture='
                         f'{str(c["state_changed_during_capture"]).lower()}; '
                         f'{html.escape(json.dumps(c.get("pairwise_difference", c["difference"])))}</li>' for c in result['checkpoints'])
         unstable = ', '.join(html.escape(c['name']) for c in result['checkpoints'] if c['kind'] == 'frame_time')
@@ -399,7 +496,7 @@ def compare(args, ref):
                          + ') changed during capture and are unqualified for stable comparison.' if unstable else '')
         heading = 'WC3 | PC3 native | PC3 WASM' if native_app else 'Paired input comparison'
         if native_app:
-            qualification += ' Native application frame state is unobserved.'
+            qualification += ' See comparison.json for native and browser clock comparisons.'
         (output / 'index.html').write_text('<!doctype html><meta charset="utf-8"><title>' + heading + '</title>'
             '<h1>' + heading + '</h1><p>Uncontrolled RNG and animation clocks. '
             'These are observed outputs, not verified deterministic parity.' + qualification + '</p><ul>' + links + '</ul>')
