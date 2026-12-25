@@ -128,6 +128,29 @@ impl State {
 /// A seed call discards one primary draw and seeds the source-sized secondary
 /// block from a separate local stream. No engine initial seed is supplied here.
 pub fn seeded(policy: &Policy, seed: i32, max_secondary: usize) -> Result<State, StateError> {
+    initialize(
+        policy,
+        Primary::pack(policy, seed as u32).preview(policy),
+        max_secondary,
+    )
+}
+
+/// Model the reviewed engine seed prefix for a caller-supplied raw word.
+/// Both streams start from that input, without the script setter's draw.
+/// This does not select a session seed or account for later engine consumers.
+pub fn engine_seeded(
+    policy: &Policy,
+    seed: u32,
+    max_secondary: usize,
+) -> Result<State, StateError> {
+    initialize(policy, Primary::pack(policy, seed), max_secondary)
+}
+
+fn initialize(
+    policy: &Policy,
+    primary: Primary,
+    max_secondary: usize,
+) -> Result<State, StateError> {
     if policy.secondary_count > max_secondary {
         return Err(StateError::Budget);
     }
@@ -135,7 +158,6 @@ pub fn seeded(policy: &Policy, seed: i32, max_secondary: usize) -> Result<State,
     secondary
         .try_reserve_exact(policy.secondary_count)
         .map_err(|_| StateError::Budget)?;
-    let primary = Primary::pack(policy, seed as u32).preview(policy);
     let mut local = Primary::pack(policy, primary.word);
     for _ in 0..policy.secondary_count {
         local = local.preview(policy);

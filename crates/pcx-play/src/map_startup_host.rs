@@ -1197,9 +1197,7 @@ fn assemble_inner(
         if let Some(rules) = input.research {
             object.admit_upgrade_research(&context, rules)?;
         }
-        object
-            .native("SetRandomSeed", &[Value::Int(input.seed)])
-            .map_err(MapStartupError::Observation)?;
+        object.initialize_game_random(input.seed)?;
     }
     if let Some(input) = unit_guards {
         object = object.with_unit_guards(

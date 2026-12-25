@@ -1,6 +1,21 @@
 # Script RNG host: seed gate and call-site order
 
-## Current correction (2026-11-13)
+## Explicit new-game input (2026-12-16)
+
+The campaign host now passes the caller's new-game word to
+`initialize_game_random` once, before any draws. The primary keeps that word
+and a separate local stream starts from the same word to fill secondary state.
+A later script `SetRandomSeed` still consumes one primary draw and initializes
+the local stream from its result. A host with neither input remains unseeded.
+
+The [reviewed prefixes](original-rng-control.md#enginescript-initializer-distinction-rechecked-2026-11-13)
+provide native-code evidence for this distinction. The original session's
+seed selection and complete consumer sequence remain unknown. The selected
+image test in `tests/rng_fixture.rs` checks both paths with controlled inputs
+against successive primary draws. Native and WASI agreement tests the two
+builds of the same implementation. It cannot establish original-client parity.
+
+## Caller log correction (2026-11-13)
 
 The historical inventory below predates the current caller log. `DrawLog` now
 records admitted calls, and the host already connects the held spell-orb consumer

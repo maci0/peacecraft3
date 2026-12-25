@@ -291,3 +291,34 @@ endfunction
         "DST: 20 identical exact callback/RNG states across 3 polling/work schedules; {refusals} budget boundaries; {loaded_work} injected work iterations; trace {digest}"
     );
 }
+
+#[test]
+#[ignore = "requires selected local RNG image and reviewed binding"]
+fn selected_engine_prefix_and_script_reseed_have_distinct_draw_orders() {
+    use pcx_play::script_random::state::{engine_seeded, integer, seeded};
+    let policy = random_local::local_policy();
+    for seed in [17, -71, i32::MIN, i32::MAX, 0] {
+        let engine = engine_seeded(&policy, seed as u32, 256).unwrap();
+        let script = seeded(&policy, seed, 256).unwrap();
+        assert_eq!(engine.primary_word(), seed as u32);
+        let mut stream = Some(engine.clone());
+        let draw = |stream: &mut Option<_>| {
+            integer(&policy, stream, 0, 1).unwrap();
+            stream.as_ref().unwrap().primary_word()
+        };
+        assert_eq!(draw(&mut stream), script.primary_word());
+        assert_ne!(stream.as_ref().unwrap(), &script);
+        let mut raw = Some(engine.clone());
+        let mut advanced = Some(engine_seeded(&policy, script.primary_word(), 256).unwrap());
+        for word in engine.secondary_words() {
+            assert_eq!(word, draw(&mut raw));
+        }
+        for word in script.secondary_words() {
+            assert_eq!(word, draw(&mut advanced));
+        }
+        println!(
+            "controlled seed {seed}, {} secondary words checked per path",
+            engine.secondary_words().len()
+        );
+    }
+}

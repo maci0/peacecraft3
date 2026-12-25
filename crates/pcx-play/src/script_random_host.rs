@@ -24,7 +24,7 @@ impl ObjectHost {
         self.random.as_ref().map(|r| Arc::clone(&r.policy))
     }
     /// Parameters and an allocation ceiling admit the three declarations. State
-    /// begins only at an executed `SetRandomSeed`; map/session replacement drops it.
+    /// begins at explicit new-game initialization or an executed `SetRandomSeed`.
     pub fn with_script_random(
         mut self,
         policy: Arc<Policy>,
@@ -62,6 +62,24 @@ impl ObjectHost {
             order: DrawLog::new(),
         });
         Ok(self)
+    }
+
+    /// The supplied new-game word enters both seed helpers before any draws.
+    /// Its selection remains a recreation input, independent of script reseeds.
+    pub(crate) fn initialize_game_random(&mut self, seed: i32) -> Result<(), Error> {
+        let fail = |failure| self.inner.error("new game", failure);
+        let random = self
+            .random
+            .as_mut()
+            .ok_or_else(|| fail(Failure::RandomSetup("not admitted")))?;
+        if random.state.is_some() || !random.order.records().is_empty() {
+            return Err(fail(Failure::RandomSetup("already used")));
+        }
+        random.state = Some(
+            state::engine_seeded(&random.policy, seed as u32, random.max_secondary)
+                .map_err(|error| fail(Failure::RandomState(error)))?,
+        );
+        Ok(())
     }
 
     /// One draw from the shared script RNG, as `GetRandomInt` makes.

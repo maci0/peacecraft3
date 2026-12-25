@@ -425,3 +425,27 @@ fn candidate_world_random_decode_failure_preserves_previous_streams_and_draw_his
     assert_eq!(random_section(&candidate), before);
     assert_eq!(random_section(&live), bytes);
 }
+
+#[test]
+fn new_game_seed_precedes_draws_and_script_reseed_replaces_it() {
+    let policy = Arc::new(profile::fixture());
+    let mut host = host(RANDOM, "");
+    assert!(host.initialize_game_random(-71).is_err());
+    let mut host = host.with_script_random(Arc::clone(&policy), 3).unwrap();
+    host.initialize_game_random(-71).unwrap();
+    assert!(host.script_random_calls().unwrap().is_empty());
+    let raw = host.script_random_state().unwrap();
+    assert_eq!(raw.primary_word(), (-71i32) as u32);
+    let first = raw.secondary_words().next().unwrap();
+    host.native("GetRandomInt", &[Value::Int(0), Value::Int(1)])
+        .unwrap();
+    assert!(host.initialize_game_random(17).is_err());
+    assert_eq!(host.script_random_state().unwrap().primary_word(), first);
+    assert_eq!(host.script_random_calls().unwrap().len(), 1);
+    host.native("SetRandomSeed", &[Value::Int(-71)]).unwrap();
+    assert_eq!(
+        host.script_random_state(),
+        Some(&crate::script_random::state::seeded(&policy, -71, 3).unwrap())
+    );
+    assert!(host.script_random_calls().unwrap().is_empty());
+}

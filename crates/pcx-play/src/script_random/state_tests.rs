@@ -174,3 +174,25 @@ fn secondary_real_refusals_preserve_all_streams() {
         Err(StateError::Uninitialized)
     );
 }
+
+#[test]
+fn engine_streams_share_raw_seed_but_script_streams_use_first_draw() {
+    let policy = profile::fixture();
+    assert_eq!(engine_seeded(&policy, 17, 0), Err(StateError::Budget));
+    for seed in [0, 17, u32::MAX, 1 << 31] {
+        let mut expected = Generator::new(&policy, seed);
+        let engine = engine_seeded(&policy, seed, 3).unwrap();
+        let script = seeded(&policy, seed as i32, 3).unwrap();
+        assert_eq!(engine.primary_word(), seed);
+        let first = expected.next(&policy).unwrap();
+        assert_eq!(script.primary_word(), first);
+        let mut secondary = Generator::new(&policy, first);
+        let mut raw = Generator::new(&policy, seed);
+        for word in engine.secondary_words() {
+            assert_eq!(word, raw.next(&policy).unwrap());
+        }
+        for word in script.secondary_words() {
+            assert_eq!(word, secondary.next(&policy).unwrap());
+        }
+    }
+}
