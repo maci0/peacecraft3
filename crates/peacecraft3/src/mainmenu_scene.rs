@@ -832,7 +832,30 @@ pub struct MainMenuScene {
 }
 
 impl MainMenuScene {
-    fn presentation_delta(&mut self, time: &Time<Real>) -> std::time::Duration {
+    #[cfg(all(test, feature = "test-fixtures", not(target_arch = "wasm32")))]
+    pub(crate) fn capture_clock(&self) -> Option<serde_json::Value> {
+        self.model.as_ref()?;
+        Some(serde_json::json!({
+            "global_elapsed": self.elapsed,
+            "clip_origin_ms": self.clip_origin_ms,
+            "interval_start_ms": self.interval_start,
+            "local_ms": self.time_ms,
+        }))
+    }
+
+    fn presentation_delta(
+        &mut self,
+        time: &Time<Real>,
+        strategy: Option<&bevy::time::TimeUpdateStrategy>,
+    ) -> std::time::Duration {
+        // A manual timeline has no wall-clock import interval to subtract.
+        if !matches!(
+            strategy,
+            None | Some(bevy::time::TimeUpdateStrategy::Automatic)
+        ) {
+            self.created_at = None;
+            return time.delta();
+        }
         match (self.created_at, time.last_update()) {
             (Some(created), Some(frame)) if frame <= created => std::time::Duration::ZERO,
             (Some(created), Some(frame)) => {
@@ -1958,7 +1981,7 @@ pub fn tracked_pose(
 /// [`pcx_gfx::skin_mesh`] — driven by a clock this module owns rather than by
 /// The entrance retires into the admitted idle plans without resetting global time.
 pub fn advance(
-    time: Res<Time<Real>>,
+    (time, strategy): (Res<Time<Real>>, Option<Res<bevy::time::TimeUpdateStrategy>>),
     mut scene: ResMut<MainMenuScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<MenuMaterial>>,
@@ -1969,7 +1992,7 @@ pub fn advance(
     if scene.model.is_none() {
         return;
     }
-    let delta = scene.presentation_delta(&time);
+    let delta = scene.presentation_delta(&time, strategy.as_deref());
     let elapsed_result = {
         let MainMenuScene {
             elapsed,
@@ -2366,17 +2389,21 @@ mod tests {
             created_at: Some(origin + ms(83)),
             ..default()
         };
-        assert_eq!(scene.presentation_delta(&time), ms(0));
+        assert_eq!(scene.presentation_delta(&time, None), ms(0));
         assert!(scene.created_at.is_some());
         time.update_with_instant(origin + ms(100));
-        assert_eq!(scene.presentation_delta(&time), ms(17));
+        assert_eq!(scene.presentation_delta(&time, None), ms(17));
         assert!(scene.created_at.is_none());
         time.update_with_instant(origin + ms(129));
-        assert_eq!(scene.presentation_delta(&time), ms(29));
+        assert_eq!(scene.presentation_delta(&time, None), ms(29));
+        scene.created_at = Some(origin + ms(500));
+        let strategy = bevy::time::TimeUpdateStrategy::ManualDuration(ms(29));
+        assert_eq!(scene.presentation_delta(&time, Some(&strategy)), ms(29));
+        assert!(scene.created_at.is_none());
         let mut manual = Time::<Real>::default();
         manual.advance_by(ms(37));
         scene.created_at = Some(origin);
-        assert_eq!(scene.presentation_delta(&manual), ms(37));
+        assert_eq!(scene.presentation_delta(&manual, None), ms(37));
     }
 
     #[test]

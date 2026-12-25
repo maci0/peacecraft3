@@ -1265,6 +1265,17 @@ fn capture_clocks(app: &mut App) -> serde_json::Value {
         "virtual": app.world().resource::<Time<Virtual>>().elapsed(),
         "fixed": app.world().resource::<Time<Fixed>>().elapsed(),
         "game_seconds": game_time,
+        "actor_time_bits": game_time.map(f64::to_bits),
+        "simulation": game_time.and_then(|_| app.world()
+            .get_resource::<peacecraft3::campaign_runtime::CampaignRuntime>()
+            .map(|runtime| serde_json::json!({
+                "tick": runtime.tick(),
+                "tick_period_ns": u64::try_from(runtime.tick_period().as_nanos()).unwrap(),
+            }))),
+        "menu": app.world().get_resource::<crate::mainmenu_scene::MainMenuScene>()
+            .and_then(|scene| scene.capture_clock()),
+        "logo_ms": app.world().get_resource::<crate::menu_panel::LogoEntrance>()
+            .filter(|logo| logo.data.is_some()).map(|logo| logo.elapsed_ms),
     })
 }
 
@@ -1307,13 +1318,51 @@ fn capture_clock_hold_preserves_all_clocks_and_restores_the_update_strategy() {
     assert_ne!(capture_clocks(&mut app), before);
 }
 
+fn capture_pixels(image: &Image) -> serde_json::Value {
+    use sha2::{Digest, Sha256};
+    let pixels = image.clone().try_into_dynamic().unwrap().into_rgb8();
+    serde_json::json!({
+        "width": pixels.width(),
+        "height": pixels.height(),
+        "rgb_sha256": Sha256::digest(pixels.as_raw()).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+    })
+}
+
+#[test]
+fn capture_clock_digest_uses_top_left_rgb_and_excludes_alpha() {
+    let mut image = Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: 1,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        vec![3, 2, 1, 255, 6, 5, 4, 128],
+        TextureFormat::Bgra8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    let pixels = capture_pixels(&image);
+    assert_eq!(
+        pixels["rgb_sha256"],
+        "7192385c3c0605de55bb9476ce1d90748190ecb32a8eed7f5207b30cf6a1fe89"
+    );
+    image.data.as_mut().unwrap()[3] = 0;
+    assert_eq!(pixels, capture_pixels(&image));
+    image.data.as_mut().unwrap()[4] ^= 1;
+    assert_ne!(pixels, capture_pixels(&image));
+}
+
 fn capture(app: &mut App, output: &Path) -> Image {
     assert!(!output.exists(), "capture must be new");
     let clocks = capture_clocks(app);
-    let image = with_frozen_capture_clocks(app, |app| {
+    let receipt = output.with_extension("clock.json");
+    assert!(!receipt.exists(), "capture receipt must be new");
+    let (image, request_frame) = with_frozen_capture_clocks(app, |app| {
         for _ in 0..12 {
             step(app);
         }
+        assert_eq!(clocks, capture_clocks(app), "clock changed before readback");
+        let request_frame = app.world().resource::<bevy::diagnostic::FrameCount>().0;
         let target = app.world().resource::<Target>().0.clone();
         app.world_mut().resource_mut::<Capture>().0 = None;
         app.world_mut().spawn(Screenshot::image(target)).observe(
@@ -1324,7 +1373,10 @@ fn capture(app: &mut App, output: &Path) -> Image {
         until(app, "GPU screenshot", |w| {
             w.resource::<Capture>().0.is_some()
         });
-        app.world_mut().resource_mut::<Capture>().0.take().unwrap()
+        (
+            app.world_mut().resource_mut::<Capture>().0.take().unwrap(),
+            request_frame,
+        )
     });
     image
         .clone()
@@ -1333,8 +1385,10 @@ fn capture(app: &mut App, output: &Path) -> Image {
         .save(output)
         .unwrap();
     std::fs::write(
-        output.with_extension("clock.json"),
+        receipt,
         serde_json::to_vec_pretty(&serde_json::json!({
+            "request_frame": request_frame,
+            "pixels": capture_pixels(&image),
             "before": clocks,
             "after": capture_clocks(app),
             "scope": "Real, virtual, fixed and map clocks held during GPU acquisition. Original-client tick identity is not established by this receipt.",
@@ -2977,6 +3031,36 @@ fn mounted_main_menu(install: &str, expansion: bool, output: &Path, cpu_workload
     }
     capture(&mut app, &output.join("main-menu.png"));
     app
+}
+
+#[test]
+#[ignore = "requires PCX_NATIVE_CHAPTER_INSTALL, PCX_NATIVE_CHAPTER_ADDON and a fresh PCX_CAMPAIGN_CAPTURE_DIR"]
+fn mounted_menu_capture_clock_repeat() {
+    let install = std::env::var("PCX_NATIVE_CHAPTER_INSTALL").unwrap();
+    let expansion = match std::env::var("PCX_NATIVE_CHAPTER_ADDON").as_deref() {
+        Ok("roc") => false,
+        Ok("tft") => true,
+        _ => panic!("select roc or tft explicitly"),
+    };
+    let output = std::path::PathBuf::from(std::env::var_os("PCX_CAMPAIGN_CAPTURE_DIR").unwrap());
+    std::fs::create_dir(&output).unwrap();
+    let mut app = mounted_main_menu(&install, expansion, &output, false);
+    let before = capture_clocks(&mut app);
+    assert!(before["menu"].is_object());
+    assert!(before["simulation"].is_null());
+    capture(&mut app, &output.join("repeat.png"));
+    let read = |name: &str| {
+        let bytes = std::fs::read(output.join(name)).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    let first = read("main-menu.clock.json");
+    let second = read("repeat.clock.json");
+    assert_eq!(first["before"], second["before"]);
+    assert_ne!(first["request_frame"], second["request_frame"]);
+    assert_eq!(first["pixels"], second["pixels"]);
+    step(&mut app);
+    assert_ne!(before["menu"], capture_clocks(&mut app)["menu"]);
+    capture(&mut app, &output.join("advanced.png"));
 }
 
 fn check_mounted_campaign(hud_only: bool, render_only: bool, cpu_workload: bool) {

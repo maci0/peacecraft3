@@ -95,6 +95,11 @@ impl CampaignRuntime {
         self.tick
     }
 
+    /// Simulation duration per committed tick, independent of wall-clock speed.
+    pub fn tick_period(&self) -> Duration {
+        self.step
+    }
+
     pub fn pending(&self) -> Duration {
         self.pending
     }
