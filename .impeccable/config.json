@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "web/demo.html"
+        ],
+        "createdAt": "2026-12-16T05:04:28.757Z",
+        "reason": "Design review found the documented parchment background preserves contrast for the project logo."
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "web/index.html"
+        ],
+        "createdAt": "2026-12-16T05:04:28.822Z",
+        "reason": "Design review found both headings serve screen readers. The visible form uses a gold fieldset legend at 1.125rem above 0.875rem hints."
+      }
+    ]
+  }
+}

@@ -11,6 +11,9 @@ Cargo.lock.orig
 /rea/
 /.tools/ghidra
 /.tools/craft-anything/
+
+# Local design-hook session cache
+/.impeccable/hook.cache.json
 /.tools/profiling/
 /.tools/wasm-bindgen/
 
