@@ -601,6 +601,10 @@ where
             _ => return Err("checkpoint destination is foreign to its statement".into()),
         };
         let count = self.input.list()?;
+        // Each Zip entry reads at least tag (1) + span.start (4) + span.end (4) = 9 bytes.
+        if count > self.input.remaining_bytes() / 9 {
+            return Err("truncated checkpoint expression continuation".into());
+        }
         let mut zip = Vec::new();
         zip.try_reserve_exact(count)
             .map_err(|_| "checkpoint expression allocation failed")?;
@@ -1073,6 +1077,10 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
             }
             stack_valid(&stack, depth, &self.program)?;
             let count = decode.input.list()?;
+            // Each remaining callback entry reads a 4-byte FunctionId(u32).
+            if count > decode.input.remaining_bytes() / 4 {
+                return Err("truncated checkpoint remaining callbacks".into());
+            }
             let mut remaining = std::collections::VecDeque::new();
             remaining
                 .try_reserve(count)
@@ -1107,5 +1115,111 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         self.init_error = init_error;
         self.error_source = error_source;
         Ok(projection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoopHost;
+    impl Host for NoopHost {
+        fn native(&mut self, _name: &str, _args: &[Value]) -> Result<Value, String> {
+            Err("unexpected native".into())
+        }
+    }
+
+    fn accept_noop(_: &NoopHost, _: Reference<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    struct ParkHost;
+    impl Host for ParkHost {
+        fn native(&mut self, _name: &str, _args: &[Value]) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn suspend(&mut self, name: &str, _args: &[Value]) -> bool {
+            name == "Park"
+        }
+        fn park_thread(&mut self) -> Result<u64, String> {
+            Ok(1)
+        }
+    }
+
+    fn accept_park(_: &ParkHost, _: Reference<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn compile(src: &str) -> Program {
+        let script = crate::parse_script(src).unwrap();
+        crate::resolve(&script).unwrap()
+    }
+
+    #[test]
+    fn oversized_zip_count_refuses_before_allocating() {
+        let program =
+            compile("function main takes nothing returns integer\nreturn 1\nendfunction\n");
+        let function = &program.functions()[0];
+        let catalog = Catalog::new(function).unwrap();
+        let stmt = &function.body.as_ref().unwrap()[0];
+        // dest = 3 (Return), zip list count = 100_000, zero remaining entry bytes.
+        let mut bytes = vec![3u8];
+        bytes.extend_from_slice(&100_000u32.to_le_bytes());
+        let generous = Budget {
+            bytes: 1 << 20,
+            items: 1_000_000,
+            depth: 64,
+        };
+        let host = NoopHost;
+        let mut decode = Decode {
+            input: Reader::new(&bytes, generous).unwrap(),
+            program: &program,
+            host: &host,
+            reference: accept_noop,
+        };
+        let err = decode.paused(stmt, &catalog, 0).unwrap_err();
+        assert_eq!(err, "truncated checkpoint expression continuation");
+    }
+
+    #[test]
+    fn oversized_remaining_callback_count_refuses_before_allocating() {
+        let program = compile(
+            "native Park takes nothing returns nothing\n\
+             function a takes nothing returns nothing\n\
+             call Park()\n\
+             endfunction\n\
+             function b takes nothing returns nothing\n\
+             endfunction\n",
+        );
+        let mut live = Vm::new(&program, ParkHost);
+        live.init_globals().unwrap();
+        let a = program.function_id("a").unwrap();
+        let b = program.function_id("b").unwrap();
+        live.run_thread(&[a, b]).unwrap();
+        let generous = Budget {
+            bytes: 1 << 20,
+            items: 1_000_000,
+            depth: 64,
+        };
+        let mut bytes = live
+            .checkpoint_state_bytes([3; 32], Projection::Idle, generous)
+            .unwrap();
+        // Tail of bytes is: remaining list count (u32 = 1) + FunctionId(b) (u32).
+        let tail = bytes.len() - 8;
+        assert_eq!(
+            u32::from_le_bytes(bytes[tail..tail + 4].try_into().unwrap()),
+            1
+        );
+        assert_eq!(
+            u32::from_le_bytes(bytes[tail + 4..tail + 8].try_into().unwrap()),
+            b.0
+        );
+        bytes[tail..tail + 4].copy_from_slice(&100_000u32.to_le_bytes());
+
+        let mut candidate = Vm::new(&program, ParkHost);
+        let err = candidate
+            .restore_checkpoint_state(&bytes, [3; 32], generous, accept_park)
+            .unwrap_err();
+        assert_eq!(err, "truncated checkpoint remaining callbacks");
     }
 }

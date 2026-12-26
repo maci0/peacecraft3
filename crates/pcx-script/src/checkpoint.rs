@@ -173,6 +173,9 @@ impl<'a> Reader<'a> {
             Err("trailing checkpoint bytes".into())
         }
     }
+    pub fn remaining_bytes(&self) -> usize {
+        self.bytes.len().saturating_sub(self.cursor)
+    }
     pub fn raw(&mut self, count: usize) -> Result<&'a [u8], String> {
         let end = self
             .cursor
@@ -377,8 +380,10 @@ mod tests {
                 .is_err()
         );
         let mut reader = Reader::new(&[0], BUDGET).unwrap();
+        assert_eq!(reader.remaining_bytes(), 1);
         assert!(reader.raw(usize::MAX).is_err());
         assert_eq!(reader.byte().unwrap(), 0);
+        assert_eq!(reader.remaining_bytes(), 0);
         assert!(reader.owned(BUDGET.bytes + 1).is_err());
         assert!(reader.depth(BUDGET.depth + 1).is_err());
         assert!(
