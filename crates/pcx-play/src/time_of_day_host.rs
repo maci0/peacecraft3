@@ -1,5 +1,7 @@
 //! Running time of day on the owned game clock, rated by the selected `[Misc]` profile.
 use super::{Entry, Error, Failure, ObjectHost};
+use crate::native_game_clock::Point;
+use crate::script_random::real;
 use pcx_objects::editor::misc::DayCycle;
 use pcx_script::{Value, ast::Expr, ast::Literal};
 
@@ -11,6 +13,85 @@ const NATIVES: [(&str, &[&str], &str); 4] = [
     ("GetTimeOfDayScale", &[], "real"),
 ];
 
+/// Native soft-float time-of-day state matching `0x800d80` / `0x8b7660`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NativeTimeOfDay {
+    base_rate_bits: u32,
+    day_hours_bits: u32,
+    hour_bits: u32,
+    scale_bits: u32,
+    origin: Point,
+}
+
+/// Computes elapsed time between two native queue points (`0x8b7660`):
+/// `soft_sub(now.local, origin.local)` flushed to `0.0` below `minimum_bits`,
+/// plus `(now.cycle - origin.cycle) * cycle_bits` when cycles differ.
+fn native_elapsed_bits(
+    now: Point,
+    origin: Point,
+    minimum_bits: u32,
+    cycle_bits: u32,
+) -> Option<u32> {
+    let mut diff = real::sub(now.local, origin.local).ok()?;
+    if f32::from_bits(real::abs(diff)) < f32::from_bits(minimum_bits) {
+        diff = 0;
+    }
+    if now.cycle != origin.cycle {
+        let delta_cycles = (now.cycle as i32).wrapping_sub(origin.cycle as i32);
+        let cycles = real::from_i32(delta_cycles).ok()?;
+        let wrap_delta = real::mul(cycle_bits, cycles).ok()?;
+        diff = real::add(diff, wrap_delta).ok()?;
+    }
+    Some(diff)
+}
+
+impl NativeTimeOfDay {
+    fn hour_bits_at(
+        &self,
+        now: Point,
+        suspended: bool,
+        minimum_bits: u32,
+        cycle_bits: u32,
+    ) -> Option<u32> {
+        if suspended {
+            return Some(self.hour_bits);
+        }
+        let dt = native_elapsed_bits(now, self.origin, minimum_bits, cycle_bits)?;
+        if f32::from_bits(dt) <= 0.0 {
+            return Some(self.hour_bits);
+        }
+        let rate = real::mul(self.base_rate_bits, self.scale_bits).ok()?;
+        let delta = real::mul(rate, dt).ok()?;
+        let mut raw = real::add(self.hour_bits, delta).ok()?;
+        let day = f32::from_bits(self.day_hours_bits);
+        if day > 0.0 {
+            let mut value = f32::from_bits(raw);
+            if value >= day || value < 0.0 {
+                let wraps = (value / day).floor();
+                if wraps.is_finite() && wraps.abs() <= f32::from(i16::MAX) {
+                    let offset =
+                        real::mul(self.day_hours_bits, real::from_i32(wraps as i32).ok()?).ok()?;
+                    raw = real::sub(raw, offset).ok()?;
+                    value = f32::from_bits(raw);
+                    if value >= day {
+                        raw = real::sub(raw, self.day_hours_bits).ok()?;
+                    } else if value < 0.0 {
+                        raw = real::add(raw, self.day_hours_bits).ok()?;
+                    }
+                }
+            }
+        }
+        Some(raw)
+    }
+
+    fn rebase(&mut self, now: Point, suspended: bool, minimum_bits: u32, cycle_bits: u32) {
+        if let Some(hour_bits) = self.hour_bits_at(now, suspended, minimum_bits, cycle_bits) {
+            self.hour_bits = hour_bits;
+            self.origin = now;
+        }
+    }
+}
+
 /// `hour` holds at game time `since`; later hours project linearly from it.
 pub(super) struct TimeOfDay {
     hours_per_second: f64,
@@ -21,6 +102,8 @@ pub(super) struct TimeOfDay {
     suspended: bool,
     /// `[dawn, dusk)` in hours from the stock `bj_TOD_DAWN`/`bj_TOD_DUSK` globals, when the script declares them.
     day_window: Option<[f64; 2]>,
+    /// Present when both native game clock and numeric policy are admitted at startup.
+    native: Option<NativeTimeOfDay>,
 }
 
 impl TimeOfDay {
@@ -105,6 +188,23 @@ impl ObjectHost {
             .stock_real_constant("bj_TOD_DAWN")
             .zip(self.stock_real_constant("bj_TOD_DUSK"))
             .map(|(dawn, dusk)| [dawn, dusk]);
+        let native = self
+            .native_game_point()
+            .zip(self.numeric.as_ref())
+            .and_then(|(origin, numeric)| {
+                let day_hours_bits = real::from_f32(cycle.day_hours).ok()?;
+                let day_length_bits = real::from_f32(cycle.day_length).ok()?;
+                let base_rate_bits = numeric.division(day_hours_bits, day_length_bits).ok()?;
+                let hour_bits = real::from_f32(clock.input.hour()).ok()?;
+                let scale_bits = real::from_f32(clock.input.scale()).ok()?;
+                Some(NativeTimeOfDay {
+                    base_rate_bits,
+                    day_hours_bits,
+                    hour_bits,
+                    scale_bits,
+                    origin,
+                })
+            });
         let state = TimeOfDay {
             hours_per_second: f64::from(cycle.day_hours) / f64::from(cycle.day_length),
             day_hours: f64::from(cycle.day_hours),
@@ -113,6 +213,7 @@ impl ObjectHost {
             scale: f64::from(clock.input.scale()),
             suspended: false,
             day_window,
+            native,
         };
         self.time_of_day = Some(state);
         Ok(())
@@ -147,23 +248,51 @@ impl ObjectHost {
             .map(|window| state.daytime_between(from, to, window)))
     }
 
+    fn native_time_of_day_params(&self) -> Option<(Point, u32, u32)> {
+        let now = self.native_game_point()?;
+        let rules = self.native_game_clock.as_ref()?.rules();
+        Some((
+            now,
+            rules.simple.minimum.to_bits(),
+            rules.simple.cycle.to_bits(),
+        ))
+    }
+
+    fn native_time_of_day_bits(&self, state: &TimeOfDay) -> Option<u32> {
+        let native = state.native?;
+        let (now, minimum_bits, cycle_bits) = self.native_time_of_day_params()?;
+        native.hour_bits_at(now, state.suspended, minimum_bits, cycle_bits)
+    }
+
     /// Current fraction of the day in 0..1, or None before admission.
     pub fn day_fraction(&self) -> Option<f32> {
         let state = self.time_of_day.as_ref()?;
-        let hour = state.hour_at(self.timer_game_time()?);
+        let hour = if let Some(bits) = self.native_time_of_day_bits(state) {
+            f64::from(f32::from_bits(bits))
+        } else {
+            state.hour_at(self.timer_game_time()?)
+        };
         Some((hour / state.day_hours).rem_euclid(1.0) as f32)
     }
 
     /// Current hour, or None before admission.
     pub fn time_of_day(&self) -> Option<f32> {
+        let state = self.time_of_day.as_ref()?;
+        if let Some(bits) = self.native_time_of_day_bits(state) {
+            return Some(f32::from_bits(bits));
+        }
         let now = self.timer_game_time()?;
-        Some(self.time_of_day.as_ref()?.hour_at(now) as f32)
+        Some(state.hour_at(now) as f32)
     }
 
     pub(super) fn natural_sleep_night(&self) -> Option<bool> {
         let state = self.time_of_day.as_ref()?;
         let [dawn, dusk] = state.day_window?;
-        let hour = state.hour_at(self.timer_game_time()?);
+        let hour = if let Some(bits) = self.native_time_of_day_bits(state) {
+            f64::from(f32::from_bits(bits))
+        } else {
+            state.hour_at(self.timer_game_time()?)
+        };
         Some(hour < dawn || hour >= dusk)
     }
 
@@ -199,29 +328,60 @@ impl ObjectHost {
                         _ => return Err(self.inner.error(name, Failure::WrongFamily)),
                     }
                     let hour = finite(value)?;
+                    let native_params = self.native_time_of_day_params();
                     self.advance_unit_regen(now)?;
                     let state = self.time_of_day.as_mut().expect("admitted");
                     state.hour = hour;
                     state.since = now;
+                    if let (Some(native), Some((point, _, _))) =
+                        (state.native.as_mut(), native_params)
+                        && let Ok(bits) = real::from_f32(hour as f32)
+                    {
+                        native.hour_bits = bits;
+                        native.origin = point;
+                    }
                     Value::Null
                 }
                 ("SuspendTimeOfDay", [Value::Bool(suspended)]) => {
+                    let native_params = self.native_time_of_day_params();
                     self.advance_unit_regen(now)?;
                     let state = self.time_of_day.as_mut().expect("admitted");
+                    if let (Some(native), Some((point, min_bits, cycle_bits))) =
+                        (state.native.as_mut(), native_params)
+                    {
+                        native.rebase(point, state.suspended, min_bits, cycle_bits);
+                    }
                     state.rebase(now);
                     state.suspended = *suspended;
                     Value::Null
                 }
                 ("SetTimeOfDayScale", [value]) => {
                     let scale = finite(value)?;
+                    let native_params = self.native_time_of_day_params();
                     self.advance_unit_regen(now)?;
                     let state = self.time_of_day.as_mut().expect("admitted");
+                    if let (Some(native), Some((point, min_bits, cycle_bits))) =
+                        (state.native.as_mut(), native_params)
+                    {
+                        native.rebase(point, state.suspended, min_bits, cycle_bits);
+                        if let Ok(bits) = real::from_f32(scale as f32) {
+                            native.scale_bits = bits;
+                        }
+                    }
                     state.rebase(now);
                     state.scale = scale;
                     Value::Null
                 }
                 ("GetTimeOfDayScale", []) => {
-                    Value::Real(self.time_of_day.as_ref().expect("admitted").scale as f32)
+                    let state = self.time_of_day.as_ref().expect("admitted");
+                    let value = if let Some(native) = state.native
+                        && self.native_game_point().is_some()
+                    {
+                        f32::from_bits(native.scale_bits)
+                    } else {
+                        state.scale as f32
+                    };
+                    Value::Real(value)
                 }
                 _ => return Err(self.inner.error(name, Failure::Signature)),
             };
@@ -232,7 +392,9 @@ impl ObjectHost {
 
 #[cfg(test)]
 mod tests {
-    use super::TimeOfDay;
+    use super::{NativeTimeOfDay, TimeOfDay, native_elapsed_bits};
+    use crate::native_game_clock::Point;
+    use crate::script_random::real;
 
     /// A 480 s day of 24 hours, with the stock 6:00 to 18:00 window.
     fn clock(hour: f64, scale: f64, suspended: bool) -> TimeOfDay {
@@ -244,6 +406,7 @@ mod tests {
             scale,
             suspended,
             day_window: Some([6.0, 18.0]),
+            native: None,
         }
     }
 
@@ -307,5 +470,86 @@ mod tests {
         let split = after.daytime_between(100.0, 300.0, window)
             + after.daytime_between(300.0, 480.0, window);
         assert!((split - 140.0).abs() < 1e-9, "{split}");
+    }
+
+    #[test]
+    fn native_time_of_day_uses_soft_float_dt_flush_wrap_and_rebase() {
+        let min_bits = 0.0001_f32.to_bits();
+        let cycle_bits = 300.0_f32.to_bits();
+        let origin = Point {
+            cycle: 0,
+            local: 1.0_f32.to_bits(),
+        };
+        // Differences strictly below `minimum` flush to zero (0x8b7680..0x8b769b).
+        assert_eq!(
+            native_elapsed_bits(
+                Point {
+                    cycle: 0,
+                    local: 1.00005_f32.to_bits(),
+                },
+                origin,
+                min_bits,
+                cycle_bits,
+            ),
+            Some(0)
+        );
+        // Differences across queue wrap cycles add `(now.cycle - origin.cycle) * cycle_span`.
+        let cross = native_elapsed_bits(
+            Point {
+                cycle: 2,
+                local: 11.0_f32.to_bits(),
+            },
+            origin,
+            min_bits,
+            cycle_bits,
+        )
+        .unwrap();
+        let expected_dt = real::add(
+            real::sub(11.0_f32.to_bits(), 1.0_f32.to_bits()).unwrap(),
+            real::mul(cycle_bits, real::from_i32(2).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cross, expected_dt);
+
+        // Soft-float evaluation matches `soft_add(base, soft_mul(soft_mul(rate, scale), dt))`.
+        let mut tod = NativeTimeOfDay {
+            base_rate_bits: 0.05_f32.to_bits(),
+            day_hours_bits: 24.0_f32.to_bits(),
+            hour_bits: 6.0_f32.to_bits(),
+            scale_bits: 1.5_f32.to_bits(),
+            origin,
+        };
+        let target = Point {
+            cycle: 0,
+            local: 41.0_f32.to_bits(),
+        };
+        let got = tod
+            .hour_bits_at(target, false, min_bits, cycle_bits)
+            .unwrap();
+        let dt = real::sub(target.local, origin.local).unwrap();
+        let rate = real::mul(tod.base_rate_bits, tod.scale_bits).unwrap();
+        let expected = real::add(tod.hour_bits, real::mul(rate, dt).unwrap()).unwrap();
+        assert_eq!(got, expected);
+
+        // Suspended clock holds base hour unchanged.
+        assert_eq!(
+            tod.hour_bits_at(target, true, min_bits, cycle_bits),
+            Some(tod.hour_bits)
+        );
+
+        // Midnight wrap brings hour >= 24.0 into [0, 24) via soft-float subtraction.
+        tod.rebase(target, false, min_bits, cycle_bits);
+        assert_eq!(tod.origin, target);
+        assert_eq!(tod.hour_bits, expected);
+        tod.hour_bits = 23.0_f32.to_bits();
+        tod.scale_bits = 1.0_f32.to_bits();
+        let after_midnight = Point {
+            cycle: 0,
+            local: 81.0_f32.to_bits(),
+        };
+        let wrapped = tod
+            .hour_bits_at(after_midnight, false, min_bits, cycle_bits)
+            .unwrap();
+        assert_eq!(f32::from_bits(wrapped), 1.0);
     }
 }
