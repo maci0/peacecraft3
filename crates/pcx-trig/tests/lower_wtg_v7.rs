@@ -1234,3 +1234,61 @@ fn init_globals_trigger_ids_and_and_multiple_nesting_refusals() {
         }
     );
 }
+
+#[test]
+fn v7_init_globals_emits_array_size_loops_and_custom_text_run_on_init() {
+    let vars = [
+        var_v7("Scalar", "integer", false, Some("7")),
+        var_v7("Scores", "integer", true, Some("5")),
+        var_v7("Labels", "string", true, None),
+        var_v7("Units", "unit", true, None),
+    ];
+    let mut custom = TrigV7::new("Custom Init", vec![]);
+    custom.is_custom = true;
+    custom.run_on_init = true;
+    let custom_jass = b"function InitTrig_Custom_Init takes nothing returns nothing\n    set gg_trg_Custom_Init = CreateTrigger()\nendfunction\n\0";
+    let wtg = pcx_trig::wtg_v7::parse(&wtg_v7_bytes(&vars, &[custom])).unwrap();
+    let mut wct_bytes = Vec::new();
+    wct_bytes.extend_from_slice(&1u32.to_le_bytes()); // WCT v1
+    wct_bytes.extend_from_slice(&0u32.to_le_bytes()); // header comment len
+    wct_bytes.extend_from_slice(&0u32.to_le_bytes()); // map custom script len
+    wct_bytes.extend_from_slice(&1u32.to_le_bytes()); // 1 trigger block
+    wct_bytes.extend_from_slice(&(custom_jass.len() as u32).to_le_bytes());
+    wct_bytes.extend_from_slice(custom_jass);
+    let wct = Wct::parse(&wct_bytes).unwrap();
+    let jass = lower_v7(&wtg, &wct, &catalog()).unwrap();
+    let _ = pcx_script::parse_script(&jass).expect("valid JASS");
+    let expected_init = "\
+function InitGlobals takes nothing returns nothing
+    local integer i = 0
+    set udg_Scalar = 7
+    set i = 0
+    loop
+        exitwhen (i > 4)
+        set udg_Scores[i] = 5
+        set i = i + 1
+    endloop
+    set i = 0
+    loop
+        exitwhen (i > 4)
+        set udg_Labels[i] = \"\"
+        set i = i + 1
+    endloop
+endfunction
+";
+    assert!(jass.contains(expected_init), "{jass}");
+    let expected_run = "\
+function RunInitializationTriggers takes nothing returns nothing
+    call ConditionalTriggerExecute(gg_trg_Custom_Init)
+endfunction
+";
+    assert!(jass.contains(expected_run), "{jass}");
+
+    // Array with no type default and no explicit initializer emits no loop or `local integer i`.
+    let no_default_vars = [var_v7("Units", "unit", true, None)];
+    let jass_no_loop = lower_ok(&wtg_v7_bytes(&no_default_vars, &[]), &catalog());
+    assert!(
+        jass_no_loop.contains("function InitGlobals takes nothing returns nothing\nendfunction\n"),
+        "{jass_no_loop}"
+    );
+}

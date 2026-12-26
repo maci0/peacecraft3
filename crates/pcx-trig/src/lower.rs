@@ -64,6 +64,8 @@ struct VarRef<'a> {
     name: &'a [u8],
     type_name: &'a [u8],
     is_array: bool,
+    /// Version-7 WTG array size bound for `InitGlobals` loops; absent in version 4.
+    array_size: Option<u32>,
     is_initialized: bool,
     initial_value: &'a [u8],
 }
@@ -310,6 +312,7 @@ pub fn lower(wtg: &Wtg<'_>, wct: &Wct<'_>, catalog: &Catalog) -> Result<String, 
             name: &v.name,
             type_name: &v.type_name,
             is_array: v.is_array != 0,
+            array_size: None,
             is_initialized: v.is_initialized != 0,
             initial_value: &v.initial_value,
         })
@@ -347,6 +350,7 @@ pub fn lower_v7(
             name: &v.name,
             type_name: &v.type_name,
             is_array: v.is_array != 0,
+            array_size: Some(v.array_size),
             is_initialized: v.is_initialized != 0,
             initial_value: &v.initial_value,
         })
@@ -405,6 +409,7 @@ fn lower_with_refs(
 ) -> Result<String, LowerError> {
     let mut globals = String::new();
     let mut init_globals = String::new();
+    let mut has_array_init_loop = false;
     let mut variables = BTreeMap::new();
     for variable in vars {
         let name = identifier(variable.name, "variable", "variable name")?;
@@ -421,9 +426,13 @@ fn lower_with_refs(
             globals,
             "{INDENT}{jass_type} {array}{VARIABLE_PREFIX}{name}"
         );
-        let initial = match (variable.is_initialized, variable.is_array) {
-            (true, true) => return Err(unsupported(&context, "initialized array variable")),
-            (true, false) => {
+        let initial = match (
+            variable.is_initialized,
+            variable.is_array,
+            variable.array_size,
+        ) {
+            (true, true, None) => return Err(unsupported(&context, "initialized array variable")),
+            (true, _, _) => {
                 let value = text(variable.initial_value, &context, "initial value")?;
                 if value.is_empty() {
                     return Err(malformed(
@@ -433,22 +442,46 @@ fn lower_with_refs(
                 }
                 Some(initial_value(catalog, jass_type, value, &context)?)
             }
-            (false, false) => match catalog.type_default(type_name) {
+            (false, false, _) | (false, true, Some(_)) => match catalog.type_default(type_name) {
                 Some(text) => Some(text.to_string()),
                 // The editor writes an empty string into an uninitialized string global;
                 // TriggerTypeDefaults has no string entry (measured on CreditMusic).
                 None if jass_type == "string" => Some("\"\"".into()),
                 None => None,
             },
-            (false, true) => None,
+            (false, true, None) => None,
         };
         if let Some(value) = initial {
-            let _ = writeln!(
-                init_globals,
-                "{INDENT}set {VARIABLE_PREFIX}{name} = {value}"
-            );
+            if variable.is_array {
+                let size = variable.array_size.expect("checked array_size");
+                if size > i32::MAX as u32 {
+                    return Err(malformed(
+                        &context,
+                        format!("array size {size} exceeds signed 32-bit integer range"),
+                    ));
+                }
+                has_array_init_loop = true;
+                // Matches `World Editor.exe` 1.29.2.9231 (`0x538f8e..0x53909b`).
+                let _ = writeln!(init_globals, "{INDENT}set i = 0");
+                let _ = writeln!(init_globals, "{INDENT}loop");
+                let _ = writeln!(init_globals, "{INDENT}{INDENT}exitwhen (i > {size})");
+                let _ = writeln!(
+                    init_globals,
+                    "{INDENT}{INDENT}set {VARIABLE_PREFIX}{name}[i] = {value}"
+                );
+                let _ = writeln!(init_globals, "{INDENT}{INDENT}set i = i + 1");
+                let _ = writeln!(init_globals, "{INDENT}endloop");
+            } else {
+                let _ = writeln!(
+                    init_globals,
+                    "{INDENT}set {VARIABLE_PREFIX}{name} = {value}"
+                );
+            }
         }
         variables.insert(name.to_string(), type_name.to_string());
+    }
+    if has_array_init_loop {
+        init_globals.insert_str(0, "    local integer i = 0\n");
     }
 
     // Every non-comment trigger is declared, disabled ones included, as the editor does.
@@ -486,11 +519,17 @@ fn lower_with_refs(
                 malformed("war3map.wct", format!("no text block for trigger {index}"))
             })?;
             functions.push_str(&custom_text(trigger, &block.text)?);
-            let _ = writeln!(
-                init_calls,
-                "{INDENT}call InitTrig_{}()",
-                trigger_id(text(trigger.name, "trigger", "trigger name")?)
-            );
+            let id = trigger_id(text(trigger.name, "trigger", "trigger name")?);
+            let _ = writeln!(init_calls, "{INDENT}call InitTrig_{id}()");
+            // Matches `World Editor.exe` 1.29.2.9231 `0x53c950` -> `0x52aa70`:
+            // an enabled, non-initially-off custom-text trigger with `run_on_init`
+            // is called from `RunInitializationTriggers`.
+            if trigger.run_on_init && !trigger.is_initially_off {
+                let _ = writeln!(
+                    run_on_init,
+                    "{INDENT}call ConditionalTriggerExecute({TRIGGER_PREFIX}{id})"
+                );
+            }
             continue;
         }
         let mut lowerer = Lowerer {
@@ -699,9 +738,6 @@ fn custom_text(trigger: &TriggerRef<'_>, block: &[u8]) -> Result<String, LowerEr
     let context = text(trigger.name, "trigger", "trigger name")?;
     if trigger.is_initially_off {
         return Err(unsupported(context, "initially-off custom text trigger"));
-    }
-    if trigger.run_on_init {
-        return Err(unsupported(context, "run-on-initialization trigger"));
     }
     let body = block.strip_suffix(&[0]).unwrap_or(block);
     let mut jass = text(body, context, "custom text")?.to_string();

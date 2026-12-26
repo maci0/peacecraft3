@@ -214,7 +214,13 @@ roundtrips, and refusals.
 - No shipped version-7 `war3map.wtg` fixture is present in this checkout; `lower_v7`
   and the eight `*Multiple` constructs are verified by synthetic roundtrip tests only,
   not against a compiled TFT `war3map.j` differential.
-- Version-7 `InitGlobals` array-size loops remain unimplemented (no v7 fixture).
+- Version-7 `InitGlobals` array-size loops (`local integer i = 0`, `loop`,
+  `exitwhen (i > <array_size>)`, `set udg_<name>[i] = <initial>`,
+  `set i = i + 1`, `endloop`) and custom-text `run_on_init` triggers
+  (`call ConditionalTriggerExecute(gg_trg_<id>)` in `RunInitializationTriggers`)
+  are now lowered per `World Editor.exe` 1.29.2.9231 (`0x538f8e..0x5390c0`,
+  `0x53c950`, `0x52aa70`; SHA-256
+  `d198d2ca47fc29d4901f3de27ff17619824afef5af7e42b9ff17cbe03723d7b7`).
 - Native runtime equivalence beyond the recording-host test.
 - Init order (see residual).
 
