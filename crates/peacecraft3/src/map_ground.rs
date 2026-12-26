@@ -650,7 +650,7 @@ fn animate_water_surface(
         });
     for (mut water, material_handle) in &mut query {
         let next_frame = water.advance(dt);
-        if let Some(material) = materials.get_mut(&material_handle.0) {
+        if let Some(mut material) = materials.get_mut(&material_handle.0) {
             if let Some(frame) = next_frame {
                 material.base_color_texture = Some(frame);
             }
