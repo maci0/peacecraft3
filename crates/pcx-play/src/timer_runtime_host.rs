@@ -28,6 +28,7 @@ struct QueryRun {
 pub(super) struct State {
     now: f64,
     sequence: u64,
+    deliveries: u64,
     active: Option<Expired>,
 }
 
@@ -35,7 +36,8 @@ pub(super) struct State {
 struct Expired {
     source: HandleId,
     timer: Option<HandleId>,
-    sequence: u64,
+    delivery: u64,
+    run_sequence: u64,
     timeout: f64,
     query_now: Option<f32>,
     query_epoch: Option<crate::script_numeric::timer_query::Epoch>,
@@ -57,7 +59,7 @@ struct Expired {
 #[derive(Debug)]
 pub struct TimerExpiry {
     source: HandleId,
-    sequence: u64,
+    delivery: u64,
     /// Handler when prepared, useful for diagnostics; delivery resolves the current record.
     pub callback: Option<FunctionId>,
     triggers: Vec<super::TriggerDelivery>,
@@ -234,6 +236,7 @@ impl ObjectHost {
         self.timers = Some(State {
             now,
             sequence: 0,
+            deliveries: 0,
             active: None,
         });
         Ok(self)
@@ -463,7 +466,7 @@ impl ObjectHost {
                         .timers
                         .as_ref()
                         .and_then(|s| s.active)
-                        .filter(|a| a.timer == Some(timer) && a.sequence == run.sequence)
+                        .filter(|a| a.timer == Some(timer) && a.run_sequence == run.sequence)
                         .and_then(|a| a.query_epoch)
                         .unwrap_or(query.epoch);
                     query.cached_remaining = if self.native_game_point().is_some() {
@@ -704,7 +707,7 @@ impl ObjectHost {
             } else {
                 let epoch = state
                     .active
-                    .filter(|a| a.timer == Some(*timer) && a.sequence == run.sequence)
+                    .filter(|a| a.timer == Some(*timer) && a.run_sequence == run.sequence)
                     .and_then(|a| a.query_epoch)
                     .unwrap_or(query.epoch);
                 (if self.native_game_point().is_some() {
@@ -739,7 +742,7 @@ impl ObjectHost {
             run.timeout
         } else if let Some(active) = state
             .active
-            .filter(|active| active.source == *timer && active.sequence == run.sequence)
+            .filter(|active| active.source == *timer && active.run_sequence == run.sequence)
         {
             active.timeout
         } else {
@@ -1023,10 +1026,15 @@ impl ObjectHost {
                 query.epoch = next;
             }
             let triggers = self.prepare_timer_triggers(source, timed)?;
-            let sequence = state
-                .sequence
+            let delivery = state
+                .deliveries
                 .checked_add(1)
                 .ok_or_else(|| fail(Failure::Capacity))?;
+            // Native periodic re-insertion (`Warcraft III.exe` 1.29.2.9231 `0x7f9511..0x7f9546`
+            // -> `0x7f7b10`) preserves the original queue sequence (`entry.seq`) without
+            // incrementing the queue counter, so older periodic timers keep tie-break priority
+            // over timers started later.
+            let run_sequence = run.sequence;
             run.start = at;
             run.deadline = if run.periodic {
                 Some(
@@ -1047,7 +1055,6 @@ impl ObjectHost {
             } else {
                 None
             };
-            run.sequence = sequence;
             if let Some(point) = native_due {
                 run.native = if run.periodic {
                     Some(crate::native_game_clock::Point {
@@ -1066,11 +1073,12 @@ impl ObjectHost {
             }
             let state = self.timers.as_mut().expect("admitted above");
             state.now = at;
-            state.sequence = sequence;
+            state.deliveries = delivery;
             state.active = Some(Expired {
                 source,
                 timer: (!timed).then_some(source),
-                sequence,
+                delivery,
+                run_sequence,
                 timeout: run.timeout,
                 query_now,
                 query_epoch,
@@ -1085,7 +1093,7 @@ impl ObjectHost {
             *budget -= 1;
             return Ok(Some(TimerExpiry {
                 source,
-                sequence,
+                delivery,
                 callback: run.handler,
                 triggers,
             }));
@@ -1097,7 +1105,7 @@ impl ObjectHost {
             .timers
             .as_ref()
             .and_then(|s| s.active)
-            .is_some_and(|a| a.source == expiry.source && a.sequence == expiry.sequence)
+            .is_some_and(|a| a.source == expiry.source && a.delivery == expiry.delivery)
         {
             return Err(self.inner.error(
                 "timer delivery",
@@ -1181,10 +1189,10 @@ fn deadline(now: f64, timeout: f64) -> Option<f64> {
 }
 
 /// Delivery order across armed expiries: earliest deadline first; exact ties
-/// break by creation/restart sequence, so a restarted timer loses its old
-/// slot. This is an explicit recreation tie policy: native equal-deadline
-/// order remains open (see `docs/re-notes/legacy-timer-start.md`). Timer and
-/// timed-event runs share this one queue; kinds never reorder around it.
+/// break by smaller unsigned queue sequence (`Warcraft III.exe` 1.29.2.9231
+/// `0x7f765a`/`0x7f7b93`). A restarted timer gets a fresh sequence, whereas a
+/// periodic re-insertion (`0x7f9511..0x7f9546`) retains its original sequence
+/// so older periodic timers keep tie-break priority over later-started timers.
 fn expiry_order(left: (f64, u64), right: (f64, u64)) -> std::cmp::Ordering {
     left.0.total_cmp(&right.0).then(left.1.cmp(&right.1))
 }
