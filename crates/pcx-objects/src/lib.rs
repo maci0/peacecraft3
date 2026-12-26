@@ -507,14 +507,40 @@ fn read_fourcc(data: &[u8], p: &mut usize, what: &'static str) -> Result<Fourcc,
     Ok(v)
 }
 
+/// Reject impossible declared counts before reserving memory.
+fn check_count(
+    data: &[u8],
+    p: usize,
+    count: usize,
+    min_record_bytes: usize,
+    what: &'static str,
+) -> Result<(), Error> {
+    let have = data.len().saturating_sub(p);
+    let max_records = have / min_record_bytes;
+    if count > max_records {
+        return Err(Error::Truncated {
+            what,
+            at: p,
+            need: count.saturating_mul(min_record_bytes),
+            have,
+        });
+    }
+    Ok(())
+}
+
 fn read_table(data: &[u8], p: &mut usize, indexed: bool) -> Result<Vec<Record>, Error> {
     let count = read_u32(data, p, "object count")? as usize;
-    let mut out = Vec::with_capacity(count.min(1 << 16));
+    // Each record carries at least original (4) + modified (4) + mod_count (4).
+    check_count(data, *p, count, 12, "object records")?;
+    let mut out = Vec::with_capacity(count);
+    let min_mod_bytes = if indexed { 21 } else { 13 };
     for _ in 0..count {
         let original = read_fourcc(data, p, "original id")?;
         let modified = read_fourcc(data, p, "modified id")?;
         let mod_count = read_u32(data, p, "modification count")? as usize;
-        let mut mods = Vec::with_capacity(mod_count.min(1 << 16));
+        // Each mod carries field (4) + type (4) + [selectors (8)] + value (>=1) + end_word (4).
+        check_count(data, *p, mod_count, min_mod_bytes, "modifications")?;
+        let mut mods = Vec::with_capacity(mod_count);
         for _ in 0..mod_count {
             let field = read_fourcc(data, p, "field id")?;
             let type_at = *p;
@@ -592,9 +618,9 @@ pub struct Framing {
     pub base_bytes: usize,
     /// `Σ (12 + Σ mod_len)` over second-table records.
     pub custom_bytes: usize,
-    /// `Σ (8 + value_len + 4)` over all modification entries.
+    /// `Σ (8 + [8 selectors] + value_len + 4)` over all modification entries.
     pub mod_bytes: usize,
-    /// `Σ value_len` over all modification entries.
+    /// `Σ value_len` over all modification entries (excluding selector words).
     pub value_bytes: usize,
     /// Whether every first-table record carries a zero modified id.
     pub base_modified_ids_are_zero: bool,
@@ -616,7 +642,7 @@ impl Framing {
         let value_bytes: usize = f
             .records()
             .flat_map(|r| r.mods.iter())
-            .map(|m| m.wire_len() - 12)
+            .map(Mod::value_len)
             .sum();
         Self {
             file_len: f.raw.len(),
@@ -637,7 +663,10 @@ impl Framing {
     /// `file_len == 4 + 4 + base_bytes + 4 + custom_bytes`: version word,
     /// both object counts, and both record regions are the whole file.
     pub fn sums(&self) -> bool {
-        self.file_len == 4 + 4 + self.base_bytes + 4 + self.custom_bytes
+        12usize
+            .checked_add(self.base_bytes)
+            .and_then(|n| n.checked_add(self.custom_bytes))
+            == Some(self.file_len)
     }
 
     /// Every framing relation this decoder relies on, as human-readable
@@ -1136,6 +1165,281 @@ mod tests {
         assert!(fr.violations().is_empty());
         assert_eq!(f.canonical_bytes(), bytes);
         assert_eq!(int_val(&f.base()[0].mods[0]), 1200);
+    }
+
+    fn build_object_file(
+        version: u32,
+        indexed: bool,
+        base: &[(&[u8; 4], &[u8; 4], Vec<Mod>)],
+        custom: &[(&[u8; 4], &[u8; 4], Vec<Mod>)],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&version.to_le_bytes());
+        for table in [base, custom] {
+            out.extend_from_slice(&(table.len() as u32).to_le_bytes());
+            for (orig, modified, mods) in table {
+                out.extend_from_slice(*orig);
+                out.extend_from_slice(*modified);
+                out.extend_from_slice(&(mods.len() as u32).to_le_bytes());
+                for m in mods {
+                    assert_eq!(m.selectors.is_some(), indexed);
+                    m.write(&mut out);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn all_seven_families_v1_and_v2_framing_value_bytes_and_round_trip() {
+        for version in [VERSION_ONE, VERSION_TWO] {
+            for ext in EXTENSIONS {
+                let indexed = matches!(ext, "w3a" | "w3q") || (ext == "w3d" && version >= 2);
+                let sel = |a, b| indexed.then_some([a, b]);
+                let base_mods = vec![
+                    Mod {
+                        field: *b"fint",
+                        value_type: ValueType::Int,
+                        selectors: sel(1, 0),
+                        value: Value::Int(0x1234_5678),
+                        end_word: 0,
+                    },
+                    Mod {
+                        field: *b"frea",
+                        value_type: ValueType::Real,
+                        selectors: sel(2, 1),
+                        value: Value::Real(-0.0),
+                        end_word: u32::from_le_bytes(*b"hfoo"),
+                    },
+                    Mod {
+                        field: *b"funr",
+                        value_type: ValueType::Unreal,
+                        selectors: sel(3, 2),
+                        value: Value::Unreal(f32::from_bits(0x0000_0001)), // subnormal
+                        end_word: 0,
+                    },
+                    Mod {
+                        field: *b"fstr",
+                        value_type: ValueType::Str,
+                        selectors: sel(4, 3),
+                        value: Value::Str(b"hello".to_vec()),
+                        end_word: 0,
+                    },
+                    Mod {
+                        field: *b"femp",
+                        value_type: ValueType::Str,
+                        selectors: sel(5, 4),
+                        value: Value::Str(Vec::new()),
+                        end_word: 0,
+                    },
+                ];
+                let custom_mods = vec![Mod {
+                    field: *b"unam",
+                    value_type: ValueType::Str,
+                    selectors: sel(1, 0),
+                    value: Value::Str(b"Custom".to_vec()),
+                    end_word: u32::from_le_bytes(*b"abcd"),
+                }];
+                let bytes = build_object_file(
+                    version,
+                    indexed,
+                    &[(b"orig", &[0; 4], base_mods)],
+                    &[(b"orig", b"X000", custom_mods)],
+                );
+                // Exercise case-insensitive extension and path separators.
+                let name = format!("Maps\\Nested\\war3map.{}", ext.to_ascii_uppercase());
+                let parsed = ObjectFile::parse(&name, &bytes).unwrap();
+                assert_eq!(parsed.version(), version);
+                assert_eq!(parsed.canonical_bytes(), bytes, "{name} v{version}");
+                assert_eq!(parsed.base()[0].mods[0].selectors, sel(1, 0));
+                assert_eq!(parsed.base()[0].mods[4].selectors, sel(5, 4));
+                assert_eq!(parsed.custom()[0].mods[0].selectors, sel(1, 0));
+                // Verify exact negative-zero and subnormal f32 bit patterns survive.
+                match parsed.base()[0].mods[1].value {
+                    Value::Real(r) => assert_eq!(r.to_bits(), (-0.0f32).to_bits()),
+                    ref other => panic!("expected Real, got {other:?}"),
+                }
+                match parsed.base()[0].mods[2].value {
+                    Value::Unreal(u) => assert_eq!(u.to_bits(), 0x0000_0001),
+                    ref other => panic!("expected Unreal, got {other:?}"),
+                }
+
+                // value_bytes must exclude the 8-byte selector pairs on w3a/w3q/v2 w3d.
+                let fr = parsed.framing();
+                let expected_value_bytes = 4 + 4 + 4 + (5 + 1) + 1 + (6 + 1);
+                let expected_mod_bytes =
+                    expected_value_bytes + 6 * (12 + if indexed { 8 } else { 0 });
+                assert_eq!(fr.version, version);
+                assert_eq!(fr.base_objects, 1);
+                assert_eq!(fr.custom_objects, 1);
+                assert_eq!(fr.mods, 6);
+                assert_eq!(fr.value_bytes, expected_value_bytes, "{name} v{version}");
+                assert_eq!(fr.mod_bytes, expected_mod_bytes, "{name} v{version}");
+                assert!(fr.sums(), "{name} v{version}: {fr:?}");
+                assert!(
+                    fr.violations().is_empty(),
+                    "{name} v{version}: {:?}",
+                    fr.violations()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_counts_are_refused_without_allocating() {
+        // Huge base object count.
+        let mut bad_base = Vec::new();
+        bad_base.extend_from_slice(&VERSION_ONE.to_le_bytes());
+        bad_base.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            ObjectFile::parse("war3map.w3u", &bad_base),
+            Err(Error::Truncated {
+                what: "object records",
+                at: 8,
+                ..
+            })
+        ));
+
+        // Huge custom object count.
+        let mut bad_custom = Vec::new();
+        bad_custom.extend_from_slice(&VERSION_TWO.to_le_bytes());
+        bad_custom.extend_from_slice(&0u32.to_le_bytes());
+        bad_custom.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            ObjectFile::parse("war3map.w3a", &bad_custom),
+            Err(Error::Truncated {
+                what: "object records",
+                at: 12,
+                ..
+            })
+        ));
+
+        // Huge mod count on both plain and indexed families.
+        for (name, version) in [("war3map.w3u", VERSION_ONE), ("war3map.w3d", VERSION_TWO)] {
+            let mut bad_mods = Vec::new();
+            bad_mods.extend_from_slice(&version.to_le_bytes());
+            bad_mods.extend_from_slice(&1u32.to_le_bytes());
+            bad_mods.extend_from_slice(b"hfoo");
+            bad_mods.extend_from_slice(&[0; 4]);
+            bad_mods.extend_from_slice(&u32::MAX.to_le_bytes());
+            assert!(matches!(
+                ObjectFile::parse(name, &bad_mods),
+                Err(Error::Truncated {
+                    what: "modifications",
+                    at: 20,
+                    ..
+                })
+            ));
+        }
+
+        // Exact boundary: 12-byte buffer cannot hold one 13-byte plain mod.
+        let mut short_plain = Vec::new();
+        short_plain.extend_from_slice(&VERSION_ONE.to_le_bytes());
+        short_plain.extend_from_slice(&1u32.to_le_bytes());
+        short_plain.extend_from_slice(b"hfoo");
+        short_plain.extend_from_slice(&[0; 4]);
+        short_plain.extend_from_slice(&1u32.to_le_bytes());
+        short_plain.extend_from_slice(&[0; 12]);
+        assert!(matches!(
+            ObjectFile::parse("war3map.w3u", &short_plain),
+            Err(Error::Truncated {
+                what: "modifications",
+                ..
+            })
+        ));
+
+        // Exact boundary: 20-byte buffer cannot hold one 21-byte indexed mod.
+        let mut short_indexed = Vec::new();
+        short_indexed.extend_from_slice(&VERSION_TWO.to_le_bytes());
+        short_indexed.extend_from_slice(&1u32.to_le_bytes());
+        short_indexed.extend_from_slice(b"A000");
+        short_indexed.extend_from_slice(&[0; 4]);
+        short_indexed.extend_from_slice(&1u32.to_le_bytes());
+        short_indexed.extend_from_slice(&[0; 20]);
+        assert!(matches!(
+            ObjectFile::parse("war3map.w3a", &short_indexed),
+            Err(Error::Truncated {
+                what: "modifications",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn every_truncated_prefix_of_plain_and_indexed_files_refuses() {
+        let plain = build_object_file(
+            VERSION_ONE,
+            false,
+            &[(
+                b"hfoo",
+                &[0; 4],
+                vec![Mod {
+                    field: *b"unam",
+                    value_type: ValueType::Str,
+                    selectors: None,
+                    value: Value::Str(b"Footman".to_vec()),
+                    end_word: 0,
+                }],
+            )],
+            &[],
+        );
+        for len in 0..plain.len() {
+            assert!(
+                ObjectFile::parse("war3map.w3u", &plain[..len]).is_err(),
+                "plain prefix len {len} should fail"
+            );
+        }
+
+        let indexed = build_object_file(
+            VERSION_TWO,
+            true,
+            &[(
+                b"AHhb",
+                &[0; 4],
+                vec![Mod {
+                    field: *b"Hhb1",
+                    value_type: ValueType::Real,
+                    selectors: Some([2, 1]),
+                    value: Value::Real(200.0),
+                    end_word: 0,
+                }],
+            )],
+            &[],
+        );
+        for len in 0..indexed.len() {
+            assert!(
+                ObjectFile::parse("war3map.w3d", &indexed[..len]).is_err(),
+                "indexed prefix len {len} should fail"
+            );
+        }
+
+        // Trailing byte after indexed custom table is refused.
+        let mut with_tail = indexed;
+        with_tail.push(0xAA);
+        assert!(matches!(
+            ObjectFile::parse("war3map.w3d", &with_tail),
+            Err(Error::TrailingBytes { .. })
+        ));
+    }
+
+    #[test]
+    fn framing_reports_modified_id_violations_and_sums_overflow_safely() {
+        let bytes = build_object_file(
+            VERSION_ONE,
+            false,
+            &[(b"hfoo", b"BAD0", Vec::new())],
+            &[(b"ogru", &[0; 4], Vec::new())],
+        );
+        let parsed = ObjectFile::parse("war3map.w3u", &bytes).unwrap();
+        let fr = parsed.framing();
+        assert!(fr.sums());
+        assert!(!fr.base_modified_ids_are_zero);
+        assert!(!fr.custom_modified_ids_are_set);
+        assert_eq!(fr.violations().len(), 2);
+
+        let mut overflow = fr;
+        overflow.base_bytes = usize::MAX;
+        assert!(!overflow.sums());
     }
 
     // ---- full sweep ------------------------------------------------------
