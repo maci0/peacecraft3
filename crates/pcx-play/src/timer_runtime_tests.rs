@@ -112,6 +112,34 @@ fn bounded_delivery_preserves_next_expiry_and_restarted_order_without_replay() {
 }
 
 #[test]
+fn periodic_reinsertion_preserves_original_tie_break_sequence() {
+    let mut h = host();
+    let periodic = h.native("CreateTimer", &[]).unwrap();
+    let later = h.native("CreateTimer", &[]).unwrap();
+    // Periodic starts first at t=20.0 with period 1.0 (fires at 21.0, 22.0, ...).
+    start(&mut h, &periodic, 1.0, true);
+    // Later one-shot starts second at t=20.0 for t=22.0.
+    start(&mut h, &later, 2.0, false);
+
+    // First expiry at 21.0 is the periodic timer; it re-arms for 22.0 keeping its original seq.
+    let e1 = h.next_timer_expiry(22.0, &mut 1).unwrap().unwrap();
+    assert_eq!(h.timer_game_time(), Some(21.0));
+    assert_eq!(h.native("GetExpiredTimer", &[]).unwrap(), periodic);
+    h.finish_timer_expiry(e1).unwrap();
+
+    // At t=22.0 both timers tie; the older periodic timer must win over the later-started one.
+    let e2 = h.next_timer_expiry(22.0, &mut 1).unwrap().unwrap();
+    assert_eq!(h.timer_game_time(), Some(22.0));
+    assert_eq!(h.native("GetExpiredTimer", &[]).unwrap(), periodic);
+    h.finish_timer_expiry(e2).unwrap();
+
+    let e3 = h.next_timer_expiry(22.0, &mut 1).unwrap().unwrap();
+    assert_eq!(h.timer_game_time(), Some(22.0));
+    assert_eq!(h.native("GetExpiredTimer", &[]).unwrap(), later);
+    h.finish_timer_expiry(e3).unwrap();
+}
+
+#[test]
 fn periodic_callback_queries_and_restart_destroy_use_the_same_timer_entry() {
     let mut h = host();
     let timer = h.native("CreateTimer", &[]).unwrap();
