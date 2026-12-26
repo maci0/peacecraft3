@@ -46,6 +46,7 @@ mod tests {
 
     // Hand-read from the bytes: `(10)DustwallowKeys.w3m`, the melee template.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn dustwallow_wtg_fields_are_exact() {
         let mut ran = 0;
         for (_label, dir) in crate::builds() {
@@ -85,6 +86,7 @@ mod tests {
     // Hand-read from the bytes: `(1)TheDeathSheep.w3m`, a custom map with eight
     // categories, 40 variables and a rich parameter tree.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn thedeathsheep_wtg_structure_is_exact() {
         let mut ran = 0;
         for (_label, dir) in crate::builds() {

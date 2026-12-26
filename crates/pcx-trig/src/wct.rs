@@ -30,6 +30,7 @@ mod tests {
     // Hand-read from the bytes: `(10)DustwallowKeys.w3m`, whose triggers keep
     // their GUI bodies, so the whole file is the header plus one empty slot.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn dustwallow_wct_is_one_empty_block() {
         let mut ran = 0;
         for (_label, dir) in crate::builds() {
@@ -54,6 +55,7 @@ mod tests {
     // scripts — three NUL-terminated JASS blocks on 1.28c, the count matching
     // the trigger graph.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn human06_wct_custom_blocks_are_exact() {
         let mut ran = 0;
         for (_label, dir) in crate::builds() {

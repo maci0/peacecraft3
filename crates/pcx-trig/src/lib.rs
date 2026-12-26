@@ -1897,6 +1897,7 @@ mod tests {
     // ---- wct: exact fields ----------------------------------------------
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn dustwallow_wct_is_one_empty_block() {
         let mut ran = 0usize;
         for (_, dir) in builds() {
@@ -1913,7 +1914,7 @@ mod tests {
             assert!(fr.violations().is_empty(), "{:?}", fr.violations());
             assert_eq!(w.canonical_bytes(), bytes);
         }
-        assert_ran(ran, true);
+        assert!(ran > 0, "no local WC3 install with {MAP_DUST} present");
     }
 
     #[test]
@@ -1958,6 +1959,7 @@ mod tests {
     // ---- wtg: exact fields, read by hand from the bytes ------------------
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn dustwallow_wtg_fields_are_exact() {
         let mut ran = 0usize;
         for (label, dir) in builds() {
@@ -2015,7 +2017,7 @@ mod tests {
             assert_eq!(w.canonical_bytes(), bytes, "{label}");
             assert_ne!(w.canonical_hash(), 0);
         }
-        assert_ran(ran, true);
+        assert!(ran > 0, "no local WC3 install with {MAP_DUST} present");
     }
 
     #[test]
@@ -2553,6 +2555,7 @@ mod tests {
     /// The per-build census, as measured. Runs against every install that
     /// is present.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn shipped_trig_file_counts() {
         let mut seen = 0;
         for (label, dir) in builds() {
