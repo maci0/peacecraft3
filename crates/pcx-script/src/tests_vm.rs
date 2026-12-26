@@ -3618,8 +3618,8 @@ endfunction
         (Value::Str("+-5".into()), 0),
         (Value::Str("+ 5".into()), 0),
         (Value::Str("TRIGSTR_001".into()), 0),
-        (Value::Str(b"42\099".to_vec().into()), 42),
-        (Value::Str(b"\042".to_vec().into()), 0),
+        (Value::Str(b"42\x0099".to_vec().into()), 42),
+        (Value::Str(b"\x0042".to_vec().into()), 0),
         (Value::Str("00000000000000000000042".into()), 42),
         (Value::Str("2147483647".into()), i32::MAX),
         (Value::Str("2147483648".into()), i32::MAX),
@@ -3703,7 +3703,7 @@ endfunction
         Value::Real(0.0)
     );
     assert_eq!(
-        bare.call("parse", &[Value::Str(b"\01.5".to_vec().into())])
+        bare.call("parse", &[Value::Str(b"\x001.5".to_vec().into())])
             .unwrap(),
         Value::Real(0.0)
     );
@@ -3717,7 +3717,7 @@ endfunction
     let mut qualified = Vm::new(&program, StubHost(Some(StubReal)));
     assert_eq!(
         qualified
-            .call("parse", &[Value::Str(b"1.5\099".to_vec().into())])
+            .call("parse", &[Value::Str(b"1.5\x0099".to_vec().into())])
             .unwrap(),
         Value::Real(1.5)
     );

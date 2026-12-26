@@ -1156,6 +1156,8 @@ endfunction
 fn trigger_counts_reset_wait_on_sleeps_and_execute_func_match_native_semantics() {
     let common = format!(
         "{COMMON}{CONDITION_EDIT_COMMON}\
+type triggeraction extends handle
+native TriggerAddAction takes trigger t, code a returns triggeraction
 native TriggerExecute takes trigger t returns nothing
 native ResetTrigger takes trigger t returns nothing
 native TriggerWaitOnSleeps takes trigger t, boolean flag returns nothing
@@ -1216,7 +1218,7 @@ function bad_exec takes nothing returns nothing
 call ExecuteFunc("needs_arg")
 endfunction
 "#;
-    let h = host_map(&common, map, 32, 0)
+    let h = host_map(&common, map, 32, 2)
         .with_conditions(super::ConditionBudget { max_records: 2 })
         .unwrap()
         .with_trigger_conditions(2)

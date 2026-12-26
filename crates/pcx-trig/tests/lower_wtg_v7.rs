@@ -1244,20 +1244,17 @@ fn v7_init_globals_emits_array_size_loops_and_custom_text_run_on_init() {
         var_v7("Units", "unit", true, None),
     ];
     let mut custom = TrigV7::new("Custom Init", vec![]);
-    custom.is_custom = true;
+    custom.custom = true;
     custom.run_on_init = true;
     let custom_jass = b"function InitTrig_Custom_Init takes nothing returns nothing\n    set gg_trg_Custom_Init = CreateTrigger()\nendfunction\n\0";
-    let wtg = pcx_trig::wtg_v7::parse(&wtg_v7_bytes(&vars, &[custom])).unwrap();
-    let mut wct_bytes = Vec::new();
-    wct_bytes.extend_from_slice(&1u32.to_le_bytes()); // WCT v1
-    wct_bytes.extend_from_slice(&0u32.to_le_bytes()); // header comment len
-    wct_bytes.extend_from_slice(&0u32.to_le_bytes()); // map custom script len
-    wct_bytes.extend_from_slice(&1u32.to_le_bytes()); // 1 trigger block
-    wct_bytes.extend_from_slice(&(custom_jass.len() as u32).to_le_bytes());
-    wct_bytes.extend_from_slice(custom_jass);
-    let wct = Wct::parse(&wct_bytes).unwrap();
-    let jass = lower_v7(&wtg, &wct, &catalog()).unwrap();
-    let _ = pcx_script::parse_script(&jass).expect("valid JASS");
+    let cat = catalog();
+    let arity: TriggerArity = cat.arity().unwrap();
+    let wtg_raw = wtg_v7_bytes(&vars, &[custom]);
+    let wtg = WtgV7::parse(&wtg_raw, &arity).unwrap();
+    let wct_raw = wct_bytes(&[custom_jass]);
+    let wct = Wct::parse(&wct_raw).unwrap();
+    let jass = lower_v7(&wtg, &wct, &cat).unwrap();
+    assert_lex_parse_ok(&jass);
     let expected_init = "\
 function InitGlobals takes nothing returns nothing
     local integer i = 0

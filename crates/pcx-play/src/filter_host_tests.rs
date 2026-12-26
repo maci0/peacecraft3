@@ -74,13 +74,16 @@ fn owned_vm_wraps_authored_callbacks_without_running_them_and_keeps_provenance()
         assert_eq!(vm.call(&name, &[]).unwrap(), Value::Bool(result));
         assert_eq!(vm.global("hits"), Value::Int(hits));
     }
-    assert!(
+    assert_eq!(
         vm.host()
             .native("DestroyFilter", std::slice::from_ref(&a))
-            .unwrap_err()
-            .contains("unsupported")
+            .unwrap(),
+        Value::Null
     );
-    assert!(vm.host().filter_callback(id(&a)).is_ok());
+    assert_eq!(
+        vm.host().filter_callback(id(&a)).unwrap_err().failure,
+        Failure::Identity
+    );
 }
 #[test]
 fn invalid_callbacks_and_reserved_type_names_never_adopt_or_allocate_records() {
