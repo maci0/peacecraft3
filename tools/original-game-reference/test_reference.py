@@ -30,8 +30,10 @@ class ReferenceTests(unittest.TestCase):
         published = json.loads((HERE / 'schema/clispec-v0.3.json').read_text())
         jsonschema.Draft202012Validator(published).validate(schema)
         self.assertEqual(schema['clispec'], '0.3')
-        self.assertEqual(len(schema['commands']), 13)
-        self.assertIn('compare', [command['name'] for command in schema['commands']])
+        self.assertEqual(len(schema['commands']), 14)
+        names = [command['name'] for command in schema['commands']]
+        self.assertIn('compare', names)
+        self.assertIn('tick-compare', names)
         sha = hashlib.sha256((HERE / 'schema/clispec-v0.3.json').read_bytes()).hexdigest()
         self.assertIn(f'candidate  {sha}  schema/v0.3.json', (HERE / 'schema/CHECKSUMS.txt').read_text())
 
@@ -339,6 +341,8 @@ class ReferenceTests(unittest.TestCase):
                 self.assertEqual(arg.get('required', False), action.required, f'{name} {arg["name"]}')
                 if isinstance(action, argparse._AppendAction):
                     kind = 'string[]'
+                elif isinstance(action, argparse._StoreTrueAction):
+                    kind = 'flag'
                 elif action.type in (int, ref.positive):
                     kind = 'integer'
                 else:
@@ -349,6 +353,263 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual([arg['name'] for arg in globals_declared], ['--format', '--version'])
         self.assertEqual(globals_declared[0]['enum'], list(format_action.choices))
         self.assertEqual(globals_declared[0]['default'], format_action.default)
+
+
+class TickCompareTests(unittest.TestCase):
+    def invoke(self, *args, timeout=15):
+        return subprocess.run(
+            [sys.executable, str(HERE / 'reference.py'), *args],
+            input='', capture_output=True, text=True, timeout=timeout,
+        )
+
+    def _sbs_doc(self, *, identical=True, header_diffs=None, rows=None, first_divergence=None):
+        header_diffs = header_diffs or []
+        if rows is None:
+            rows = [
+                {'tick': 0, 'status': 'match', 'left': 'u=2', 'right': 'u=2', 'diffs': []},
+                {'tick': 1, 'status': 'match', 'left': 'u=2', 'right': 'u=2', 'diffs': []},
+            ]
+        matching = sum(1 for r in rows if r['status'] == 'match')
+        diverging = len(rows) - matching
+        return {
+            'schema': 'unit-state',
+            'identical': identical,
+            'header_diffs': header_diffs,
+            'first_divergence': first_divergence,
+            'total_ticks': len(rows),
+            'compared_ticks': len(rows),
+            'matching_ticks': matching,
+            'diverging_ticks': diverging,
+            'truncated': False,
+            'rows': rows,
+        }
+
+    def test_side_by_side_json_identical_and_diverging_exit_codes_and_streams(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ok_path = root / 'ok.json'
+            ok_path.write_text(json.dumps(self._sbs_doc()))
+            ok_out = root / 'out-ok'
+            res = self.invoke('tick-compare', '--side-by-side-json', str(ok_path), '--output', str(ok_out))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertTrue(payload['identical'])
+            self.assertFalse(payload['original_client_verified'])
+            self.assertIsNone(payload['first_diverging_tick'])
+            self.assertEqual((payload['total_ticks'], payload['matching_ticks'], payload['diverging_ticks']), (2, 2, 0))
+            self.assertEqual(payload['output_dir'], str(ok_out.resolve()))
+            self.assertTrue((ok_out / 'index.html').is_file())
+            self.assertTrue((ok_out / 'tick-comparison.json').is_file())
+
+            # Retry against existing output directory refuses with exit 2 and leaves stdout empty.
+            retry = self.invoke('tick-compare', '--side-by-side-json', str(ok_path), '--output', str(ok_out))
+            self.assertEqual(retry.returncode, 2)
+            self.assertFalse(retry.stdout)
+            self.assertEqual(json.loads(retry.stderr)['error']['kind'], 'reference_failed')
+
+            # Diverging side-by-side JSON exits 1 with structured JSON on stdout and empty stderr.
+            bad_rows = [
+                {'tick': 0, 'status': 'match', 'left': 'u=2', 'right': 'u=2', 'diffs': []},
+                {
+                    'tick': 1,
+                    'status': 'diverge',
+                    'left': 'u=2',
+                    'right': 'u=3',
+                    'diffs': [{'field': 'unit_count', 'left': '2', 'right': '3'}],
+                },
+                {'tick': 2, 'status': 'left_only', 'left': 'u=2', 'right': None, 'diffs': [{'field': 'presence', 'left': 'present', 'right': 'missing'}]},
+            ]
+            bad_doc = self._sbs_doc(
+                identical=False,
+                rows=bad_rows,
+                first_divergence={'tick': 1, 'field': 'unit_count', 'left': '2', 'right': '3'},
+            )
+            bad_path = root / 'bad.json'
+            bad_path.write_text(json.dumps(bad_doc))
+            bad_out = root / 'out-bad'
+            res = self.invoke('tick-compare', '--side-by-side-json', str(bad_path), '--only-diffs', '--output', str(bad_out))
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertFalse(res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertFalse(payload['identical'])
+            self.assertEqual(payload['first_diverging_tick'], 1)
+            self.assertEqual((payload['total_ticks'], payload['matching_ticks'], payload['diverging_ticks']), (3, 1, 2))
+            self.assertEqual([r['tick'] for r in payload['rows']], [1, 2])
+            self.assertFalse(payload['truncated'])
+
+            # Global --format text produces human-readable summary on stdout.
+            txt_out = root / 'out-txt'
+            res = self.invoke('--format', 'text', 'tick-compare', '--side-by-side-json', str(bad_path), '--only-diffs', '--output', str(txt_out))
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertFalse(res.stderr)
+            self.assertIn('DIVERGED', res.stdout)
+            self.assertIn('first_diverging_tick: 1', res.stdout)
+
+    def test_left_right_manifests_header_diffs_and_max_ticks_truncation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            left = root / 'left.json'
+            right = root / 'right.json'
+            left.write_text(json.dumps({
+                'schema': 'script-execution',
+                'provenance': {'label': 'left-sim'},
+                'header': {'map': 'a.w3m', 'version': 1},
+                'ticks': [{'tick': i, 'state': {'calls': [f'F{i}']}} for i in range(6)],
+            }))
+            right.write_text(json.dumps({
+                'schema': 'script-execution',
+                'provenance': {'label': 'right-sim'},
+                'header': {'map': 'a.w3m', 'version': 2},
+                'ticks': [{'tick': i, 'state': {'calls': [f'F{i}' if i != 4 else 'G4']}} for i in range(5)],
+            }))
+            out = root / 'out'
+            res = self.invoke(
+                'tick-compare', '--left', str(left), '--right', str(right),
+                '--max-ticks', '3', '--output', str(out),
+            )
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertFalse(res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertFalse(payload['identical'])
+            self.assertFalse(payload['original_client_verified'])
+            self.assertEqual(payload['schema'], 'script-execution')
+            self.assertEqual(payload['header_diffs'], [{'field': 'version', 'left': '1', 'right': '2'}])
+            self.assertEqual(payload['first_divergence'], {'tick': None, 'field': 'version', 'left': '1', 'right': '2'})
+            self.assertEqual(payload['first_diverging_tick'], 4)
+            self.assertEqual((payload['total_ticks'], payload['matching_ticks'], payload['diverging_ticks']), (6, 4, 2))
+            self.assertTrue(payload['truncated'])
+            self.assertEqual(len(payload['rows']), 3)
+
+            # --only-diffs with 2 diffs and --max-ticks 2 must NOT falsely mark truncated=True.
+            out_diffs = root / 'out-diffs'
+            res = self.invoke(
+                'tick-compare', '--left', str(left), '--right', str(right),
+                '--max-ticks', '2', '--only-diffs', '--output', str(out_diffs),
+            )
+            self.assertEqual(res.returncode, 1, res.stderr)
+            diffs_payload = json.loads(res.stdout)
+            self.assertFalse(diffs_payload['truncated'])
+            self.assertEqual([r['tick'] for r in diffs_payload['rows']], [4, 5])
+
+            # Incompatible schema refuses with exit 2.
+            bad_right = root / 'bad-right.json'
+            bad_right.write_text(json.dumps({'schema': 'unit-state', 'ticks': []}))
+            res = self.invoke(
+                'tick-compare', '--left', str(left), '--right', str(bad_right),
+                '--output', str(root / 'out-schema'),
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertFalse(res.stdout)
+            self.assertFalse((root / 'out-schema').exists())
+
+    def test_max_ticks_and_mode_validation_refuse_with_exit_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sbs = root / 'sbs.json'
+            sbs.write_text(json.dumps(self._sbs_doc()))
+            for bad_args in [
+                ['--output', str(root / 'o1')],
+                ['--left', str(sbs), '--output', str(root / 'o2')],
+                ['--side-by-side-json', str(sbs), '--left', str(sbs), '--right', str(sbs), '--output', str(root / 'o3')],
+                ['--side-by-side-json', str(sbs), '--max-ticks', '0', '--output', str(root / 'o4')],
+                ['--side-by-side-json', str(sbs), '--max-ticks', '100001', '--output', str(root / 'o5')],
+            ]:
+                res = self.invoke('tick-compare', *bad_args)
+                self.assertEqual(res.returncode, 2, bad_args)
+                self.assertFalse(res.stdout)
+                self.assertEqual(json.loads(res.stderr)['error']['kind'], 'reference_failed')
+
+    def test_paired_frames_match_mismatch_clock_and_dimension_refusal(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sbs = root / 'sbs.json'
+            sbs.write_text(json.dumps(self._sbs_doc()))
+            ref0, rec0 = root / 'ref0.png', root / 'rec0.png'
+            ref1, rec1 = root / 'ref1.png', root / 'rec1.png'
+            Image.new('RGB', (4, 3), (10, 20, 30)).save(ref0)
+            Image.new('RGB', (4, 3), (10, 20, 30)).save(rec0)
+            Image.new('RGB', (4, 3), (10, 20, 30)).save(ref1)
+            Image.new('RGB', (4, 3), (11, 20, 30)).save(rec1)
+            sha0 = hashlib.sha256(ref0.read_bytes()).hexdigest()
+            clock0 = {'epoch': 'e1', 'tick': 0, 'tick_period_ns': 16_000_000, 'animation_ns': 0, 'png_sha256': sha0}
+
+            # Matching frame manifest + matching state -> exit 0.
+            frames_ok = root / 'frames-ok.json'
+            frames_ok.write_text(json.dumps({
+                'version': 1,
+                'frames': [{
+                    'tick': 0,
+                    'reference_png': 'ref0.png',
+                    'recreation_png': 'rec0.png',
+                    'sim_tick': 0,
+                    'reference_frame_clock': clock0,
+                    'recreation_frame_clock': clock0,
+                }],
+            }))
+            out_ok = root / 'out-ok'
+            res = self.invoke(
+                'tick-compare', '--side-by-side-json', str(sbs),
+                '--frames', str(frames_ok), '--output', str(out_ok),
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertTrue(payload['identical'])
+            self.assertEqual((payload['frames_compared'], payload['frames_matching'], payload['frames_differing']), (1, 1, 0))
+            self.assertEqual(payload['frames'][0]['frame_alignment']['status'], 'aligned')
+            self.assertTrue((out_ok / 'tick-0-side-by-side.png').is_file())
+            self.assertTrue((out_ok / 'tick-0-diff.png').is_file())
+            self.assertTrue((out_ok / 'tick-0-overlay.png').is_file())
+
+            # Matching state + differing frame -> exit 1 with exact pixel diff count.
+            frames_diff = root / 'frames-diff.json'
+            frames_diff.write_text(json.dumps({
+                'version': 1,
+                'frames': [{'tick': 1, 'reference_png': 'ref1.png', 'recreation_png': 'rec1.png'}],
+            }))
+            out_diff = root / 'out-diff'
+            res = self.invoke(
+                'tick-compare', '--side-by-side-json', str(sbs),
+                '--frames', str(frames_diff), '--output', str(out_diff),
+            )
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertFalse(res.stderr)
+            payload = json.loads(res.stdout)
+            self.assertFalse(payload['identical'])
+            self.assertEqual((payload['frames_compared'], payload['frames_matching'], payload['frames_differing']), (1, 0, 1))
+            self.assertEqual(payload['frames'][0]['changed_pixels'], 12)
+            self.assertEqual(payload['frames'][0]['max_channel_error'], 1)
+            self.assertIn('FRAME DIFF', (out_diff / 'index.html').read_text())
+
+            # Bad frame_clock hash refuses with exit 2 and leaves no partial output dir.
+            bad_clock_manifest = root / 'frames-bad-clock.json'
+            bad_clock_manifest.write_text(json.dumps({
+                'version': 1,
+                'frames': [{
+                    'tick': 0,
+                    'reference_png': 'ref0.png',
+                    'recreation_png': 'rec0.png',
+                    'reference_frame_clock': {**clock0, 'png_sha256': '0' * 64},
+                }],
+            }))
+            res = self.invoke(
+                'tick-compare', '--side-by-side-json', str(sbs),
+                '--frames', str(bad_clock_manifest), '--output', str(root / 'out-bad-clock'),
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertFalse((root / 'out-bad-clock').exists())
+
+            # Mismatched PNG dimensions refuse with exit 2 and leave no partial output dir.
+            Image.new('RGB', (5, 3), (10, 20, 30)).save(rec1)
+            res = self.invoke(
+                'tick-compare', '--side-by-side-json', str(sbs),
+                '--frames', str(frames_diff), '--output', str(root / 'out-bad-dim'),
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertFalse(res.stdout)
+            self.assertFalse((root / 'out-bad-dim').exists())
 
 
 if __name__ == '__main__':

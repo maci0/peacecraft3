@@ -385,6 +385,11 @@ def rng_compare(args):
     return compare(args, sys.modules[__name__])
 
 
+def tick_compare(args):
+    from tick_compare import compare_ticks
+    return compare_ticks(args, sys.modules[__name__])
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise Failure(message)
@@ -429,6 +434,14 @@ def parser():
         a.add_argument('--' + arg, required=True)
     for arg in ['original', 'recreation']:
         a.add_argument('--' + arg, required=True, action='append')
+    a = s.add_parser('tick-compare', help='render a side-by-side tick-by-tick state and paired-frame comparison report')
+    a.add_argument('--side-by-side-json', help='JSON emitted by pcx-diff side-by-side --format json')
+    a.add_argument('--left', help='left per-tick JSON manifest (pair with --right)')
+    a.add_argument('--right', help='right per-tick JSON manifest (pair with --left)')
+    a.add_argument('--frames', help='optional JSON manifest mapping ticks to paired reference/recreation PNGs')
+    a.add_argument('--output', required=True, help='new output directory for index.html, tick-comparison.json, and frame PNGs')
+    a.add_argument('--max-ticks', type=int, default=1024, help='maximum emitted tick rows (1..=100000, default 1024)')
+    a.add_argument('--only-diffs', action='store_true', help='omit matching rows from emitted output')
     return p
 
 
@@ -453,10 +466,17 @@ def main(argv=None):
         else:
             handler = {'prepare': prepare, 'launch': launch, 'status': status, 'stop': stop,
                        'capture': capture, 'export-replay': export_replay, 'key': action, 'click': action, 'report': report,
-                       'compare': compare, 'rng-plan': rng_plan, 'rng-compare': rng_compare}[args.command]
+                       'compare': compare, 'rng-plan': rng_plan, 'rng-compare': rng_compare,
+                       'tick-compare': tick_compare}[args.command]
             result = handler(args)
-        print(json.dumps(result) if args.format == 'json' else json.dumps(result, indent=2))
+        if args.command == 'tick-compare' and args.format == 'text':
+            from tick_compare import format_text
+            print(format_text(result))
+        else:
+            print(json.dumps(result) if args.format == 'json' else json.dumps(result, indent=2))
         if args.command == 'compare' and not result['images_equal']:
+            return 1
+        if args.command == 'tick-compare' and not result['identical']:
             return 1
         # rng_differ is a distinct outcome from images_differ; codes must not collide.
         return 3 if args.command == 'rng-compare' and not result['rng_results_match'] else 0

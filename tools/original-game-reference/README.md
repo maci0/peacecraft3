@@ -515,6 +515,40 @@ a claim that the mission script or the rendered campaign matches the original
 client tick for tick. Image and box questions on Jev are the vendor's opt-in
 danger-zone surface.
 
+## Tick-by-tick comparison
+
+`tick-compare` builds a self-contained local HTML and JSON side-by-side report
+from either `pcx-diff side-by-side --format json` output or paired per-tick JSON
+manifests, optionally attaching paired per-tick PNG frame comparisons (with zero
+channel tolerance and no rescaling):
+
+```sh
+python tools/original-game-reference/reference.py tick-compare \
+  --side-by-side-json /path/to/side-by-side.json \
+  --frames /path/to/frames.json \
+  --output .scratch/tick-report-1 --max-ticks 1024 --only-diffs
+```
+
+Use `--left <ticks.json> --right <ticks.json>` instead of `--side-by-side-json`
+to diff paired per-tick manifests directly (each carrying `schema`, optional
+`provenance`, optional `header`, and `ticks` with unique `tick`, `state`, and
+optional `summary`). Optional `--frames` manifests map each `tick` to
+`reference_png` and `recreation_png` (relative to the manifest directory), with
+optional `sim_tick`, `reference_frame_clock`, and `recreation_frame_clock`
+metadata validated via `replay.frame_alignment`.
+
+Outputs written into the new `--output` directory: `index.html`,
+`tick-comparison.json`, and for each paired frame `tick-<N>-side-by-side.png`,
+`tick-<N>-diff.png`, and `tick-<N>-overlay.png`. Existing `--output` paths are
+refused. `--max-ticks` defaults to `1024` (hard cap `100000`; `0` and values
+above the cap fail with exit `2`). Global `--format json|text` controls stdout
+formatting. Exit `0` means all ticks, headers, and supplied frames match; exit
+`1` (`ticks_differ`) means state or frame divergence; exit `2` means usage,
+parse, schema, dimension, limit, or existing-output refusal.
+`original_client_verified` is always `false` because this command inspects
+caller-supplied files and does not independently attest original-client
+execution.
+
 `reference.py schema` declares the v0.3 candidate, pinned to published schema bytes
 whose SHA-256 is checked against the accompanying published CHECKSUMS.txt. The
 candidate can change upstream. Schema validation and subprocess tests are distinct

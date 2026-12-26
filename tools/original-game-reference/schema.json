@@ -623,6 +623,138 @@
       "outcomes": [
         "rng_differ"
       ]
+    },
+    {
+      "name": "tick-compare",
+      "description": "Compare side-by-side per-tick state JSON (from pcx-diff side-by-side --format json or paired --left/--right manifests) and optional paired PNG frames, emitting a new local HTML/JSON report. Exit 0 matches, 1 diverges (ticks_differ outcome), 2 refuses.",
+      "effects": "non_idempotent",
+      "output_kind": "data",
+      "cardinality": "single",
+      "args": [
+        {
+          "name": "--side-by-side-json",
+          "type": "string",
+          "required": false,
+          "description": "JSON document emitted by pcx-diff side-by-side --format json."
+        },
+        {
+          "name": "--left",
+          "type": "string",
+          "required": false,
+          "description": "Left per-tick JSON manifest (pair with --right)."
+        },
+        {
+          "name": "--right",
+          "type": "string",
+          "required": false,
+          "description": "Right per-tick JSON manifest (pair with --left)."
+        },
+        {
+          "name": "--frames",
+          "type": "string",
+          "required": false,
+          "description": "Optional JSON manifest mapping ticks to paired reference_png and recreation_png paths."
+        },
+        {
+          "name": "--output",
+          "type": "string",
+          "required": true,
+          "description": "New output directory; refuses existing paths."
+        },
+        {
+          "name": "--max-ticks",
+          "type": "integer",
+          "default": 1024,
+          "required": false,
+          "description": "Maximum emitted tick rows (1..=100000)."
+        },
+        {
+          "name": "--only-diffs",
+          "type": "flag",
+          "required": false,
+          "description": "Omit matching tick rows from emitted output."
+        }
+      ],
+      "stdout_schema": {
+        "type": "object",
+        "required": [
+          "schema",
+          "identical",
+          "original_client_verified",
+          "provenance",
+          "first_diverging_tick",
+          "total_ticks",
+          "ticks_compared",
+          "matching_ticks",
+          "diverging_ticks",
+          "truncated",
+          "frames_compared",
+          "frames_matching",
+          "frames_differing",
+          "output_dir",
+          "rows"
+        ],
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "identical": {
+            "type": "boolean"
+          },
+          "original_client_verified": {
+            "const": false
+          },
+          "provenance": {
+            "type": "object"
+          },
+          "first_diverging_tick": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total_ticks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ticks_compared": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "matching_ticks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "diverging_ticks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "frames_compared": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "frames_matching": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "frames_differing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "output_dir": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array"
+          }
+        }
+      },
+      "outcomes": [
+        "ticks_differ"
+      ]
     }
   ],
   "errors": [
@@ -643,6 +775,11 @@
     {
       "name": "images_differ",
       "description": "Completed paired captures differ. Structured comparison data is on stdout; this does not establish a cause or deterministic parity.",
+      "code": 1
+    },
+    {
+      "name": "ticks_differ",
+      "description": "Completed tick-by-tick state or paired frame comparison differs. Structured comparison data is on stdout.",
       "code": 1
     },
     {
