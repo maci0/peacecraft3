@@ -40,13 +40,30 @@ resource 1.29.2.9231). No original runtime observation.
    write stores 0. A count starts from the authored `uses` cell on first access, and a write replaces
    it. A non-item handle refuses.
 2. Readiness (`check_item_use`, no writes). Refusals: `NoCharges` for a charged item at 0,
-   `OnCooldown { remaining }` while the group runs, and an error for an `ignoreCD` item, a non-finite
+   `OnCooldown { remaining }` while the group runs, and an error for a non-finite
    time, an absent item, or underived data.
 3. Commit (`commit_item_use(grant)`). Re-runs readiness at the grant's time and requires the item to
    equal the grant: same holder, charge model and cooldown. Otherwise it refuses with a `stale grant`
    error and writes nothing. On success it consumes one charge, sets the group's ready time to
-   `now + Cool1` for this holder, and returns `UseCommit { charges, remove }`. `remove` is set when the item is
-   perishable and charged with 0 left.
+   `now + Cool1` for this holder when `ignoreCD` is clear and `Cool1 > 0`, and returns
+   `UseCommit { charges, remove }`. `remove` is set when the item is perishable and charged with
+   0 left.
+
+## `ignoreCD` native-code evidence
+
+Static disassembly of `Warcraft III.exe` 1.29.2.9231 (`3f2ed012...`):
+- `0x6b3b7c` binds `ItemData.ignoreCD` to table offset `+0xf0`; `0x6c3fc4..0x6c3fdb` normalizes it
+  to `0`/`1` and stores it at item-type cache `+0x74` (adjacent to `cooldownID` at `+0x70`,
+  `0x6c4d10`).
+- `0x6c5cd0(item_rawcode)` reads `[item_type_cache + 0x74]` and has exactly two callers in the
+  image: `0xb2d244` and `0xb4aa22` (item-ability cooldown start). Both replace the ability's
+  cooldown duration with `0.0` (`[0x112d88c]`) when `ignoreCD != 0`, and both skip `0xb47070`
+  (inventory group cooldown sync) and the ability's `+0x3ac` cooldown timer whenever duration
+  `<= 0.0`.
+- `0xb47070` iterates all held items matching `0x6c4d10` (`cooldownID`) and calls `0x6c6ba0`
+  without checking `ignoreCD`. Thus an `ignoreCD` item (such as `wneg`) does not start a cooldown
+  when used, while still observing an active cooldown started by another non-`ignoreCD` item in
+  the same `cooldownID` group.
 4. Grants are move-only. A grant commits at most once, and a second grant for the same group or last
    charge refuses after the first commit. Dropping a grant changes nothing.
 5. Duration: `Cool1` at level 1, with the map's W3A `acdn` override. An item with a group needs

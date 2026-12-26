@@ -72,8 +72,8 @@ fn cell(text: &str) -> ObjectField {
 }
 
 /// `POT1`/`POT2`: two charges, one group `AIhe` (20 s). `WAND`: uncharged, no group.
-/// `NEGA`: `ignoreCD`, which the host refuses until its native rule is verified. `BAD1`: a
-/// `uses` cell that is not a count.
+/// `NEGA`: `ignoreCD` (`0x6c5cd0` zeroes its own cooldown on use while still sharing `AIhe`).
+/// `ZERO`: zero-second `Cool1` (`AIh2`). `BAD1`: a `uses` cell that is not a count.
 struct Catalog;
 impl ObjectCatalog for Catalog {
     fn resolve(&self, rawcode: [u8; 4]) -> Result<Definition, ResolutionProblem> {
@@ -91,6 +91,10 @@ impl ObjectCatalog for Catalog {
                 potion(&mut fields, "3");
                 fields.insert(*b"iper", cell("0"));
                 fields.insert(*b"iicd", cell("1"));
+            }
+            b"ZERO" => {
+                potion(&mut fields, "2");
+                fields.insert(*b"iabi", cell("AIh2"));
             }
             b"BAD1" => potion(&mut fields, "many"),
             b"WAND" => {
@@ -289,4 +293,21 @@ fn check_refuses_without_an_admitted_game_clock() {
     let err = h.check_item_use(item, item).unwrap_err();
     assert!(err.to_string().contains("game clock"), "{err}");
     assert!(h.item_use.as_ref().unwrap().ready_at.is_empty());
+}
+
+#[test]
+fn ignore_cd_and_zero_duration_items_do_not_start_group_cooldown() {
+    let r = rules();
+    let pot = Catalog.resolve(*b"POT1").unwrap();
+    let nega = Catalog.resolve(*b"NEGA").unwrap();
+    let zero = Catalog.resolve(*b"ZERO").unwrap();
+    let wand = Catalog.resolve(*b"WAND").unwrap();
+    let pot_cd = r.cooldown(&pot).unwrap();
+    let nega_cd = r.cooldown(&nega).unwrap();
+    let zero_cd = r.cooldown(&zero).unwrap();
+    let wand_cd = r.cooldown(&wand).unwrap();
+    assert_eq!(starts_cooldown(pot_cd.as_ref()), Some(("AIhe", 20.0)));
+    assert_eq!(starts_cooldown(nega_cd.as_ref()), None);
+    assert_eq!(starts_cooldown(zero_cd.as_ref()), None);
+    assert_eq!(starts_cooldown(wand_cd.as_ref()), None);
 }

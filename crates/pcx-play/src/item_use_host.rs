@@ -181,7 +181,7 @@ impl ObjectHost {
 
     /// Readiness of `unit` using `item` at the host game clock. Refuses when the clock is not
     /// admitted, when the unit or item is absent or the wrong family, and when the item data is
-    /// not derived or the item is `ignoreCD`.
+    /// not derived.
     pub fn check_item_use(&self, unit: HandleId, item: HandleId) -> Result<UseCheck, Error> {
         let now = self.use_clock()?;
         self.readiness(unit, item, now)
@@ -222,11 +222,11 @@ impl ObjectHost {
         {
             return Err(self.inner.error(GET, Failure::Budget("item charges")));
         }
-        if let Some(cooldown) = &grant.cooldown
+        if let Some((group, _)) = starts_cooldown(grant.cooldown.as_ref())
             && state
                 .ready_at
                 .get(&grant.unit)
-                .is_none_or(|groups| !groups.contains_key(&cooldown.group))
+                .is_none_or(|groups| !groups.contains_key(group))
             && state.ready_records >= state.max_records
         {
             return Err(self
@@ -237,12 +237,12 @@ impl ObjectHost {
         if let Some(count) = remaining {
             state.charges.insert(grant.item, count);
         }
-        if let Some(cooldown) = &grant.cooldown
+        if let Some((group, seconds)) = starts_cooldown(grant.cooldown.as_ref())
             && state
                 .ready_at
                 .entry(grant.unit)
                 .or_default()
-                .insert(cooldown.group.clone(), now + cooldown.seconds)
+                .insert(group.to_owned(), now + seconds)
                 .is_none()
         {
             state.ready_records += 1;
@@ -335,20 +335,21 @@ impl ObjectHost {
             return Ok(UseCheck::NoCharges);
         }
         let cooldown = state.rules.cooldown(&record.definition).map_err(fail)?;
-        if let Some(cooldown) = &cooldown {
-            if cooldown.ignores_wait {
-                return Err(fail("ignoreCD cooldown semantics are unverified".into()));
-            }
-            if let Some(ready) = state
+        // `0xb47070` -> `0x6c6ba0` syncs cooldowns across all held items with the same
+        // `cooldownID` without checking `ignoreCD`, so an `ignoreCD` item still observes an
+        // active cooldown started by another item in its group; `starts_cooldown` suppresses
+        // starting a new cooldown when the `ignoreCD` item itself is committed (`0xb2d244`,
+        // `0xb4aa22`).
+        if let Some(cooldown) = &cooldown
+            && let Some(ready) = state
                 .ready_at
                 .get(&unit)
                 .and_then(|groups| groups.get(&cooldown.group))
                 .filter(|r| **r > now)
-            {
-                return Ok(UseCheck::OnCooldown {
-                    remaining: ready - now,
-                });
-            }
+        {
+            return Ok(UseCheck::OnCooldown {
+                remaining: ready - now,
+            });
         }
         Ok(UseCheck::Ready(UseGrant {
             session: state.session.clone(),
@@ -437,6 +438,18 @@ impl ObjectHost {
                     .error(GET, Failure::ItemUse("charge count exceeds integer".into()))
             }),
         }
+    }
+}
+
+/// Whether committing an item use starts a cooldown on its `cooldownID` group (`0xb2d244`,
+/// `0xb4aa22`): `ignoreCD` (`0x6c5cd0`) replaces the duration with `0.0`, and durations `<= 0.0`
+/// skip both `0xb47070` (inventory group sync) and the ability's `+0x3ac` timer start.
+fn starts_cooldown(cooldown: Option<&Cooldown>) -> Option<(&str, f64)> {
+    let cooldown = cooldown?;
+    if cooldown.ignores_wait || cooldown.seconds <= 0.0 {
+        None
+    } else {
+        Some((cooldown.group.as_str(), cooldown.seconds))
     }
 }
 
