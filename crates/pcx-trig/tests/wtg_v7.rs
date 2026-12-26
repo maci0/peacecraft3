@@ -1,7 +1,4 @@
-use pcx_trig::TriggerArity;
-
-#[path = "../src/wtg_v7.rs"]
-mod wtg_v7;
+use pcx_trig::{TriggerArity, wtg_v7};
 
 fn arity() -> TriggerArity {
     let mut a = TriggerArity::new();

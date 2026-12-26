@@ -207,6 +207,7 @@ pub mod catalog;
 pub mod lower;
 pub mod wct;
 pub mod wtg;
+pub mod wtg_v7;
 pub mod wts;
 
 use std::collections::BTreeMap;

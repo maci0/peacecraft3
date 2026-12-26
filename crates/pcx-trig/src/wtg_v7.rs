@@ -4,7 +4,7 @@
 //! word. Independent of [`crate::Wtg`] (version 4 only); the v4 parser
 //! keeps refusing version 7.
 
-use pcx_trig::TriggerArity;
+use crate::TriggerArity;
 
 pub const WTG_MAGIC: [u8; 4] = *b"WTG!";
 pub const WTG_V7_VERSION: u32 = 7;
@@ -219,7 +219,6 @@ pub struct WtgV7<'a> {
     triggers: Vec<Trigger>,
 }
 
-#[allow(dead_code)]
 impl<'a> WtgV7<'a> {
     pub fn parse(data: &'a [u8], arity: &TriggerArity) -> Result<Self, Error> {
         let mut p = 0usize;

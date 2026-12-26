@@ -1,4 +1,4 @@
-//! Editor trigger graph (`war3map.wtg` version 4) to JASS source.
+//! Editor trigger graph (`war3map.wtg` version 4 and version 7) to JASS source.
 //!
 //! The output follows the World Editor's generated layout (differential against the
 //! `war3map.j` of the shipped maps, see `docs/re-notes/wtg-lowering.md`): a `globals` block,
@@ -14,14 +14,20 @@
 //! links only with them. User variables are `udg_` globals.
 //!
 //! Disabled triggers keep their `gg_trg_` declaration but emit no functions.
+//! Comment triggers in version 7 are skipped.
 //! Refused, failing the whole map with [`LowerError::Unsupported`]: names in
-//! [`EDITOR_EXPANDED`] reached as calls (the `*Multiple` forms, plus a
-//! call-shaped `ForLoopVar`), initially-off or run-on-initialization custom-text
-//! triggers, any run-on-initialization trigger, and trigger names that collide
-//! after sanitizing. Other custom-text triggers emit their WCT block verbatim.
+//! [`EDITOR_EXPANDED`] reached as calls (or in version 4, where child ECAs do
+//! not exist), initially-off or run-on-initialization custom-text triggers, any
+//! run-on-initialization trigger, and trigger names that collide after
+//! sanitizing. Other custom-text triggers emit their WCT block verbatim.
+//!
+//! [`lower_v7`] additionally lowers the version-7 multi-action and compound
+//! condition forms whose bodies live in `child_ecas`: `AndMultiple`,
+//! `OrMultiple`, `IfThenElseMultiple`, `ForLoopAMultiple`, `ForLoopBMultiple`,
+//! `ForLoopVarMultiple`, `ForForceMultiple`, and `ForGroupMultiple`.
 
 use crate::catalog::{Catalog, Definition, Kind};
-use crate::{Eca, EcaKind, Param, ParamKind, Sub, SubKind, Trigger, Wct, Wtg, wct_wtg_violations};
+use crate::{Eca, EcaKind, Param, ParamKind, Sub, SubKind, Wct, Wtg, wct_wtg_violations, wtg_v7};
 use pcx_script::Esc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -36,10 +42,12 @@ const NESTING_LIMIT: usize = 64;
 const MAP_INITIALIZATION_EVENT: &str = "MapInitializationEvent";
 
 /// Functions the World Editor expands into control flow or multi-action forms.
-/// `emit_call` refuses every name here. `statement` lowers `ForLoopVar` before
-/// that check, so only a call-shaped `ForLoopVar` is still refused. `ForLoopA`,
-/// `ForLoopB`, `IfThenElse` and `ReturnAction` are lowered in `statement` and
-/// are not listed.
+/// `emit_call` refuses every name here. Version-4 `Wtg` has no child ECAs, so
+/// the `*Multiple` forms remain refused there; [`lower_v7`] lowers them when
+/// they appear as ECAs with child records, while still refusing any call-shaped
+/// occurrence (including call-shaped `ForLoopVar`). `ForLoopA`, `ForLoopB`,
+/// `IfThenElse` and `ReturnAction` are lowered in `statement_at` and are not
+/// listed.
 const EDITOR_EXPANDED: [&str; 9] = [
     "AndMultiple",
     "OrMultiple",
@@ -52,33 +60,371 @@ const EDITOR_EXPANDED: [&str; 9] = [
     "ForGroupMultiple",
 ];
 
-/// Lowers `wtg` to JASS, using `catalog` for names, preset code text and variable types.
+struct VarRef<'a> {
+    name: &'a [u8],
+    type_name: &'a [u8],
+    is_array: bool,
+    is_initialized: bool,
+    initial_value: &'a [u8],
+}
+
+struct TriggerRef<'a> {
+    name: &'a [u8],
+    is_enabled: bool,
+    is_custom: bool,
+    is_initially_off: bool,
+    run_on_init: bool,
+    is_comment: bool,
+    ecas: EcaSlice<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum EcaSlice<'a> {
+    V4(&'a [Eca]),
+    V7(&'a [wtg_v7::Eca]),
+}
+
+impl<'a> EcaSlice<'a> {
+    fn is_empty(self) -> bool {
+        match self {
+            Self::V4(s) => s.is_empty(),
+            Self::V7(s) => s.is_empty(),
+        }
+    }
+
+    fn iter(self) -> EcaSliceIter<'a> {
+        match self {
+            Self::V4(s) => EcaSliceIter::V4(s.iter()),
+            Self::V7(s) => EcaSliceIter::V7(s.iter()),
+        }
+    }
+}
+
+enum EcaSliceIter<'a> {
+    V4(std::slice::Iter<'a, Eca>),
+    V7(std::slice::Iter<'a, wtg_v7::Eca>),
+}
+
+impl<'a> Iterator for EcaSliceIter<'a> {
+    type Item = EcaRef<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::V4(it) => it.next().map(EcaRef::V4),
+            Self::V7(it) => it.next().map(EcaRef::V7),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EcaRef<'a> {
+    V4(&'a Eca),
+    V7(&'a wtg_v7::Eca),
+}
+
+impl<'a> EcaRef<'a> {
+    fn kind(self) -> EcaKind {
+        match self {
+            Self::V4(e) => e.kind,
+            Self::V7(e) => match e.kind {
+                wtg_v7::EcaKind::Event => EcaKind::Event,
+                wtg_v7::EcaKind::Condition => EcaKind::Condition,
+                wtg_v7::EcaKind::Action => EcaKind::Action,
+            },
+        }
+    }
+
+    fn group(self) -> Option<u32> {
+        match self {
+            Self::V4(_) => None,
+            Self::V7(e) => e.group,
+        }
+    }
+
+    fn name(self) -> &'a [u8] {
+        match self {
+            Self::V4(e) => &e.name,
+            Self::V7(e) => &e.name,
+        }
+    }
+
+    fn is_enabled(self) -> bool {
+        match self {
+            Self::V4(e) => e.is_enabled != 0,
+            Self::V7(e) => e.is_enabled != 0,
+        }
+    }
+
+    fn params(self) -> ParamSlice<'a> {
+        match self {
+            Self::V4(e) => ParamSlice::V4(&e.params),
+            Self::V7(e) => ParamSlice::V7(&e.params),
+        }
+    }
+
+    fn children(self) -> EcaSlice<'a> {
+        match self {
+            Self::V4(_) => EcaSlice::V4(&[]),
+            Self::V7(e) => EcaSlice::V7(&e.child_ecas),
+        }
+    }
+
+    fn has_children_field(self) -> bool {
+        matches!(self, Self::V7(_))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ParamSlice<'a> {
+    V4(&'a [Param]),
+    V7(&'a [wtg_v7::Param]),
+}
+
+impl<'a> ParamSlice<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::V4(s) => s.len(),
+            Self::V7(s) => s.len(),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    fn iter(self) -> ParamSliceIter<'a> {
+        match self {
+            Self::V4(s) => ParamSliceIter::V4(s.iter()),
+            Self::V7(s) => ParamSliceIter::V7(s.iter()),
+        }
+    }
+}
+
+enum ParamSliceIter<'a> {
+    V4(std::slice::Iter<'a, Param>),
+    V7(std::slice::Iter<'a, wtg_v7::Param>),
+}
+
+impl<'a> Iterator for ParamSliceIter<'a> {
+    type Item = ParamRef<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::V4(it) => it.next().map(ParamRef::V4),
+            Self::V7(it) => it.next().map(ParamRef::V7),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ParamRef<'a> {
+    V4(&'a Param),
+    V7(&'a wtg_v7::Param),
+}
+
+impl<'a> ParamRef<'a> {
+    fn kind(self) -> ParamKind {
+        match self {
+            Self::V4(p) => p.kind,
+            Self::V7(p) => match p.kind {
+                wtg_v7::ParamKind::Preset => ParamKind::Preset,
+                wtg_v7::ParamKind::Variable => ParamKind::Variable,
+                wtg_v7::ParamKind::Function => ParamKind::Function,
+                wtg_v7::ParamKind::Str => ParamKind::Str,
+            },
+        }
+    }
+
+    fn value(self) -> &'a [u8] {
+        match self {
+            Self::V4(p) => &p.value,
+            Self::V7(p) => &p.value,
+        }
+    }
+
+    fn sub(self) -> Option<SubRef<'a>> {
+        match self {
+            Self::V4(p) => p.sub.as_ref().map(SubRef::from_v4),
+            Self::V7(p) => p.sub.as_deref().map(SubRef::from_v7),
+        }
+    }
+
+    fn array_index(self) -> Option<ParamRef<'a>> {
+        match self {
+            Self::V4(p) => p.array_index.as_deref().map(ParamRef::V4),
+            Self::V7(p) => p.array_index.as_deref().map(ParamRef::V7),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SubRef<'a> {
+    kind: SubKind,
+    name: &'a [u8],
+    params: ParamSlice<'a>,
+}
+
+impl<'a> SubRef<'a> {
+    fn from_v4(sub: &'a Sub) -> Self {
+        Self {
+            kind: sub.kind,
+            name: &sub.name,
+            params: ParamSlice::V4(&sub.params),
+        }
+    }
+
+    fn from_v7(sub: &'a wtg_v7::Sub) -> Self {
+        let kind = match sub.kind {
+            wtg_v7::SubKind::WrappedCondition => SubKind::WrappedCondition,
+            wtg_v7::SubKind::WrappedAction => SubKind::WrappedAction,
+            wtg_v7::SubKind::NestedCall => SubKind::NestedCall,
+        };
+        Self {
+            kind,
+            name: &sub.name,
+            params: ParamSlice::V7(&sub.params),
+        }
+    }
+}
+
+fn exact_params<'a, const N: usize>(params: ParamSlice<'a>) -> Option<[ParamRef<'a>; N]> {
+    if params.len() != N {
+        return None;
+    }
+    let mut out = Vec::with_capacity(N);
+    for p in params.iter() {
+        out.push(p);
+    }
+    out.try_into().ok()
+}
+
+/// Lowers version-4 `wtg` to JASS, using `catalog` for names, preset code text and variable types.
 pub fn lower(wtg: &Wtg<'_>, wct: &Wct<'_>, catalog: &Catalog) -> Result<String, LowerError> {
     if let Some(violation) = wct_wtg_violations(wct, wtg).into_iter().next() {
         return Err(malformed("war3map.wct", violation));
     }
+    let variables: Vec<VarRef<'_>> = wtg
+        .variables()
+        .iter()
+        .map(|v| VarRef {
+            name: &v.name,
+            type_name: &v.type_name,
+            is_array: v.is_array != 0,
+            is_initialized: v.is_initialized != 0,
+            initial_value: &v.initial_value,
+        })
+        .collect();
+    let triggers: Vec<TriggerRef<'_>> = wtg
+        .triggers()
+        .iter()
+        .map(|t| TriggerRef {
+            name: &t.name,
+            is_enabled: t.is_enabled != 0,
+            is_custom: t.is_custom != 0,
+            is_initially_off: t.is_initially_off != 0,
+            run_on_init: t.run_on_init != 0,
+            is_comment: false,
+            ecas: EcaSlice::V4(&t.ecas),
+        })
+        .collect();
+    lower_with_refs(&variables, &triggers, wct, catalog)
+}
+
+/// Lowers version-7 `wtg` (Frozen Throne trigger graphs with child ECAs) to JASS,
+/// using `catalog` for names, preset code text, `ScriptName` aliases, and variable types.
+pub fn lower_v7(
+    wtg: &wtg_v7::WtgV7<'_>,
+    wct: &Wct<'_>,
+    catalog: &Catalog,
+) -> Result<String, LowerError> {
+    if let Some(violation) = wct_wtg_v7_violation(wct, wtg) {
+        return Err(malformed("war3map.wct", violation));
+    }
+    let variables: Vec<VarRef<'_>> = wtg
+        .variables()
+        .iter()
+        .map(|v| VarRef {
+            name: &v.name,
+            type_name: &v.type_name,
+            is_array: v.is_array != 0,
+            is_initialized: v.is_initialized != 0,
+            initial_value: &v.initial_value,
+        })
+        .collect();
+    let triggers: Vec<TriggerRef<'_>> = wtg
+        .triggers()
+        .iter()
+        .map(|t| TriggerRef {
+            name: &t.name,
+            is_enabled: t.is_enabled != 0,
+            is_custom: t.is_custom != 0,
+            is_initially_off: t.is_initially_off != 0,
+            run_on_init: t.run_on_init != 0,
+            is_comment: t.is_comment != 0,
+            ecas: EcaSlice::V7(&t.ecas),
+        })
+        .collect();
+    lower_with_refs(&variables, &triggers, wct, catalog)
+}
+
+fn wct_wtg_v7_violation(wct: &Wct<'_>, wtg: &wtg_v7::WtgV7<'_>) -> Option<String> {
+    if wct.blocks().len() != wtg.triggers().len() {
+        return Some(format!(
+            "WCT has {} text blocks but the WTG has {} triggers",
+            wct.blocks().len(),
+            wtg.triggers().len()
+        ));
+    }
+    for (i, (b, t)) in wct.blocks().iter().zip(wtg.triggers()).enumerate() {
+        let custom = t.is_custom != 0;
+        let nonempty = !b.text.is_empty();
+        if custom != nonempty {
+            return Some(format!(
+                "trigger {i} {:?}: is_custom {} but the WCT text is {}",
+                String::from_utf8_lossy(&t.name),
+                t.is_custom,
+                if nonempty { "non-empty" } else { "empty" }
+            ));
+        }
+        if custom && !t.ecas.is_empty() {
+            return Some(format!(
+                "trigger {i} {:?} is custom text but carries {} ECAs",
+                String::from_utf8_lossy(&t.name),
+                t.ecas.len()
+            ));
+        }
+    }
+    None
+}
+
+fn lower_with_refs(
+    vars: &[VarRef<'_>],
+    triggers: &[TriggerRef<'_>],
+    wct: &Wct<'_>,
+    catalog: &Catalog,
+) -> Result<String, LowerError> {
     let mut globals = String::new();
     let mut init_globals = String::new();
     let mut variables = BTreeMap::new();
-    for variable in wtg.variables() {
-        let name = identifier(&variable.name, "variable", "variable name")?;
+    for variable in vars {
+        let name = identifier(variable.name, "variable", "variable name")?;
         let context = format!("variable {name}");
-        let type_name = text(&variable.type_name, &context, "variable type")?;
+        let type_name = text(variable.type_name, &context, "variable type")?;
         let jass_type = catalog.jass_type(type_name).ok_or_else(|| {
             malformed(
                 &context,
                 format!("type {type_name:?} has no [TriggerTypes] entry"),
             )
         })?;
-        let array = if variable.is_array != 0 { "array " } else { "" };
+        let array = if variable.is_array { "array " } else { "" };
         let _ = writeln!(
             globals,
             "{INDENT}{jass_type} {array}{VARIABLE_PREFIX}{name}"
         );
-        let initial = match (variable.is_initialized != 0, variable.is_array != 0) {
+        let initial = match (variable.is_initialized, variable.is_array) {
             (true, true) => return Err(unsupported(&context, "initialized array variable")),
             (true, false) => {
-                let value = text(&variable.initial_value, &context, "initial value")?;
+                let value = text(variable.initial_value, &context, "initial value")?;
                 if value.is_empty() {
                     return Err(malformed(
                         &context,
@@ -105,11 +451,11 @@ pub fn lower(wtg: &Wtg<'_>, wct: &Wct<'_>, catalog: &Catalog) -> Result<String, 
         variables.insert(name.to_string(), type_name.to_string());
     }
 
-    // Every trigger is declared, disabled ones included, as the editor does.
+    // Every non-comment trigger is declared, disabled ones included, as the editor does.
     let mut identifiers = BTreeSet::new();
     let mut trigger_globals = String::new();
-    for trigger in wtg.triggers() {
-        let id = trigger_id(text(&trigger.name, "trigger", "trigger name")?);
+    for trigger in triggers.iter().filter(|t| !t.is_comment) {
+        let id = trigger_id(text(trigger.name, "trigger", "trigger name")?);
         if !identifiers.insert(id.clone()) {
             return Err(unsupported(
                 &id,
@@ -123,13 +469,12 @@ pub fn lower(wtg: &Wtg<'_>, wct: &Wct<'_>, catalog: &Catalog) -> Result<String, 
     let mut functions = String::new();
     let mut init_calls = String::new();
     let mut run_on_init = String::new();
-    for (index, trigger) in wtg
-        .triggers()
+    for (index, trigger) in triggers
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.is_enabled != 0)
+        .filter(|(_, t)| !t.is_comment && t.is_enabled)
     {
-        if trigger.is_custom != 0 {
+        if trigger.is_custom {
             let block = wct.blocks().get(index).ok_or_else(|| {
                 malformed("war3map.wct", format!("no text block for trigger {index}"))
             })?;
@@ -137,7 +482,7 @@ pub fn lower(wtg: &Wtg<'_>, wct: &Wct<'_>, catalog: &Catalog) -> Result<String, 
             let _ = writeln!(
                 init_calls,
                 "{INDENT}call InitTrig_{}()",
-                trigger_id(text(&trigger.name, "trigger", "trigger name")?)
+                trigger_id(text(trigger.name, "trigger", "trigger name")?)
             );
             continue;
         }
@@ -156,7 +501,7 @@ pub fn lower(wtg: &Wtg<'_>, wct: &Wct<'_>, catalog: &Catalog) -> Result<String, 
         let _ = writeln!(init_calls, "{INDENT}call InitTrig_{}()", lowered.id);
         // An initially-off map-initialization trigger is not run from the list (measured on
         // NightElf05 The Dragons, the only shipped case).
-        if lowered.map_initialization && trigger.is_initially_off == 0 {
+        if lowered.map_initialization && !trigger.is_initially_off {
             let _ = writeln!(
                 run_on_init,
                 "{INDENT}call ConditionalTriggerExecute({TRIGGER_PREFIX}{})",
@@ -280,6 +625,20 @@ fn number_text(literal: &str) -> Option<String> {
     if literal.parse::<f64>().is_ok() {
         return Some(literal.to_string());
     }
+    object_code_text(literal)
+}
+
+/// An integer literal: a signed decimal integer (no decimal point, exponent, or
+/// leading `+`), or an object code written bare or quoted.
+fn integer_text(literal: &str) -> Option<String> {
+    let digits = literal.strip_prefix('-').unwrap_or(literal);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(literal.to_string());
+    }
+    object_code_text(literal)
+}
+
+fn object_code_text(literal: &str) -> Option<String> {
     let quoted_code = literal.len() == 6 && literal.starts_with('\'') && literal.ends_with('\'');
     if quoted_code {
         return Some(literal.to_string());
@@ -290,7 +649,12 @@ fn number_text(literal: &str) -> Option<String> {
     None
 }
 
-/// A string literal. A quote or line break cannot be written in the file's JASS form.
+fn push_indented(out: &mut String, text: &str) {
+    for line in text.lines() {
+        let _ = writeln!(out, "{INDENT}{line}");
+    }
+}
+
 /// A JASS string literal for decoded text. Each character the lexer defines an escape
 /// for is written in that escape (`pcx_script::Esc`), so the output re-lexes to `value`.
 fn string_text(value: &str) -> String {
@@ -317,12 +681,12 @@ fn string_text(value: &str) -> String {
 /// A custom-text trigger's WCT block, which holds the editor's complete text for the
 /// trigger: its actions function and `InitTrig_` function. The block carries one
 /// NUL terminator inside its length; it is not part of the JASS.
-fn custom_text(trigger: &Trigger, block: &[u8]) -> Result<String, LowerError> {
-    let context = text(&trigger.name, "trigger", "trigger name")?;
-    if trigger.is_initially_off != 0 {
+fn custom_text(trigger: &TriggerRef<'_>, block: &[u8]) -> Result<String, LowerError> {
+    let context = text(trigger.name, "trigger", "trigger name")?;
+    if trigger.is_initially_off {
         return Err(unsupported(context, "initially-off custom text trigger"));
     }
-    if trigger.run_on_init != 0 {
+    if trigger.run_on_init {
         return Err(unsupported(context, "run-on-initialization trigger"));
     }
     let body = block.strip_suffix(&[0]).unwrap_or(block);
@@ -368,19 +732,19 @@ impl Lowerer<'_> {
 }
 
 impl<'c> Lowerer<'c> {
-    fn trigger(&mut self, trigger: &Trigger) -> Result<LoweredTrigger, LowerError> {
-        self.trigger = text(&trigger.name, "trigger", "trigger name")?.to_string();
+    fn trigger(&mut self, trigger: &TriggerRef<'_>) -> Result<LoweredTrigger, LowerError> {
+        self.trigger = text(trigger.name, "trigger", "trigger name")?.to_string();
         self.id = trigger_id(&self.trigger);
         let id = self.id.clone();
-        if trigger.run_on_init != 0 {
+        if trigger.run_on_init {
             return Err(unsupported(&self.trigger, "run-on-initialization trigger"));
         }
         let mut events = Vec::new();
         let mut conditions = Vec::new();
         let mut actions = Vec::new();
         // Disabled ECAs are omitted from the editor output (measured on actions).
-        for eca in trigger.ecas.iter().filter(|e| e.is_enabled != 0) {
-            match eca.kind {
+        for eca in trigger.ecas.iter().filter(|e| e.is_enabled()) {
+            match eca.kind() {
                 EcaKind::Event => events.push(eca),
                 EcaKind::Condition => conditions.push(eca),
                 EcaKind::Action => actions.push(eca),
@@ -388,23 +752,23 @@ impl<'c> Lowerer<'c> {
         }
         let map_initialization = events
             .iter()
-            .any(|eca| eca.name.as_slice() == MAP_INITIALIZATION_EVENT.as_bytes());
+            .any(|eca| eca.name() == MAP_INITIALIZATION_EVENT.as_bytes());
         if map_initialization && events.len() > 1 {
             return Err(unsupported(
                 &self.trigger,
                 "map initialization combined with other events",
             ));
         }
-        events.retain(|eca| eca.name.as_slice() != MAP_INITIALIZATION_EVENT.as_bytes());
+        events.retain(|eca| eca.name() != MAP_INITIALIZATION_EVENT.as_bytes());
 
         let trigger_global = format!("{TRIGGER_PREFIX}{id}");
         let mut init = format!("function InitTrig_{id} takes nothing returns nothing\n");
         let _ = writeln!(init, "{INDENT}set {trigger_global} = CreateTrigger()");
-        if trigger.is_initially_off != 0 {
+        if trigger.is_initially_off {
             let _ = writeln!(init, "{INDENT}call DisableTrigger({trigger_global})");
         }
         for eca in &events {
-            let call = self.call(eca, Kind::Event, Some(&trigger_global))?;
+            let call = self.event_eca(*eca, &trigger_global)?;
             let _ = writeln!(init, "{INDENT}call {call}");
         }
         if !conditions.is_empty() {
@@ -422,10 +786,8 @@ impl<'c> Lowerer<'c> {
         let mut functions = String::new();
         let mut body = String::new();
         for eca in &actions {
-            let name = self.name(&eca.name)?.to_string();
-            for line in self.statement(&name, &eca.params)?.lines() {
-                let _ = writeln!(body, "{INDENT}{line}");
-            }
+            let stmt = self.action_eca(*eca)?;
+            push_indented(&mut body, &stmt);
         }
         let _ = write!(
             functions,
@@ -434,7 +796,7 @@ impl<'c> Lowerer<'c> {
         if !conditions.is_empty() {
             let mut checks = String::new();
             for eca in &conditions {
-                let expression = self.call(eca, Kind::Condition, None)?;
+                let expression = self.condition_eca(*eca)?;
                 let _ = write!(
                     checks,
                     "{INDENT}if (not {expression}) then\n{INDENT}{INDENT}return false\n{INDENT}endif\n"
@@ -453,19 +815,87 @@ impl<'c> Lowerer<'c> {
         })
     }
 
+    fn event_eca(&mut self, eca: EcaRef<'_>, trigger_global: &str) -> Result<String, LowerError> {
+        let name = self.name(eca.name())?.to_string();
+        if !eca.children().is_empty() {
+            return Err(malformed(
+                &self.trigger,
+                format!("{name} has unexpected child ECAs"),
+            ));
+        }
+        self.emit_call(&name, eca.params(), Kind::Event, Some(trigger_global))
+    }
+
+    fn action_eca(&mut self, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        self.descend()?;
+        let result = self.action_eca_at(eca);
+        self.depth -= 1;
+        result
+    }
+
+    fn action_eca_at(&mut self, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        let name = self.name(eca.name())?.to_string();
+        if eca.has_children_field() {
+            return match name.as_str() {
+                "IfThenElseMultiple" => self.if_then_else_multiple(eca),
+                "ForLoopAMultiple" | "ForLoopBMultiple" => self.for_loop_multiple(&name, eca),
+                "ForLoopVarMultiple" => self.for_loop_var_multiple(eca),
+                "ForForceMultiple" | "ForGroupMultiple" => self.for_callback_multiple(&name, eca),
+                _ => {
+                    if !eca.children().is_empty() {
+                        return Err(malformed(
+                            &self.trigger,
+                            format!("{name} has unexpected child ECAs"),
+                        ));
+                    }
+                    self.statement_at(&name, eca.params())
+                }
+            };
+        }
+        self.statement_at(&name, eca.params())
+    }
+
+    fn condition_eca(&mut self, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        self.descend()?;
+        let result = self.condition_eca_at(eca);
+        self.depth -= 1;
+        result
+    }
+
+    fn condition_eca_at(&mut self, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        let name = self.name(eca.name())?.to_string();
+        if eca.has_children_field() {
+            match name.as_str() {
+                "AndMultiple" => return self.compound_condition_multiple(&name, eca, false),
+                "OrMultiple" => return self.compound_condition_multiple(&name, eca, true),
+                _ if !eca.children().is_empty() => {
+                    return Err(malformed(
+                        &self.trigger,
+                        format!("{name} has unexpected child ECAs"),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        self.emit_call(&name, eca.params(), Kind::Condition, None)
+    }
+
     /// The statement for an action name with its parameters. Wrapped actions and
     /// branches take the same route, so no statement form escapes this dispatch.
-    fn statement(&mut self, name: &str, params: &[Param]) -> Result<String, LowerError> {
+    fn statement(&mut self, name: &str, params: ParamSlice<'_>) -> Result<String, LowerError> {
         self.descend()?;
         let result = self.statement_at(name, params);
         self.depth -= 1;
         result
     }
 
-    fn statement_at(&mut self, name: &str, params: &[Param]) -> Result<String, LowerError> {
+    fn statement_at(&mut self, name: &str, params: ParamSlice<'_>) -> Result<String, LowerError> {
         match name {
             "IfThenElse" => self.if_then_else(params),
-            "ForLoopA" | "ForLoopB" => self.for_loop(name, params),
+            "ForLoopA" | "ForLoopB" => {
+                self.definition(name, Kind::Action)?;
+                self.for_loop(name, params)
+            }
             "ForLoopVar" => {
                 self.definition(name, Kind::Action)?;
                 self.for_loop_var(params)
@@ -475,10 +905,10 @@ impl<'c> Lowerer<'c> {
                 Ok("return".into())
             }
             "CommentString" => {
-                let [comment] = params else {
+                let Some([comment]) = exact_params(params) else {
                     return Err(malformed(&self.trigger, "CommentString arity".into()));
                 };
-                if comment.kind != ParamKind::Str {
+                if comment.kind() != ParamKind::Str {
                     return Err(malformed(
                         &self.trigger,
                         "CommentString text that is not a string".into(),
@@ -486,7 +916,7 @@ impl<'c> Lowerer<'c> {
                 }
                 // Blizzard.j defines CommentString as a stub that does nothing, and the
                 // editor writes the same text as a `//` comment. Each line stays a comment.
-                let text = text(&comment.value, &self.trigger, "comment")?;
+                let text = text(comment.value(), &self.trigger, "comment")?;
                 Ok(text
                     .split(['\r', '\n'])
                     .map(|line| format!("// {line}"))
@@ -495,10 +925,10 @@ impl<'c> Lowerer<'c> {
             }
             "CustomScriptCode" => {
                 self.definition(name, Kind::Action)?;
-                let [code] = params else {
+                let Some([code]) = exact_params(params) else {
                     return Err(malformed(&self.trigger, "CustomScriptCode arity".into()));
                 };
-                if code.kind != ParamKind::Str {
+                if code.kind() != ParamKind::Str {
                     return Err(malformed(
                         &self.trigger,
                         "CustomScriptCode text that is not a string".into(),
@@ -506,14 +936,14 @@ impl<'c> Lowerer<'c> {
                 }
                 // The editor writes the authored code verbatim into the actions
                 // function, so the stored string is emitted as JASS unchanged.
-                let code = text(&code.value, &self.trigger, "custom script")?;
+                let code = text(code.value(), &self.trigger, "custom script")?;
                 Ok(code.to_string())
             }
             "SetVariable" => {
-                let [target, value] = params else {
+                let Some([target, value]) = exact_params(params) else {
                     return Err(malformed(&self.trigger, "SetVariable arity".into()));
                 };
-                if target.kind != ParamKind::Variable {
+                if target.kind() != ParamKind::Variable {
                     return Err(unsupported(
                         &self.trigger,
                         "SetVariable target that is not a variable",
@@ -531,17 +961,10 @@ impl<'c> Lowerer<'c> {
         }
     }
 
-    /// A call expression for an ECA. `leading` is the first argument the editor
-    /// supplies itself (the trigger handle, for an event).
-    fn call(&mut self, eca: &Eca, kind: Kind, leading: Option<&str>) -> Result<String, LowerError> {
-        let name = self.name(&eca.name)?.to_string();
-        self.emit_call(&name, &eca.params, kind, leading)
-    }
-
     fn emit_call(
         &mut self,
         name: &str,
-        params: &[Param],
+        params: ParamSlice<'_>,
         kind: Kind,
         leading: Option<&str>,
     ) -> Result<String, LowerError> {
@@ -559,7 +982,7 @@ impl<'c> Lowerer<'c> {
             );
         if is_operator {
             // The middle parameter is the operator's code text, written infix.
-            let [left, op, right] = params else {
+            let Some([left, op, right]) = exact_params(params) else {
                 return Err(malformed(&self.trigger, format!("{name} operator arity")));
             };
             let types = &definition.parameter_types;
@@ -612,8 +1035,8 @@ impl<'c> Lowerer<'c> {
     }
 
     /// The TriggerData type name of a declared variable.
-    fn variable_type(&self, param: &Param) -> Result<&'c str, LowerError> {
-        let name = identifier(&param.value, &self.trigger, "variable reference")?;
+    fn variable_type(&self, param: ParamRef<'_>) -> Result<&'c str, LowerError> {
+        let name = identifier(param.value(), &self.trigger, "variable reference")?;
         self.variables
             .get(name)
             .map(String::as_str)
@@ -623,17 +1046,54 @@ impl<'c> Lowerer<'c> {
     /// Lowers one parameter. `expected` is the TriggerData type the parameter
     /// takes (empty when none applies). The file stores numeric literals as
     /// string-kind values; they are written raw, and any other string is quoted.
-    fn expression(&mut self, param: &Param, expected: &str) -> Result<String, LowerError> {
+    fn expression(&mut self, param: ParamRef<'_>, expected: &str) -> Result<String, LowerError> {
         self.descend()?;
         let result = self.expression_at(param, expected);
         self.depth -= 1;
         result
     }
 
-    fn expression_at(&mut self, param: &Param, expected: &str) -> Result<String, LowerError> {
-        match param.kind {
+    /// Lowers an integer loop-bound parameter, rejecting non-integer string
+    /// literals and non-integer declared GUI variables.
+    fn int_expression(&mut self, param: ParamRef<'_>, owner: &str) -> Result<String, LowerError> {
+        self.descend()?;
+        let result = self.int_expression_at(param, owner);
+        self.depth -= 1;
+        result
+    }
+
+    fn int_expression_at(
+        &mut self,
+        param: ParamRef<'_>,
+        owner: &str,
+    ) -> Result<String, LowerError> {
+        match param.kind() {
+            ParamKind::Str => {
+                let literal = text(param.value(), &self.trigger, "integer literal")?;
+                integer_text(literal)
+                    .ok_or_else(|| malformed(&self.trigger, format!("integer literal {literal:?}")))
+            }
+            ParamKind::Variable => {
+                let name = identifier(param.value(), &self.trigger, "variable reference")?;
+                if !name.starts_with("gg_") {
+                    let var_type = self.variable_type(param)?;
+                    if self.catalog.jass_type(var_type) != Some("integer") {
+                        return Err(unsupported(
+                            &self.trigger,
+                            &format!("{owner} bound that is not an integer variable"),
+                        ));
+                    }
+                }
+                self.expression_at(param, "integer")
+            }
+            _ => self.expression_at(param, "integer"),
+        }
+    }
+
+    fn expression_at(&mut self, param: ParamRef<'_>, expected: &str) -> Result<String, LowerError> {
+        match param.kind() {
             ParamKind::Preset => {
-                let key = text(&param.value, &self.trigger, "preset key")?;
+                let key = text(param.value(), &self.trigger, "preset key")?;
                 let code =
                     self.catalog
                         .preset_code(key)
@@ -649,7 +1109,7 @@ impl<'c> Lowerer<'c> {
                 Ok(code.trim_matches('"').to_string())
             }
             ParamKind::Variable => {
-                let name = identifier(&param.value, &self.trigger, "variable reference")?;
+                let name = identifier(param.value(), &self.trigger, "variable reference")?;
                 let base = if name.starts_with("gg_") {
                     name.to_string()
                 } else {
@@ -657,7 +1117,7 @@ impl<'c> Lowerer<'c> {
                     format!("{VARIABLE_PREFIX}{name}")
                 };
                 if expected.starts_with("VarAsString") {
-                    if param.array_index.is_some() {
+                    if param.array_index().is_some() {
                         return Err(unsupported(
                             &self.trigger,
                             "array variable named as a string",
@@ -665,13 +1125,13 @@ impl<'c> Lowerer<'c> {
                     }
                     return Ok(format!("\"{base}\""));
                 }
-                match &param.array_index {
+                match param.array_index() {
                     Some(index) => Ok(format!("{base}[{}]", self.expression(index, "integer")?)),
                     None => Ok(base),
                 }
             }
             ParamKind::Str => {
-                let literal = text(&param.value, &self.trigger, "string")?;
+                let literal = text(param.value(), &self.trigger, "string")?;
                 match self.catalog.jass_type(expected) {
                     Some("integer" | "real") => self.number_literal(literal),
                     Some("boolean") if matches!(literal, "true" | "false") => {
@@ -685,13 +1145,13 @@ impl<'c> Lowerer<'c> {
                 }
             }
             ParamKind::Function => {
-                if param.array_index.is_some() {
+                if param.array_index().is_some() {
                     return Err(malformed(
                         &self.trigger,
                         "array index on a function parameter".into(),
                     ));
                 }
-                let sub = param.sub.as_ref().ok_or_else(|| {
+                let sub = param.sub().ok_or_else(|| {
                     malformed(
                         &self.trigger,
                         "function parameter without a sub-record".into(),
@@ -702,16 +1162,20 @@ impl<'c> Lowerer<'c> {
         }
     }
 
-    fn function_parameter(&mut self, sub: &Sub, expected: &str) -> Result<String, LowerError> {
-        let name = self.name(&sub.name)?.to_string();
+    fn function_parameter(
+        &mut self,
+        sub: SubRef<'_>,
+        expected: &str,
+    ) -> Result<String, LowerError> {
+        let name = self.name(sub.name)?.to_string();
         match sub.kind {
             SubKind::NestedCall => {
                 let kind = self.resolve(&name, [Kind::Call, Kind::Condition])?;
-                self.emit_call(&name, &sub.params, kind, None)
+                self.emit_call(&name, sub.params, kind, None)
             }
             SubKind::WrappedCondition => {
                 let kind = self.resolve(&name, [Kind::Condition, Kind::Call])?;
-                let expression = self.emit_call(&name, &sub.params, kind, None)?;
+                let expression = self.emit_call(&name, sub.params, kind, None)?;
                 let function = self.wrapper('C', "boolean", &format!("return {expression}"));
                 // A boolcall parameter takes the boolean value; a boolexpr takes a condition handle.
                 if expected == "boolcall" {
@@ -721,22 +1185,148 @@ impl<'c> Lowerer<'c> {
                 }
             }
             SubKind::WrappedAction => {
-                let statement = self.statement(&name, &sub.params)?;
+                let statement = self.statement(&name, sub.params)?;
                 let function = self.wrapper('A', "nothing", &statement);
                 Ok(format!("function {function}"))
             }
         }
     }
 
+    /// `AndMultiple` or `OrMultiple`: all children in group 0 are conditions,
+    /// lowered into a boolean wrapper function called as `Trig_<id>_FuncNNNC()`.
+    fn compound_condition_multiple(
+        &mut self,
+        name: &str,
+        eca: EcaRef<'_>,
+        is_or: bool,
+    ) -> Result<String, LowerError> {
+        self.definition(name, Kind::Condition)?;
+        if !eca.params().is_empty() {
+            return Err(malformed(&self.trigger, format!("{name} arity")));
+        }
+        let body = self.condition_children_body(name, eca.children(), 0, is_or)?;
+        let function = self.wrapper('C', "boolean", &body);
+        Ok(format!("{function}()"))
+    }
+
+    /// Builds the body of a boolean wrapper for a sequence of child conditions.
+    /// Nested condition wrappers are emitted before this function's caller so
+    /// every wrapper is declared before use.
+    fn condition_children_body(
+        &mut self,
+        parent_name: &str,
+        children: EcaSlice<'_>,
+        expected_group: u32,
+        is_or: bool,
+    ) -> Result<String, LowerError> {
+        let mut checks = String::new();
+        for child in children.iter() {
+            if child.group() != Some(expected_group) {
+                return Err(malformed(
+                    &self.trigger,
+                    format!(
+                        "{parent_name} child ECA has unexpected group {:?}",
+                        child.group()
+                    ),
+                ));
+            }
+            if child.kind() != EcaKind::Condition {
+                return Err(malformed(
+                    &self.trigger,
+                    format!("{parent_name} child ECA must be a condition"),
+                ));
+            }
+            if !child.is_enabled() {
+                continue;
+            }
+            let expression = self.condition_eca(child)?;
+            if is_or {
+                let _ = write!(
+                    checks,
+                    "if ({expression}) then\n{INDENT}return true\nendif\n"
+                );
+            } else {
+                let _ = write!(
+                    checks,
+                    "if (not {expression}) then\n{INDENT}return false\nendif\n"
+                );
+            }
+        }
+        checks.push_str(if is_or { "return false" } else { "return true" });
+        Ok(checks)
+    }
+
+    /// `IfThenElseMultiple`: group 0 holds conditions wrapped into a boolean
+    /// function, group 1 holds THEN actions, and group 2 holds ELSE actions.
+    fn if_then_else_multiple(&mut self, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        self.definition("IfThenElseMultiple", Kind::Action)?;
+        if !eca.params().is_empty() {
+            return Err(malformed(&self.trigger, "IfThenElseMultiple arity".into()));
+        }
+        let mut conds = Vec::new();
+        let mut then_actions = Vec::new();
+        let mut else_actions = Vec::new();
+        for child in eca.children().iter() {
+            match (child.group(), child.kind()) {
+                (Some(0), EcaKind::Condition) => {
+                    if child.is_enabled() {
+                        conds.push(child);
+                    }
+                }
+                (Some(1), EcaKind::Action) => {
+                    if child.is_enabled() {
+                        then_actions.push(child);
+                    }
+                }
+                (Some(2), EcaKind::Action) => {
+                    if child.is_enabled() {
+                        else_actions.push(child);
+                    }
+                }
+                (group, kind) => {
+                    return Err(malformed(
+                        &self.trigger,
+                        format!(
+                            "IfThenElseMultiple child ECA has invalid group {group:?} / kind {kind:?}"
+                        ),
+                    ));
+                }
+            }
+        }
+        let mut cond_body = String::new();
+        for child in conds {
+            let expression = self.condition_eca(child)?;
+            let _ = write!(
+                cond_body,
+                "if (not {expression}) then\n{INDENT}return false\nendif\n"
+            );
+        }
+        cond_body.push_str("return true");
+        let cond_fn = self.wrapper('C', "boolean", &cond_body);
+
+        let mut out = format!("if ({cond_fn}()) then\n");
+        for child in then_actions {
+            let stmt = self.action_eca(child)?;
+            push_indented(&mut out, &stmt);
+        }
+        out.push_str("else\n");
+        for child in else_actions {
+            let stmt = self.action_eca(child)?;
+            push_indented(&mut out, &stmt);
+        }
+        out.push_str("endif");
+        Ok(out)
+    }
+
     /// `IfThenElse` with a wrapped condition and one wrapped action per branch. The
     /// condition is a boolean wrapper called from the `if`, as the editor writes it.
-    fn if_then_else(&mut self, params: &[Param]) -> Result<String, LowerError> {
-        let [condition, then_branch, else_branch] = params else {
+    fn if_then_else(&mut self, params: ParamSlice<'_>) -> Result<String, LowerError> {
+        let Some([condition, then_branch, else_branch]) = exact_params(params) else {
             return Err(malformed(&self.trigger, "IfThenElse arity".into()));
         };
-        let sub = match condition.sub.as_ref() {
+        let sub = match condition.sub() {
             Some(sub)
-                if condition.kind == ParamKind::Function
+                if condition.kind() == ParamKind::Function
                     && sub.kind == SubKind::WrappedCondition =>
             {
                 sub
@@ -748,41 +1338,106 @@ impl<'c> Lowerer<'c> {
                 ));
             }
         };
-        let name = self.name(&sub.name)?.to_string();
+        let name = self.name(sub.name)?.to_string();
         let kind = self.resolve(&name, [Kind::Condition, Kind::Call])?;
-        let expression = self.emit_call(&name, &sub.params, kind, None)?;
+        let expression = self.emit_call(&name, sub.params, kind, None)?;
         let function = self.wrapper('C', "boolean", &format!("return {expression}"));
         let then_statement = self.branch(then_branch)?;
         let else_statement = self.branch(else_branch)?;
-        Ok(format!(
-            "if ({function}()) then\n{INDENT}{then_statement}\nelse\n{INDENT}{else_statement}\nendif"
-        ))
+        let mut out = format!("if ({function}()) then\n");
+        push_indented(&mut out, &then_statement);
+        out.push_str("else\n");
+        push_indented(&mut out, &else_statement);
+        out.push_str("endif");
+        Ok(out)
+    }
+
+    fn loop_letter(name: &str) -> Result<&'static str, LowerError> {
+        match name {
+            "ForLoopA" | "ForLoopAMultiple" => Ok("A"),
+            "ForLoopB" | "ForLoopBMultiple" => Ok("B"),
+            _ => Err(malformed(name, format!("unknown loop action {name:?}"))),
+        }
+    }
+
+    fn action_children(
+        &mut self,
+        parent_name: &str,
+        children: EcaSlice<'_>,
+    ) -> Result<Vec<String>, LowerError> {
+        let mut stmts = Vec::new();
+        for child in children.iter() {
+            if child.group() != Some(0) {
+                return Err(malformed(
+                    &self.trigger,
+                    format!(
+                        "{parent_name} child ECA has unexpected group {:?}",
+                        child.group()
+                    ),
+                ));
+            }
+            if child.kind() != EcaKind::Action {
+                return Err(malformed(
+                    &self.trigger,
+                    format!("{parent_name} child ECA must be an action"),
+                ));
+            }
+            if !child.is_enabled() {
+                continue;
+            }
+            stmts.push(self.action_eca(child)?);
+        }
+        Ok(stmts)
     }
 
     /// `ForLoopA` or `ForLoopB`: the index and end globals come from Blizzard.j,
     /// and the body statement reads the index through its own nested call.
-    fn for_loop(&mut self, name: &str, params: &[Param]) -> Result<String, LowerError> {
-        let [start, end, body] = params else {
+    fn for_loop(&mut self, name: &str, params: ParamSlice<'_>) -> Result<String, LowerError> {
+        let Some([start, end, body]) = exact_params(params) else {
             return Err(malformed(&self.trigger, format!("{name} arity")));
         };
-        let letter = &name["ForLoop".len()..];
+        let letter = Self::loop_letter(name)?;
         let index = format!("bj_forLoop{letter}Index");
         let end_index = format!("bj_forLoop{letter}IndexEnd");
-        let start = self.expression(start, "integer")?;
-        let end = self.expression(end, "integer")?;
+        let start = self.int_expression(start, name)?;
+        let end = self.int_expression(end, name)?;
         let body = self.branch(body)?;
-        Ok(format!(
-            "set {index} = {start}\nset {end_index} = {end}\nloop\n{INDENT}exitwhen {index} > {end_index}\n{INDENT}{body}\n{INDENT}set {index} = {index} + 1\nendloop"
-        ))
+        let mut out = format!("set {index} = {start}\nset {end_index} = {end}\nloop\n");
+        let _ = writeln!(out, "{INDENT}exitwhen {index} > {end_index}");
+        push_indented(&mut out, &body);
+        let _ = write!(out, "{INDENT}set {index} = {index} + 1\nendloop");
+        Ok(out)
+    }
+
+    /// `ForLoopAMultiple` or `ForLoopBMultiple`: same `bj_forLoop*Index` /
+    /// `bj_forLoop*IndexEnd` loop frame with group-0 child actions in the body.
+    fn for_loop_multiple(&mut self, name: &str, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        self.definition(name, Kind::Action)?;
+        let Some([start, end]) = exact_params(eca.params()) else {
+            return Err(malformed(&self.trigger, format!("{name} arity")));
+        };
+        let letter = Self::loop_letter(name)?;
+        let index = format!("bj_forLoop{letter}Index");
+        let end_index = format!("bj_forLoop{letter}IndexEnd");
+        let start = self.int_expression(start, name)?;
+        let end = self.int_expression(end, name)?;
+        let body_stmts = self.action_children(name, eca.children())?;
+        let mut out = format!("set {index} = {start}\nset {end_index} = {end}\nloop\n");
+        let _ = writeln!(out, "{INDENT}exitwhen {index} > {end_index}");
+        for stmt in body_stmts {
+            push_indented(&mut out, &stmt);
+        }
+        let _ = write!(out, "{INDENT}set {index} = {index} + 1\nendloop");
+        Ok(out)
     }
 
     /// `ForLoopVar`: the index is the GUI integer variable. The end value stays
     /// in the `exitwhen`, unlike `ForLoopA`, which stores it in `bj_forLoopAIndexEnd`.
-    fn for_loop_var(&mut self, params: &[Param]) -> Result<String, LowerError> {
-        let [index_param, start, end, body] = params else {
+    fn for_loop_var(&mut self, params: ParamSlice<'_>) -> Result<String, LowerError> {
+        let Some([index_param, start, end, body]) = exact_params(params) else {
             return Err(malformed(&self.trigger, "ForLoopVar arity".into()));
         };
-        if index_param.kind != ParamKind::Variable {
+        if index_param.kind() != ParamKind::Variable {
             return Err(unsupported(
                 &self.trigger,
                 "ForLoopVar index that is not a variable",
@@ -795,12 +1450,75 @@ impl<'c> Lowerer<'c> {
             ));
         }
         let index = self.expression(index_param, "integer")?;
-        let start = self.expression(start, "integer")?;
-        let end = self.expression(end, "integer")?;
+        let start = self.int_expression(start, "ForLoopVar")?;
+        let end = self.int_expression(end, "ForLoopVar")?;
         let body = self.branch(body)?;
-        Ok(format!(
-            "set {index} = {start}\nloop\n{INDENT}exitwhen {index} > {end}\n{INDENT}{body}\n{INDENT}set {index} = {index} + 1\nendloop"
-        ))
+        let mut out = format!("set {index} = {start}\nloop\n");
+        let _ = writeln!(out, "{INDENT}exitwhen {index} > {end}");
+        push_indented(&mut out, &body);
+        let _ = write!(out, "{INDENT}set {index} = {index} + 1\nendloop");
+        Ok(out)
+    }
+
+    /// `ForLoopVarMultiple`: same declared-integer loop frame as `ForLoopVar`,
+    /// with group-0 child actions in the body.
+    fn for_loop_var_multiple(&mut self, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        self.definition("ForLoopVarMultiple", Kind::Action)?;
+        let Some([index_param, start, end]) = exact_params(eca.params()) else {
+            return Err(malformed(&self.trigger, "ForLoopVarMultiple arity".into()));
+        };
+        if index_param.kind() != ParamKind::Variable {
+            return Err(unsupported(
+                &self.trigger,
+                "ForLoopVarMultiple index that is not a variable",
+            ));
+        }
+        if self.variable_type(index_param)? != "integer" {
+            return Err(unsupported(
+                &self.trigger,
+                "ForLoopVarMultiple index that is not an integer variable",
+            ));
+        }
+        let index = self.expression(index_param, "integer")?;
+        let start = self.int_expression(start, "ForLoopVarMultiple")?;
+        let end = self.int_expression(end, "ForLoopVarMultiple")?;
+        let body_stmts = self.action_children("ForLoopVarMultiple", eca.children())?;
+        let mut out = format!("set {index} = {start}\nloop\n");
+        let _ = writeln!(out, "{INDENT}exitwhen {index} > {end}");
+        for stmt in body_stmts {
+            push_indented(&mut out, &stmt);
+        }
+        let _ = write!(out, "{INDENT}set {index} = {index} + 1\nendloop");
+        Ok(out)
+    }
+
+    /// `ForForceMultiple` or `ForGroupMultiple`: lowers group-0 child actions into
+    /// a `Trig_<id>_FuncNNNA` callback wrapper and emits a call to the callee
+    /// derived from `Catalog` (either the action's own `ScriptName` alias or its
+    /// single-action counterpart `ForForce` / `ForGroup`).
+    fn for_callback_multiple(&mut self, name: &str, eca: EcaRef<'_>) -> Result<String, LowerError> {
+        let def = self.definition(name, Kind::Action)?;
+        let Some([target]) = exact_params(eca.params()) else {
+            return Err(malformed(&self.trigger, format!("{name} arity")));
+        };
+        if def.parameter_types.len() != 1 {
+            return Err(malformed(&self.trigger, format!("{name} arity")));
+        }
+        let callee = if let Some(alias) = def.script_name.as_deref() {
+            alias
+        } else {
+            let base = name
+                .strip_suffix("Multiple")
+                .ok_or_else(|| malformed(&self.trigger, format!("unexpected action {name:?}")))?;
+            let base_def = self.definition(base, Kind::Action)?;
+            base_def.script_name.as_deref().unwrap_or(&base_def.name)
+        };
+        let expected = def.parameter_types[0].as_str();
+        let target_expr = self.expression(target, expected)?;
+        let body_stmts = self.action_children(name, eca.children())?;
+        let body = body_stmts.join("\n");
+        let callback = self.wrapper('A', "nothing", &body);
+        Ok(format!("call {callee}({target_expr}, function {callback})"))
     }
 
     /// A numeric literal: a decimal, or an object code written bare or quoted.
@@ -810,13 +1528,13 @@ impl<'c> Lowerer<'c> {
     }
 
     /// The single wrapped action an `IfThenElse` branch holds.
-    fn branch(&mut self, param: &Param) -> Result<String, LowerError> {
-        match param.sub.as_ref() {
+    fn branch(&mut self, param: ParamRef<'_>) -> Result<String, LowerError> {
+        match param.sub() {
             Some(sub)
-                if param.kind == ParamKind::Function && sub.kind == SubKind::WrappedAction =>
+                if param.kind() == ParamKind::Function && sub.kind == SubKind::WrappedAction =>
             {
-                let name = self.name(&sub.name)?.to_string();
-                self.statement(&name, &sub.params)
+                let name = self.name(sub.name)?.to_string();
+                self.statement(&name, sub.params)
             }
             _ => Err(unsupported(
                 &self.trigger,
