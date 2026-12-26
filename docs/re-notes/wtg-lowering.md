@@ -142,26 +142,79 @@ It does not cover timers firing, condition evaluation, or the native game.
 
 ## Refused (named, whole map)
 
-- Editor-expanded forms with no source in the shipped corpus: `AndMultiple`,
-  `OrMultiple`, `IfThenElseMultiple`, `ForLoopAMultiple`, `ForLoopBMultiple`,
-  `ForLoopVarMultiple`, `ForForceMultiple`, `ForGroupMultiple`.
-  Probe counts over the 44 shipped maps are 0 for each.
-- `CustomScriptCode` is now lowered: its stored string is emitted verbatim as
-  JASS into the actions function, mirroring `CommentString`'s text handling.
-  No shipped map contains it (probe count 0), so this is a synthetic-coverage
-  slice rather than a verified campaign change.
+- In **version 4** (`lower`): the eight editor-expanded `*Multiple` forms
+  (`AndMultiple`, `OrMultiple`, `IfThenElseMultiple`, `ForLoopAMultiple`,
+  `ForLoopBMultiple`, `ForLoopVarMultiple`, `ForForceMultiple`,
+  `ForGroupMultiple`), because version-4 `Eca` records carry no `child_ecas`.
+  Probe counts over the 44 shipped v4 maps are 0 for each. Any call-shaped
+  occurrence (inside a parameter `Sub`, or `AndMultiple`/`OrMultiple` in an
+  action slot) is also refused in both v4 and v7, as is call-shaped
+  `ForLoopVar`.
+- `CustomScriptCode` is lowered verbatim as JASS into the actions function,
+  mirroring `CommentString`'s text handling. No shipped map contains it (probe
+  count 0), so this is synthetic coverage only.
 - Run-on-initialization triggers: 0 occurrences in the shipped maps.
 - Initially-off custom-text triggers (no shipped case; the editor text would decide).
-- `MapInitializationEvent` combined with other events.
-- Trigger names that collide after sanitizing.
+- `MapInitializationEvent` combined with other enabled events.
+- Trigger names that are empty/whitespace-only or collide after sanitizing.
 - An initialized array variable (no shipped case).
 - A declared name that is not a JASS identifier.
-- Nesting deeper than 64 (`NESTING_LIMIT`), which bounds the recursion.
+- Non-integer string literals (such as `"2.5"`, `"+5"`, `"1e2"`) or non-integer
+  declared GUI variables as loop bounds, and invalid `InitGlobals` literals
+  (non-finite reals such as `"NaN"`/`"inf"`, non-integer integers, invalid
+  booleans).
+- Nesting deeper than 64 (`NESTING_LIMIT`), which bounds recursion across both
+  expressions and v7 child ECAs.
+
+## Version 7 (`lower_v7`)
+
+`pcx_trig::lower::lower_v7(&wtg_v7::WtgV7, &Wct, &Catalog)` shares the lowering
+core with `lower` via borrowed v4/v7 views (`pcx_trig::wtg_v7` is now exported
+from the crate root). Version-7 comment triggers (`is_comment != 0`) are skipped
+in globals, functions, `InitCustomTriggers`, and `RunInitializationTriggers`.
+WCT<->WTG alignment (`blocks.len() == triggers.len()`, `is_custom` matching
+non-empty WCT text, zero ECAs on custom-text triggers) is enforced before
+lowering.
+
+The eight version-7 multi-action and compound-condition forms are lowered from
+`child_ecas`:
+
+- `AndMultiple` / `OrMultiple` (condition ECAs, group 0 conditions only):
+  emitted as `Trig_<id>_FuncNNNC()` boolean wrappers with
+  `if (not ...) then return false endif ... return true` /
+  `if (...) then return true endif ... return false` (empty emits `return true`
+  / `return false`).
+- `IfThenElseMultiple` (group 0 conditions, group 1 THEN actions, group 2 ELSE
+  actions): boolean condition wrapper plus `if (Trig_<id>_FuncNNNC()) then ...
+  else ... endif`, preserving order within each branch even when groups are
+  interleaved.
+- `ForLoopAMultiple` / `ForLoopBMultiple` (group 0 actions): `bj_forLoopAIndex`
+  / `bj_forLoopAIndexEnd` and `bj_forLoopBIndex` / `bj_forLoopBIndexEnd` loops
+  with strict integer bound checks.
+- `ForLoopVarMultiple` (group 0 actions): declared integer variable index
+  (including array elements) with end value directly in `exitwhen`; non-variable
+  and non-integer indices are refused.
+- `ForForceMultiple` / `ForGroupMultiple` (group 0 actions): callback wrapper
+  `Trig_<id>_FuncNNNA` emitted before the caller, with callee name and
+  expected parameter type derived strictly from `Catalog` (the action's own
+  `ScriptName` alias if authored, else its single-action counterpart `ForForce`
+  / `ForGroup`'s `ScriptName` or name; `UnknownDefinition` if neither exists).
+
+Malformed child group/kind combinations are refused even when the child ECA is
+disabled; valid disabled child ECAs are omitted from the emitted JASS. Nested
+wrappers are emitted strictly before any function that references them.
+Synthetic tests in `crates/pcx-trig/tests/lower_wtg_v7.rs` verify exact JASS
+output, wrapper ordering, `pcx_script::lex` + `pcx_script::parse_script`
+roundtrips, and refusals.
 
 ## Not verified
 
 - Athena and community GUI maps: no Athena or community `.w3x` is present in the local
   assets (`find` finds only a system icon). Not verified.
+- No shipped version-7 `war3map.wtg` fixture is present in this checkout; `lower_v7`
+  and the eight `*Multiple` constructs are verified by synthetic roundtrip tests only,
+  not against a compiled TFT `war3map.j` differential.
+- Version-7 `InitGlobals` array-size loops remain unimplemented (no v7 fixture).
 - Native runtime equivalence beyond the recording-host test.
 - Init order (see residual).
 
@@ -171,6 +224,11 @@ It does not cover timers firing, condition evaluation, or the native game.
 - Follow-up: WCT custom text, JASS string escaping via `pcx_script::Esc`,
   nesting bound, `pcx_play::editor_triggers`, and the VM comparison test. Evidence:
   the Legacy install's `war3map.j` and `war3map.wct` for the cited maps (local only).
+- 2026-12-25: exported `pcx_trig::wtg_v7`, added `lower_v7` lowering for the eight
+  `*Multiple` constructs, tightened loop-bound and `InitGlobals` literal validation,
+  added `wtg_v7` minimum-wire-size count checks and exact error offsets, and added
+  synthetic `pcx_script` lex/parse roundtrip tests (`crates/pcx-trig/tests/lower_wtg_v7.rs`).
+  Evidence: synthetic fixtures only; no shipped v7 fixture available locally.
 
 ## Editor source and runtime differential (added)
 

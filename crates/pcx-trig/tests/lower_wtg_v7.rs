@@ -30,6 +30,7 @@ OperatorAdd=0,ArithmeticOperator,\"+\",WESTRING_ADD
 OperatorEqual=0,ComparisonOperator,\"==\",WESTRING_EQ
 [TriggerEvents]
 MapInitializationEvent=0,nothing
+TriggerRegisterTimerEventSingle=0,real
 [TriggerConditions]
 OperatorCompareInteger=0,integer,ComparisonOperator,integer
 AndMultiple=1,nothing
@@ -39,6 +40,9 @@ DoNothing=0,nothing
 DisplayTextToPlayer=0,player,string
 SetVariable=0,AnyGlobal,Null
 ReturnAction=0,nothing
+CommentString=0,scriptcode
+CustomScriptCode=1,scriptcode
+IfThenElse=0,boolexpr,code,code
 IfThenElseMultiple=1,nothing
 ForLoopA=0,integer,integer,code
 ForLoopB=0,integer,integer,code
@@ -1047,4 +1051,186 @@ fn malformed_and_non_integer_inputs_are_strictly_refused() {
         lower_v7(&parsed, &wct, &cat).unwrap_err(),
         LowerError::Malformed { context, .. } if context == "war3map.wct"
     ));
+}
+
+#[test]
+fn v7_single_action_forms_comment_custom_script_and_map_init_parity() {
+    let cat = catalog();
+    let vars = [
+        var_v7("Count", "integer", false, Some("3")),
+        var_v7("Title", "string", false, None),
+        var_v7("Flag", "boolean", false, None),
+    ];
+    let map_init = TrigV7::new(
+        "Init",
+        vec![
+            eca_v7(0, None, "MapInitializationEvent", true, vec![], vec![]),
+            top_action(
+                "IfThenElse",
+                true,
+                vec![
+                    call(1, "OperatorCompareInteger", cmp_count("3")),
+                    call(
+                        2,
+                        "CustomScriptCode",
+                        vec![string_lit("call DoNothing()\nset udg_Count = 4")],
+                    ),
+                    call(2, "CommentString", vec![string_lit("alt branch")]),
+                ],
+                vec![],
+            ),
+            top_action(
+                "ForLoopA",
+                true,
+                vec![
+                    string_lit("1"),
+                    string_lit("2"),
+                    call(2, "DoNothing", vec![]),
+                ],
+                vec![],
+            ),
+        ],
+    );
+    let mut off_init = TrigV7::new(
+        "OffInit",
+        vec![eca_v7(
+            0,
+            None,
+            "MapInitializationEvent",
+            true,
+            vec![],
+            vec![],
+        )],
+    );
+    off_init.initially_off = true;
+    // Disabled MapInitializationEvent combined with another enabled event is allowed.
+    let disabled_map_init = TrigV7::new(
+        "MixedOk",
+        vec![
+            eca_v7(0, None, "MapInitializationEvent", false, vec![], vec![]),
+            eca_v7(
+                0,
+                None,
+                "TriggerRegisterTimerEventSingle",
+                true,
+                vec![string_lit("1.0")],
+                vec![],
+            ),
+        ],
+    );
+    let jass = lower_ok(
+        &wtg_v7_bytes(&vars, &[map_init, off_init, disabled_map_init]),
+        &cat,
+    );
+    assert_wrappers_declared_before_use(&jass);
+    assert!(jass.contains("set udg_Count = 3\n"), "{jass}");
+    assert!(jass.contains("set udg_Title = \"\"\n"), "{jass}");
+    assert!(jass.contains("set udg_Flag = false\n"), "{jass}");
+    assert!(jass.contains("// alt branch\n"), "{jass}");
+    assert!(
+        jass.contains("        call DoNothing()\n        set udg_Count = 4\n"),
+        "{jass}"
+    );
+    assert!(
+        jass.contains(
+            "function RunInitializationTriggers takes nothing returns nothing\n    call ConditionalTriggerExecute(gg_trg_Init)\nendfunction\n"
+        ),
+        "{jass}"
+    );
+    let init_trig = jass.split("function InitTrig_Init ").nth(1).unwrap();
+    let init_trig = init_trig.split("endfunction").next().unwrap();
+    assert!(!init_trig.contains("TriggerRegister"), "{init_trig}");
+    assert!(
+        jass.contains("call TriggerRegisterTimerEventSingle(gg_trg_MixedOk, 1.0)\n"),
+        "{jass}"
+    );
+
+    // Enabled MapInitializationEvent combined with another enabled event is refused.
+    let mixed_bad = TrigV7::new(
+        "MixedBad",
+        vec![
+            eca_v7(0, None, "MapInitializationEvent", true, vec![], vec![]),
+            eca_v7(
+                0,
+                None,
+                "TriggerRegisterTimerEventSingle",
+                true,
+                vec![string_lit("1.0")],
+                vec![],
+            ),
+        ],
+    );
+    assert_eq!(
+        lower_with_catalog(&wtg_v7_bytes(&[], &[mixed_bad]), &cat).unwrap_err(),
+        LowerError::Unsupported {
+            context: "MixedBad".into(),
+            construct: "map initialization combined with other events".into(),
+        }
+    );
+}
+
+#[test]
+fn init_globals_trigger_ids_and_and_multiple_nesting_refusals() {
+    let cat = catalog();
+
+    // Non-integer integer initializer, invalid boolean initializer, and non-finite reals are refused.
+    for (ty, val, expected_reason) in [
+        ("integer", "2.5", "integer initial value \"2.5\""),
+        ("integer", "+1", "integer initial value \"+1\""),
+        ("real", "NaN", "numeric initial value \"NaN\""),
+        ("real", "inf", "numeric initial value \"inf\""),
+        ("boolean", "maybe", "boolean initial value \"maybe\""),
+    ] {
+        let vars = [var_v7("V", ty, false, Some(val))];
+        let err = lower_with_catalog(&wtg_v7_bytes(&vars, &[]), &cat).unwrap_err();
+        assert_eq!(
+            err,
+            LowerError::Malformed {
+                context: "variable V".into(),
+                reason: expected_reason.into(),
+            }
+        );
+    }
+
+    // Empty / whitespace-only trigger names are refused rather than emitting `gg_trg_`.
+    for bad_name in ["", "   "] {
+        let trig = TrigV7::new(bad_name, vec![]);
+        assert!(matches!(
+            lower_with_catalog(&wtg_v7_bytes(&[], &[trig]), &cat).unwrap_err(),
+            LowerError::Malformed { reason, .. } if reason.contains("empty JASS identifier")
+        ));
+    }
+
+    // Sanitized trigger name collisions are refused, while a comment trigger with the same name is ignored.
+    let mut comment_same = TrigV7::new("A B", vec![]);
+    comment_same.is_comment = true;
+    let first = TrigV7::new("A B", vec![]);
+    assert!(lower_ok(&wtg_v7_bytes(&[], &[comment_same, first]), &cat).contains("gg_trg_A_B"));
+
+    let a = TrigV7::new("A B", vec![]);
+    let b = TrigV7::new("A_B", vec![]);
+    assert_eq!(
+        lower_with_catalog(&wtg_v7_bytes(&[], &[a, b]), &cat).unwrap_err(),
+        LowerError::Unsupported {
+            context: "A_B".into(),
+            construct: "trigger names that collide after sanitizing".into(),
+        }
+    );
+
+    // Nested AndMultiple past NESTING_LIMIT (64) is refused.
+    let mut node = child_cond(0, "AndMultiple", true, vec![], vec![]);
+    for _ in 0..70 {
+        node = child_cond(0, "AndMultiple", true, vec![], vec![node]);
+    }
+    let deep = TrigV7::new(
+        "DeepAnd",
+        vec![top_cond("AndMultiple", true, vec![], vec![node])],
+    );
+    assert_eq!(
+        lower_with_catalog(&wtg_v7_bytes(&[], &[deep]), &cat).unwrap_err(),
+        LowerError::Malformed {
+            context: "DeepAnd".into(),
+            reason: "nesting deeper than 64".into(),
+        }
+    );
 }

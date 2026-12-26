@@ -118,3 +118,40 @@ fn preserves_child_eca() {
     assert_eq!(w.triggers()[0].ecas[0].child_ecas[0].group, Some(1));
     assert_eq!(w.canonical_bytes(), b);
 }
+
+#[test]
+fn oversized_counts_are_refused_without_allocating() {
+    // Declared category count of u32::MAX on a 12-byte buffer.
+    let mut cats = Vec::new();
+    cats.extend_from_slice(b"WTG!");
+    cats.extend_from_slice(&7u32.to_le_bytes());
+    cats.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert!(matches!(
+        wtg_v7::WtgV7::parse(&cats, &arity()),
+        Err(wtg_v7::Error::Truncated {
+            what: "categories",
+            ..
+        })
+    ));
+
+    // Declared child ECA count exceeding remaining bytes.
+    let mut child = base();
+    let n = child.len();
+    child[n - 4..n].copy_from_slice(&100u32.to_le_bytes());
+    assert!(matches!(
+        wtg_v7::WtgV7::parse(&child, &arity()),
+        Err(wtg_v7::Error::Truncated {
+            what: "child ECAs",
+            ..
+        })
+    ));
+
+    // BadEcaKind reports the offset of the kind word itself.
+    let mut bad_kind = base();
+    let pos = bad_kind.windows(9).position(|w| w == b"DoNothing").unwrap() - 4;
+    bad_kind[pos..pos + 4].copy_from_slice(&99u32.to_le_bytes());
+    assert!(matches!(
+        wtg_v7::WtgV7::parse(&bad_kind, &arity()),
+        Err(wtg_v7::Error::BadEcaKind { got: 99, at }) if at == pos
+    ));
+}

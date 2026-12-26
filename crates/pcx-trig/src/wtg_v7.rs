@@ -43,30 +43,60 @@ pub enum Error {
 
 fn ru32(data: &[u8], p: &mut usize, what: &'static str) -> Result<u32, Error> {
     let start = *p;
-    let bytes = data.get(start..start + 4).ok_or(Error::Truncated {
+    let end = start.checked_add(4).ok_or(Error::Truncated {
         what,
         at: start,
         need: 4,
-        have: data.len(),
+        have: data.len().saturating_sub(start),
+    })?;
+    let bytes = data.get(start..end).ok_or(Error::Truncated {
+        what,
+        at: start,
+        need: 4,
+        have: data.len().saturating_sub(start),
     })?;
     let mut b = [0u8; 4];
     b.copy_from_slice(bytes);
-    *p = start + 4;
+    *p = end;
     Ok(u32::from_le_bytes(b))
+}
+
+/// Minimum wire size checks reject impossible declared counts before allocation.
+fn check_count(
+    data: &[u8],
+    p: usize,
+    count: usize,
+    min_record_bytes: usize,
+    what: &'static str,
+) -> Result<(), Error> {
+    let have = data.len().saturating_sub(p);
+    let max_records = have / min_record_bytes;
+    if count > max_records {
+        return Err(Error::Truncated {
+            what,
+            at: p,
+            need: count.saturating_mul(min_record_bytes),
+            have,
+        });
+    }
+    Ok(())
 }
 
 fn rcstr(data: &[u8], p: &mut usize, what: &'static str) -> Result<Vec<u8>, Error> {
     let start = *p;
-    let end = data[start..]
-        .iter()
-        .position(|&x| x == 0)
-        .ok_or(Error::Truncated {
-            what,
-            at: start,
-            need: 1,
-            have: data.len() - start,
-        })?;
-    let bytes = data[start..start + end].to_vec();
+    let tail = data.get(start..).ok_or(Error::Truncated {
+        what,
+        at: start,
+        need: 1,
+        have: 0,
+    })?;
+    let end = tail.iter().position(|&x| x == 0).ok_or(Error::Truncated {
+        what,
+        at: start,
+        need: 1,
+        have: tail.len(),
+    })?;
+    let bytes = tail[..end].to_vec();
     *p = start + end + 1;
     Ok(bytes)
 }
@@ -240,7 +270,8 @@ impl<'a> WtgV7<'a> {
             return Err(Error::BadVersion { got: version });
         }
         let cat_count = ru32(data, &mut p, "category count")? as usize;
-        let mut categories = Vec::with_capacity(cat_count.min(1 << 16));
+        check_count(data, p, cat_count, 17, "categories")?;
+        let mut categories = Vec::with_capacity(cat_count);
         for _ in 0..cat_count {
             let id = ru32(data, &mut p, "category id")?;
             let name = rcstr(data, &mut p, "category name")?;
@@ -257,7 +288,8 @@ impl<'a> WtgV7<'a> {
         }
         let unknown_root = ru32(data, &mut p, "unknown root word")?;
         let var_count = ru32(data, &mut p, "variable count")? as usize;
-        let mut variables = Vec::with_capacity(var_count.min(1 << 16));
+        check_count(data, p, var_count, 19, "variables")?;
+        let mut variables = Vec::with_capacity(var_count);
         for _ in 0..var_count {
             let name = rcstr(data, &mut p, "variable name")?;
             let type_name = rcstr(data, &mut p, "variable type")?;
@@ -277,7 +309,8 @@ impl<'a> WtgV7<'a> {
             });
         }
         let trig_count = ru32(data, &mut p, "trigger count")? as usize;
-        let mut triggers = Vec::with_capacity(trig_count.min(1 << 16));
+        check_count(data, p, trig_count, 34, "triggers")?;
+        let mut triggers = Vec::with_capacity(trig_count);
         for _ in 0..trig_count {
             let name = rcstr(data, &mut p, "trigger name")?;
             let description = rcstr(data, &mut p, "trigger description")?;
@@ -289,7 +322,8 @@ impl<'a> WtgV7<'a> {
             let run_on_init = ru32(data, &mut p, "trigger run_on_init")?;
             let parent_id = ru32(data, &mut p, "trigger parent_id")?;
             let eca_count = ru32(data, &mut p, "ECA count")? as usize;
-            let mut ecas = Vec::with_capacity(eca_count.min(1 << 16));
+            check_count(data, p, eca_count, 17, "ECAs")?;
+            let mut ecas = Vec::with_capacity(eca_count);
             for _ in 0..eca_count {
                 ecas.push(read_eca(data, &mut p, arity, false, 0)?);
             }
@@ -403,10 +437,7 @@ fn read_eca(
         return Err(Error::NestingTooDeep { at });
     }
     let kind_word = ru32(data, p, "ECA kind")?;
-    let kind = EcaKind::of(kind_word).ok_or(Error::BadEcaKind {
-        got: kind_word,
-        at: *p,
-    })?;
+    let kind = EcaKind::of(kind_word).ok_or(Error::BadEcaKind { got: kind_word, at })?;
     let group = if child {
         Some(ru32(data, p, "ECA group")?)
     } else {
@@ -420,7 +451,8 @@ fn read_eca(
     let params = read_params(data, p, arity, n, depth)?;
     let child_branch = ru32(data, p, "ECA child_branch")?;
     let child_count = ru32(data, p, "ECA child count")? as usize;
-    let mut child_ecas = Vec::with_capacity(child_count.min(1 << 16));
+    check_count(data, *p, child_count, 21, "child ECAs")?;
+    let mut child_ecas = Vec::with_capacity(child_count);
     for _ in 0..child_count {
         child_ecas.push(read_eca(data, p, arity, true, depth + 1)?);
     }
@@ -442,7 +474,8 @@ fn read_params(
     n: usize,
     depth: usize,
 ) -> Result<Vec<Param>, Error> {
-    let mut out = Vec::with_capacity(n.min(1 << 12));
+    check_count(data, *p, n, 13, "parameters")?;
+    let mut out = Vec::with_capacity(n);
     for _ in 0..n {
         out.push(read_param(data, p, arity, depth)?);
     }
@@ -462,12 +495,13 @@ fn read_param(
     let type_word = ru32(data, p, "param type")? as i32;
     let kind = ParamKind::of(type_word).ok_or(Error::BadParamType { got: type_word, at })?;
     let value = rcstr(data, p, "param value")?;
+    let has_sub_at = *p;
     let has_sub_word = ru32(data, p, "has_sub")?;
     let has_sub = has_sub_word == 1;
     if has_sub_word != 0 && has_sub_word != 1 {
         return Err(Error::BadSubFlag {
             got: has_sub_word,
-            at,
+            at: has_sub_at,
         });
     }
     let sub = if has_sub {
@@ -475,12 +509,13 @@ fn read_param(
     } else {
         None
     };
+    let trailer_at = *p;
     let trailer = ru32(data, p, "param trailer")?;
     let array_index = if kind == ParamKind::Function {
         if trailer != 0 {
             return Err(Error::BadSubFlag {
                 got: trailer,
-                at: *p,
+                at: trailer_at,
             });
         }
         None
@@ -491,7 +526,7 @@ fn read_param(
     } else {
         return Err(Error::BadSubFlag {
             got: trailer,
-            at: *p,
+            at: trailer_at,
         });
     };
     Ok(Param {

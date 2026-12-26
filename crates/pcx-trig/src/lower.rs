@@ -455,7 +455,14 @@ fn lower_with_refs(
     let mut identifiers = BTreeSet::new();
     let mut trigger_globals = String::new();
     for trigger in triggers.iter().filter(|t| !t.is_comment) {
-        let id = trigger_id(text(trigger.name, "trigger", "trigger name")?);
+        let raw_name = text(trigger.name, "trigger", "trigger name")?;
+        let id = trigger_id(raw_name);
+        if id.is_empty() {
+            return Err(malformed(
+                raw_name,
+                "trigger name produces an empty JASS identifier".into(),
+            ));
+        }
         if !identifiers.insert(id.clone()) {
             return Err(unsupported(
                 &id,
@@ -609,8 +616,15 @@ fn initial_value(
         );
     }
     match jass_type {
-        "integer" | "real" => number_text(value)
+        "integer" => integer_text(value)
+            .ok_or_else(|| malformed(context, format!("integer initial value {value:?}"))),
+        "real" => number_text(value)
             .ok_or_else(|| malformed(context, format!("numeric initial value {value:?}"))),
+        "boolean" if matches!(value, "true" | "false") => Ok(value.to_string()),
+        "boolean" => Err(malformed(
+            context,
+            format!("boolean initial value {value:?}"),
+        )),
         "string" => Ok(string_text(value)),
         _ if value.is_empty() => Err(malformed(
             context,
@@ -620,9 +634,9 @@ fn initial_value(
     }
 }
 
-/// A numeric literal: a decimal, or an object code written bare or quoted.
+/// A numeric literal: a finite decimal, or an object code written bare or quoted.
 fn number_text(literal: &str) -> Option<String> {
-    if literal.parse::<f64>().is_ok() {
+    if literal.parse::<f64>().is_ok_and(f64::is_finite) {
         return Some(literal.to_string());
     }
     object_code_text(literal)
@@ -891,7 +905,10 @@ impl<'c> Lowerer<'c> {
 
     fn statement_at(&mut self, name: &str, params: ParamSlice<'_>) -> Result<String, LowerError> {
         match name {
-            "IfThenElse" => self.if_then_else(params),
+            "IfThenElse" => {
+                self.definition(name, Kind::Action)?;
+                self.if_then_else(params)
+            }
             "ForLoopA" | "ForLoopB" => {
                 self.definition(name, Kind::Action)?;
                 self.for_loop(name, params)
@@ -905,6 +922,7 @@ impl<'c> Lowerer<'c> {
                 Ok("return".into())
             }
             "CommentString" => {
+                self.definition(name, Kind::Action)?;
                 let Some([comment]) = exact_params(params) else {
                     return Err(malformed(&self.trigger, "CommentString arity".into()));
                 };
@@ -940,6 +958,7 @@ impl<'c> Lowerer<'c> {
                 Ok(code.to_string())
             }
             "SetVariable" => {
+                self.definition(name, Kind::Action)?;
                 let Some([target, value]) = exact_params(params) else {
                     return Err(malformed(&self.trigger, "SetVariable arity".into()));
                 };
