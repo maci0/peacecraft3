@@ -1,6 +1,8 @@
 //! Logical stationary turning. The physics queue and public orientation are separate phases.
 use crate::{script_numeric::NumericPolicy, script_random::real};
 
+#[path = "attack_timing_rules.rs"]
+pub mod attack_timing;
 #[path = "unit_heading_direction.rs"]
 pub mod direction;
 #[path = "unit_heading_power.rs"]

@@ -14,6 +14,8 @@ use super::{
     Entry, Error, EventSubject, ExecutedUnit, Failure, ObjectHost, VisionCapability, VisionState,
 };
 use crate::inventory_powerup::{AttributeBonus, Orb};
+use crate::script_random::real;
+use crate::unit_activity::heading::attack_timing;
 use pcx_objects::editor::misc::{ATTACK_TYPES, CombatRules, DEFENSE_TYPES};
 use pcx_objects::editor::{FieldSource, SlkId};
 use pcx_script::{HandleId, Value};
@@ -140,6 +142,9 @@ impl SplashTargets {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Combat {
     pub weapon: Option<Weapon>,
+    /// Current `CAbilityAttack+0x248` acquire range (initialized from `weapon.acquire`,
+    /// updated by accepted `SetUnitAcquireRange` overrides above `acquire_range_min`).
+    pub(crate) current_acquire: Option<f32>,
     pub armor: f32,
     pub defense: usize,
     pub target: Option<HandleId>,
@@ -155,6 +160,12 @@ pub struct Combat {
     pub ground_target: Option<[f32; 2]>,
     /// Game time at which the pending attack-ground swing releases its shot.
     pub(super) ground_swing: Option<f64>,
+    /// Next due game time for `CAbilityAttack` `0xd01c1` automatic acquisition scan.
+    pub(crate) next_acquire_scan_at: Option<f64>,
+    /// Mirrors `CAbilityAttack+0x20` bit `0x2000` (initial jittered `0xd01c1` pending).
+    pub(crate) initial_scan_pending: bool,
+    /// Due game time for `CAbilityAttack` `0xd01af` reaction delay after automatic acquisition.
+    pub(crate) reaction_ready_at: Option<f64>,
 }
 
 struct Missile {
@@ -184,6 +195,7 @@ struct DamageFailure {
 impl Combat {
     pub(super) fn replace_form_profile(&mut self, source: &Self) {
         self.weapon = source.weapon;
+        self.current_acquire = source.current_acquire;
         self.armor = source.armor;
         self.defense = source.defense;
     }
@@ -196,6 +208,12 @@ impl Combat {
         if let Some(release) = &mut self.ground_swing {
             *release += elapsed;
         }
+        if let Some(scan) = &mut self.next_acquire_scan_at {
+            *scan += elapsed;
+        }
+        if let Some(ready) = &mut self.reaction_ready_at {
+            *ready += elapsed;
+        }
     }
 }
 
@@ -203,6 +221,8 @@ pub(super) struct Rules {
     rules: CombatRules,
     /// `Misc/AttackHalfAngle` (radians), when admitted from profile data (`0xb1d929` -> `0x7ff310`).
     attack_half_angle: Option<f32>,
+    /// Full source-bound `CAbilityAttack` scan/reaction/acquire timing rules, when admitted.
+    attack_timing: Option<attack_timing::Rules>,
     attack_order: i32,
     /// The registered `attackground` order, when the selected registry has one.
     pub(super) ground_order: Option<i32>,
@@ -496,6 +516,7 @@ fn read_combat(d: &Definition) -> Result<Combat, String> {
     let enabled = enabled_value as i32;
     let weapon = weapon_for_mask(d, enabled)?;
     Ok(Combat {
+        current_acquire: weapon.map(|w| w.acquire),
         weapon,
         armor,
         defense,
@@ -508,6 +529,9 @@ fn read_combat(d: &Definition) -> Result<Combat, String> {
         attack_destination: None,
         ground_target: None,
         ground_swing: None,
+        next_acquire_scan_at: None,
+        initial_scan_pending: false,
+        reaction_ready_at: None,
     })
 }
 
@@ -802,6 +826,7 @@ impl ObjectHost {
         self.combat = Some(Rules {
             rules,
             attack_half_angle: None,
+            attack_timing: None,
             attack_order,
             ground_order: self
                 .order_registry
@@ -849,6 +874,58 @@ impl ObjectHost {
         })?;
         rules.attack_half_angle = Some(half_angle);
         Ok(())
+    }
+
+    /// Admits source-bound `CAbilityAttack` scan cadence, reaction delay, range buffer,
+    /// `AttackHalfAngle`, and acquire-range floor rules.
+    pub fn admit_attack_timing(&mut self, timing: attack_timing::Rules) -> Result<(), Error> {
+        let rules = self.combat.as_mut().ok_or_else(|| {
+            self.inner
+                .error(ORDER, Failure::UnitState("combat must be admitted first"))
+        })?;
+        rules.attack_half_angle = Some(timing.attack_half_angle);
+        rules.attack_timing = Some(timing);
+        Ok(())
+    }
+
+    /// Native `SetUnitAcquireRange` (`0x4aaf50` -> `0x69c940` -> `0xb22c70`): updates
+    /// `Combat::current_acquire` only when the unit has an active weapon and `requested`
+    /// is strictly greater than the image-decoded `acquire_range_min` (`50.0` in 1.29.2.9231).
+    /// Returns `Ok(true)` if updated, `Ok(false)` on a native no-op.
+    pub fn apply_native_acquire_range(
+        &mut self,
+        unit: HandleId,
+        requested: f32,
+    ) -> Result<bool, Error> {
+        let min_acquire = self
+            .combat
+            .as_ref()
+            .and_then(|r| r.attack_timing)
+            .ok_or_else(|| {
+                self.inner.error(
+                    "SetUnitAcquireRange",
+                    Failure::UnitState("attack timing rules must be admitted first"),
+                )
+            })?
+            .acquire_range_min;
+        if !requested.is_finite() || requested <= min_acquire {
+            return Ok(false);
+        }
+        match self.inner.entry_mut(unit)? {
+            Entry::Unit { record } => {
+                if let Some(combat) = record.combat.as_mut()
+                    && combat.weapon.is_some()
+                {
+                    combat.current_acquire = Some(requested);
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            Entry::RemovedUnit { .. } => Ok(false),
+            _ => Err(self
+                .inner
+                .error("SetUnitAcquireRange", Failure::WrongFamily)),
+        }
     }
 
     /// Same player, or an effective passive alliance from the caster's owner.
@@ -1284,6 +1361,7 @@ impl ObjectHost {
             combat.attack_destination = None;
             combat.ground_target = None;
             combat.ground_swing = None;
+            combat.reaction_ready_at = None;
         }
     }
 
@@ -1663,6 +1741,7 @@ impl ObjectHost {
                 let combat = record.combat.as_mut().expect("live combat");
                 combat.target = Some(target);
                 combat.target_order_issued = true;
+                combat.reaction_ready_at = None;
                 if let Some(activity) = &mut record.activity {
                     activity.release_hold();
                 }
@@ -1787,6 +1866,7 @@ impl ObjectHost {
             combat.target = None;
             combat.target_order_issued = false;
             combat.swing = None;
+            combat.reaction_ready_at = None;
             if let Some(vitals) = &mut record.vitals {
                 vitals.life = 0.0;
             }
@@ -2292,10 +2372,21 @@ impl ObjectHost {
                 .activity
                 .as_ref()
                 .is_some_and(|a| a.moving() || a.following());
+            let movable = record.activity.as_ref().is_none_or(|a| a.movable());
             let held = record.activity.as_ref().is_some_and(|a| a.held());
+            // Native 0xb20dc0..0xb20e15: effective acquire range is current_acquire (+0x248),
+            // clamped down to weapon.range whenever !CanMove(1, 0).
+            let base_acquire = combat.current_acquire.unwrap_or(weapon.acquire);
+            let effective_acquire = if movable {
+                base_acquire
+            } else {
+                base_acquire.min(weapon.range)
+            };
             let destination = combat.attack_destination;
             let previous_target = combat.target;
             let owner = record.owner;
+            let next_acquire_scan_at = combat.next_acquire_scan_at;
+            let initial_scan_pending = combat.initial_scan_pending;
             let resume = previous_target.is_some()
                 || record
                     .activity
@@ -2303,9 +2394,49 @@ impl ObjectHost {
                     .and_then(|a| a.destination())
                     .is_some_and(|p| Some(p) != destination);
             let mut target = previous_target.filter(|t| self.weapon_target(*t).is_some());
-            let searching = target.is_none()
+            let timing = self.combat.as_ref().and_then(|r| r.attack_timing);
+            let scan_due = if let Some(timing) = timing {
+                match next_acquire_scan_at {
+                    None => {
+                        // Native 0xb191e0 / 0xb192ad: initial 0xd01c1 delay = idle_scan_period * SecondaryReal(ch=2).
+                        let draw =
+                            self.draw_random_secondary_real(timing.initial_scan_channel, name)?;
+                        let delay = f32::from_bits(
+                            real::mul(timing.idle_scan_period.to_bits(), draw.to_bits()).map_err(
+                                |e| self.inner.error(name, Failure::UnitActivity(e.to_string())),
+                            )?,
+                        );
+                        let due = now + f64::from(delay);
+                        if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
+                            let combat = record.combat.as_mut().expect("combat");
+                            combat.next_acquire_scan_at = Some(due);
+                            combat.initial_scan_pending = true;
+                        }
+                        now >= due
+                    }
+                    Some(due) if now >= due => {
+                        // Native 0xb1c51a..0xb1c564: clear 0x2000 and reschedule fixed idle/engaged period.
+                        let period = if target.is_some() {
+                            timing.engaged_scan_period
+                        } else {
+                            timing.idle_scan_period
+                        };
+                        if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
+                            let combat = record.combat.as_mut().expect("combat");
+                            combat.initial_scan_pending = false;
+                            combat.next_acquire_scan_at = Some(now + f64::from(period));
+                        }
+                        true
+                    }
+                    Some(_) => false,
+                }
+            } else {
+                true
+            };
+            let searching = scan_due
+                && target.is_none()
                 && (idle || destination.is_some())
-                && (held || weapon.acquire > 0.0);
+                && (held || effective_acquire > 0.0);
             let vision_gate = if searching {
                 match self.vision_capability() {
                     VisionCapability::Unadmitted => None,
@@ -2318,21 +2449,21 @@ impl ObjectHost {
             } else {
                 None
             };
-            if target.is_none() && (idle || destination.is_some()) {
+            if scan_due && target.is_none() && (idle || destination.is_some()) {
                 #[cfg(feature = "profile-cpu")]
                 let _acquisition =
                     tracing::info_span!(target: "pcx_cpu", "combat.acquisition").entered();
                 if held {
                     target =
                         self.hold_position_target(unit, weapon.range, name, &units, vision_gate)?;
-                } else if weapon.acquire > 0.0 {
+                } else if effective_acquire > 0.0 {
                     let mut candidates = Vec::new();
                     for &(id, _) in &units {
                         if let Some(candidate) = self.acquisition_candidate(
                             unit,
                             owner,
                             position,
-                            weapon.acquire,
+                            effective_acquire,
                             id,
                             vision_gate,
                         )? {
@@ -2358,13 +2489,39 @@ impl ObjectHost {
                     }
                 }
             }
-            if target != combat.target {
+            if target != previous_target {
+                let reaction_ready_at = if target.is_some()
+                    && let Some(timing) = timing
+                    && timing.reaction_delay > 0.0
+                {
+                    // Native 0xd0163 -> 0xb25220: delay = Misc/ReactionDelay * SecondaryReal(ch=9).
+                    let draw =
+                        self.draw_random_secondary_real(timing.reaction_delay_channel, name)?;
+                    let delay = f32::from_bits(
+                        real::mul(timing.reaction_delay.to_bits(), draw.to_bits()).map_err(
+                            |e| self.inner.error(name, Failure::UnitActivity(e.to_string())),
+                        )?,
+                    );
+                    Some(now + f64::from(delay))
+                } else {
+                    None
+                };
                 self.clear_combat_target(unit);
                 if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
                     let combat = record.combat.as_mut().expect("combat");
                     combat.target = target;
                     combat.target_order_issued = false;
                     combat.attack_destination = destination;
+                    combat.reaction_ready_at = reaction_ready_at;
+                    // Native 0xb18f20/0xb24f40: losing target schedules idle rearm delay when 0x2000 is clear.
+                    if target.is_none()
+                        && previous_target.is_some()
+                        && !initial_scan_pending
+                        && let Some(timing) = timing
+                    {
+                        combat.next_acquire_scan_at =
+                            Some(now + f64::from(timing.idle_rearm_delay));
+                    }
                 }
                 if let Some(acquired) = target {
                     self.record_combat(|h| {
@@ -2388,6 +2545,21 @@ impl ObjectHost {
                 }
                 continue;
             };
+            // Native 0xb25220 / 0xb226f0: wait until 0xd01af ReactionDelay expires before attacking.
+            if let Some(ready) = self
+                .executed_unit(unit)?
+                .combat
+                .as_ref()
+                .expect("combat")
+                .reaction_ready_at
+            {
+                if now < ready {
+                    continue;
+                }
+                if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
+                    record.combat.as_mut().expect("combat").reaction_ready_at = None;
+                }
+            }
             let weapon = self.weapon_against(unit, weapon, target)?;
             let target_position = self
                 .live(target)

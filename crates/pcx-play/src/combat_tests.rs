@@ -6409,3 +6409,219 @@ native SetUnitPosition takes unit u, real x, real y returns nothing\n",
         "EVENT_UNIT_ATTACKED must fire when swing begins after turning into AttackHalfAngle"
     );
 }
+
+#[test]
+fn attack_timing_initial_scan_and_reaction_delay_gate_auto_acquisition_only() {
+    let mut fields = armed("100", "normal");
+    fields.retain(|(id, _)| id != b"W005");
+    fields.push(column(
+        b"W005",
+        SlkId::UnitWeapons,
+        "acquire",
+        FieldKind::Real,
+        "300",
+    ));
+    let (mut vm, a, b) = open(&fields);
+    vm.call("listen", &[]).unwrap();
+    let h = &mut vm.host().inner;
+    let timing = crate::unit_activity::heading::attack_timing::Rules {
+        idle_scan_period: 0.5,
+        engaged_scan_period: 1.0,
+        idle_rearm_delay: 0.05,
+        range_motion_buffer: 100.0,
+        acquire_range_min: 75.0,
+        initial_scan_channel: 0,
+        reaction_delay_channel: 1,
+        attack_half_angle: 0.5,
+        reaction_delay: 0.4,
+    };
+    h.admit_attack_timing(timing).unwrap();
+
+    // At t = 0.0, initial 0xd01c1 scan rolls SecondaryReal(ch=0) and schedules due > 0.0.
+    h.test_advance_combat().unwrap();
+    let scan_due = h
+        .executed_unit(a)
+        .unwrap()
+        .combat
+        .as_ref()
+        .unwrap()
+        .next_acquire_scan_at
+        .expect("initial scan scheduled");
+    assert!(scan_due > 0.0 && scan_due <= 0.5, "scan_due={scan_due}");
+    assert!(
+        h.executed_unit(a)
+            .unwrap()
+            .combat
+            .as_ref()
+            .unwrap()
+            .target
+            .is_none()
+    );
+    assert!(h.test_swing(a).is_none());
+
+    // Advance just past scan_due: auto-acquisition picks B and arms 0xd01af reaction_ready_at.
+    let at_scan = scan_due + 0.001;
+    h.set_timer_game_time(at_scan).unwrap();
+    h.test_advance_combat().unwrap();
+    let combat = h.executed_unit(a).unwrap().combat.as_ref().unwrap();
+    assert_eq!(combat.target, Some(b));
+    let react_due = combat.reaction_ready_at.expect("reaction delay armed");
+    assert!(
+        react_due > at_scan && react_due <= at_scan + 0.4,
+        "react_due={react_due} at_scan={at_scan}"
+    );
+    assert!(h.test_swing(a).is_none());
+    assert!(h.take_fired_event().is_none());
+
+    // Advance past react_due: reaction clears, swing starts, and EVENT_UNIT_ATTACKED fires.
+    h.set_timer_game_time(react_due + 0.001).unwrap();
+    h.test_advance_combat().unwrap();
+    assert!(h.test_swing(a).is_some());
+    assert!(h.take_fired_event().is_some());
+
+    // Explicit IssueTargetOrder("attack") skips ReactionDelay (0xd0163) and swings immediately.
+    let (mut vm2, a2, b2) = open(&fields);
+    vm2.call("listen", &[]).unwrap();
+    let h2 = &mut vm2.host().inner;
+    h2.admit_attack_timing(timing).unwrap();
+    assert_eq!(
+        h2.native(
+            "IssueTargetOrder",
+            &[
+                Value::Handle(a2),
+                Value::Str("alpha".into()),
+                Value::Handle(b2)
+            ]
+        )
+        .unwrap(),
+        Value::Bool(true)
+    );
+    h2.test_advance_combat().unwrap();
+    assert!(
+        h2.executed_unit(a2)
+            .unwrap()
+            .combat
+            .as_ref()
+            .unwrap()
+            .reaction_ready_at
+            .is_none()
+    );
+    assert!(h2.test_swing(a2).is_some());
+    assert!(h2.take_fired_event().is_some());
+}
+
+#[test]
+fn immobile_unit_clamps_effective_acquire_range_to_weapon_range() {
+    let mut fields = armed("64", "normal");
+    fields.retain(|(id, _)| id != b"W005" && id != b"U003");
+    fields.push(column(
+        b"W005",
+        SlkId::UnitWeapons,
+        "acquire",
+        FieldKind::Real,
+        "500",
+    ));
+    fields.push(column(
+        b"U003",
+        SlkId::UnitData,
+        "movetp",
+        FieldKind::Token,
+        "none",
+    ));
+    let (mut vm, a, b) = open(&fields);
+    let h = &mut vm.host().inner;
+    // Place B at distance 200: inside acquire (500) but outside weapon range (64).
+    h.range_test_position(a, Some([0.0, 0.0]));
+    h.range_test_position(b, Some([200.0, 0.0]));
+    h.test_advance_combat().unwrap();
+    assert!(
+        h.executed_unit(a)
+            .unwrap()
+            .combat
+            .as_ref()
+            .unwrap()
+            .target
+            .is_none(),
+        "immobile unit must clamp acquire range to weapon range (0xb20dc0..0xb20e15)"
+    );
+    // Move B within weapon range (60 <= 64): now acquires cleanly.
+    h.range_test_position(b, Some([60.0, 0.0]));
+    h.test_advance_combat().unwrap();
+    assert_eq!(
+        h.executed_unit(a).unwrap().combat.as_ref().unwrap().target,
+        Some(b)
+    );
+}
+
+#[test]
+fn apply_native_acquire_range_enforces_decoded_floor_and_updates_acquisition() {
+    let mut fields = armed("64", "normal");
+    fields.retain(|(id, _)| id != b"W005");
+    fields.push(column(
+        b"W005",
+        SlkId::UnitWeapons,
+        "acquire",
+        FieldKind::Real,
+        "100",
+    ));
+    let (mut vm, a, b) = open(&fields);
+    let h = &mut vm.host().inner;
+    let timing = crate::unit_activity::heading::attack_timing::Rules {
+        idle_scan_period: 0.5,
+        engaged_scan_period: 1.0,
+        idle_rearm_delay: 0.05,
+        range_motion_buffer: 100.0,
+        acquire_range_min: 75.0,
+        initial_scan_channel: 0,
+        reaction_delay_channel: 1,
+        attack_half_angle: 0.5,
+        reaction_delay: 0.0,
+    };
+    h.admit_attack_timing(timing).unwrap();
+
+    // Requests <= decoded floor (75.0) or non-finite are native no-ops (0x69c950).
+    for ignored in [0.0, -12.5, 75.0, f32::NAN, f32::INFINITY] {
+        assert!(!h.apply_native_acquire_range(a, ignored).unwrap());
+    }
+    assert_eq!(
+        h.executed_unit(a)
+            .unwrap()
+            .combat
+            .as_ref()
+            .unwrap()
+            .current_acquire,
+        Some(100.0)
+    );
+
+    // Accepted override > 75.0 updates current_acquire and survives subsequent <= floor requests.
+    assert!(h.apply_native_acquire_range(a, 300.0).unwrap());
+    assert!(!h.apply_native_acquire_range(a, 0.0).unwrap());
+    assert_eq!(
+        h.executed_unit(a)
+            .unwrap()
+            .combat
+            .as_ref()
+            .unwrap()
+            .current_acquire,
+        Some(300.0)
+    );
+
+    // Enemy at distance 250 is now acquired once the initial scan expires.
+    h.range_test_position(a, Some([0.0, 0.0]));
+    h.range_test_position(b, Some([250.0, 0.0]));
+    h.test_advance_combat().unwrap();
+    let due = h
+        .executed_unit(a)
+        .unwrap()
+        .combat
+        .as_ref()
+        .unwrap()
+        .next_acquire_scan_at
+        .unwrap();
+    h.set_timer_game_time(due + 0.001).unwrap();
+    h.test_advance_combat().unwrap();
+    assert_eq!(
+        h.executed_unit(a).unwrap().combat.as_ref().unwrap().target,
+        Some(b)
+    );
+}
