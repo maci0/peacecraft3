@@ -5,7 +5,7 @@ const SIGN: u32 = 1 << 31;
 const FRACTION: u32 = (1 << 23) - 1;
 const HIDDEN: u32 = 1 << 23;
 const EXPONENT: u32 = 0xff << 23;
-const BIAS: u32 = 127 << 23;
+const BIAS: i32 = 127;
 /// Immediate the reviewed reciprocal adds to its table value (`0x9a1d4c`).
 const RECIPROCAL_BIAS: u32 = 0x7e80_0000;
 
@@ -100,7 +100,11 @@ pub fn add(left: u32, right: u32) -> Result<u32, MathError> {
     } else {
         magnitude << -shift
     };
-    let encoded_exponent = ((exponent as i32 + shift - 1) as u32).wrapping_shl(23);
+    let result_exponent = exponent as i32 + shift - 1;
+    if !(1..=254).contains(&result_exponent) {
+        return Err(MathError::Unsupported);
+    }
+    let encoded_exponent = (result_exponent as u32) << 23;
     checked((if sum < 0 { SIGN } else { 0 }) | encoded_exponent | (mantissa & FRACTION))
 }
 
@@ -115,20 +119,23 @@ pub fn mul(left: u32, right: u32) -> Result<u32, MathError> {
     let sign = (left ^ right) & SIGN;
     let lm = left & FRACTION;
     let rm = right & FRACTION;
-    let exponent = le.wrapping_sub(BIAS).wrapping_add(re);
-    if (exponent.wrapping_sub(HIDDEN) as i32) < 0 {
+    let unbiased = (le >> 23) as i32 + (re >> 23) as i32 - BIAS;
+    if unbiased <= 0 {
         return Ok(0);
     }
-    let bits = if lm == 0 || rm == 0 {
-        exponent | lm | rm | sign
+    let (result_exponent, mantissa) = if lm == 0 || rm == 0 {
+        (unbiased, lm | rm)
     } else {
         let product = u64::from((lm | HIDDEN) << 8) * u64::from((rm | HIDDEN) << 8);
         let high = (product >> 32) as u32;
         let normalization = high >> 31;
         let mantissa = (high >> normalization >> 7) & FRACTION;
-        exponent.wrapping_add(normalization << 23) | mantissa | sign
+        (unbiased + normalization as i32, mantissa)
     };
-    checked(bits)
+    if result_exponent >= 255 {
+        return Err(MathError::Unsupported);
+    }
+    checked(sign | ((result_exponent as u32) << 23) | mantissa)
 }
 
 /// Integer part of a normal real, truncated toward zero (the reviewed conversion at `0x9a07b0`).
@@ -157,6 +164,9 @@ pub fn truncate(bits: u32) -> Result<i32, MathError> {
 /// interpolated by the low thirteen. `table` holds the image's 1025 entries.
 pub fn reciprocal(bits: u32, table: &[u32]) -> Result<u32, MathError> {
     checked(bits)?;
+    if bits & EXPONENT == 0 {
+        return Err(MathError::Unsupported);
+    }
     let index = ((bits & FRACTION) >> 13) as usize;
     let (Some(&entry), Some(&next)) = (table.get(index), table.get(index + 1)) else {
         return Err(MathError::Unsupported);
@@ -314,6 +324,12 @@ mod tests {
             reciprocal(f32::INFINITY.to_bits(), &table),
             Err(MathError::Unsupported)
         );
+        for zero in [0.0f32, -0.0] {
+            assert_eq!(
+                reciprocal(zero.to_bits(), &table),
+                Err(MathError::Unsupported)
+            );
+        }
     }
 
     #[test]
@@ -323,5 +339,48 @@ mod tests {
             assert_eq!(add(1.0_f32.to_bits(), bits), Err(MathError::Unsupported));
             assert_eq!(mul(bits, 1.0_f32.to_bits()), Err(MathError::Unsupported));
         }
+    }
+
+    #[test]
+    fn addition_underflow_and_multiplication_overflow_refuse_without_exponent_wrap() {
+        // Cancellation of tiny normal operands underflows below normal exponent 1.
+        assert_eq!(
+            add(0x0080_0002, SIGN | 0x0080_0000),
+            Err(MathError::Unsupported)
+        );
+        assert_eq!(
+            add(0x00c0_0000, SIGN | 0x0080_0000),
+            Err(MathError::Unsupported)
+        );
+        assert_eq!(
+            add(f32::MAX.to_bits(), f32::MAX.to_bits()),
+            Err(MathError::Unsupported)
+        );
+        // Overflow in multiplication refuses rather than wrapping into zero or signed zero.
+        for (left, right) in [
+            (2.0_f32.powi(64), 2.0_f32.powi(64)),
+            (2.0_f32.powi(65), 2.0_f32.powi(64)),
+            (2.0_f32.powi(100), 2.0_f32.powi(100)),
+            (f32::MAX, f32::MAX),
+            (1.5 * 2.0_f32.powi(64), 1.5 * 2.0_f32.powi(63)),
+        ] {
+            assert_eq!(
+                mul(left.to_bits(), right.to_bits()),
+                Err(MathError::Unsupported),
+                "{left} * {right}"
+            );
+        }
+        // Genuine underflow still flushes to zero as in the selected multiply helper.
+        assert_eq!(
+            mul(f32::MIN_POSITIVE.to_bits(), f32::MIN_POSITIVE.to_bits()),
+            Ok(0)
+        );
+        assert_eq!(
+            mul(
+                (1.5 * 2.0_f32.powi(-64)).to_bits(),
+                (1.5 * 2.0_f32.powi(-63)).to_bits(),
+            ),
+            Ok(0)
+        );
     }
 }
