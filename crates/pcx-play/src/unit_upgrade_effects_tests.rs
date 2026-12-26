@@ -817,7 +817,37 @@ fn rhpr_applies_to_existing_and_new_units_and_refuses_negative_rate() {
             (code(b"Qbdr"), vec![slot(1, b"rhpr", -1000.0, 0.0)]),
         ],
     );
-    let (mut vm, unit, _) = open_with(table, "Qreg,Qbdr");
+    let mut fields = armed("64", "normal");
+    set(&mut fields, b"H001", UNIT_LIFE);
+    set(&mut fields, b"H002", UNIT_MANA);
+    set(&mut fields, b"H003", UNIT_START_MANA);
+    set(&mut fields, b"H008", "always");
+    fields.push(column(
+        b"U002",
+        SlkId::UnitBalance,
+        "upgrades",
+        FieldKind::Token,
+        "Qreg,Qbdr",
+    ));
+    let (mut vm, unit, _) = open_fixture_with(
+        &fields,
+        None,
+        rules(),
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    let h = &mut vm.host().inner;
+    let ctx = Arc::clone(h.player_context().unwrap());
+    h.admit_upgrade_research(
+        &ctx,
+        crate::upgrade_research::fixture_with_effects(&ctx.sources.catalog, table),
+    )
+    .unwrap();
     let player = owner(&mut vm, unit);
     let base = vm
         .host()
