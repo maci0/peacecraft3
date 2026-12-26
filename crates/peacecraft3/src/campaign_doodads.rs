@@ -149,12 +149,12 @@ pub(super) fn project<'a>(
                 assets,
                 (&mut queries.visibility, &mut queries.transforms),
                 input.terrain,
-                (
-                    input.sun.map(|sun| (sun, input.parameters)),
-                    input.view,
-                    input.camera_rotation,
+                super::UpdateContext {
+                    light: input.sun.map(|sun| (sun, input.parameters)),
+                    view: input.view,
+                    camera_rotation: input.camera_rotation,
                     fog_tint,
-                ),
+                },
             ) {
                 state.last_error = Some(format!("doodad {id}: {error}"));
             }

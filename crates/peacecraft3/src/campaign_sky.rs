@@ -408,12 +408,12 @@ fn show(
             assets,
             (&mut queries.visibility, &mut queries.transforms),
             input.terrain,
-            (
-                sun.as_ref().map(|sun| (sun, input.parameters)),
-                None,
-                None,
-                [1.0; 3],
-            ),
+            super::UpdateContext {
+                light: sun.as_ref().map(|sun| (sun, input.parameters)),
+                view: None,
+                camera_rotation: None,
+                fog_tint: [1.0; 3],
+            },
         )
     {
         state.last_error = Some(format!("sky: {error}"));
