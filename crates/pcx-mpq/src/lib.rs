@@ -1120,11 +1120,9 @@ mod tests {
     ];
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn opens_every_shipped_archive_with_consistent_tables() {
-        let Some(dir) = app_dir() else {
-            eprintln!("skipping: no extracted install");
-            return;
-        };
+        let dir = app_dir().expect("requires local WC3 install under wc3/game/app");
         for (name, blocks, hashes) in EXPECTED {
             let a = MpqArchive::open(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(a.block_entries().len(), *blocks, "{name} block count");
@@ -1166,20 +1164,20 @@ mod tests {
 
     /// The primary target: the Battle.net legacy build, 1.29b.
     ///
-    /// Skipped silently when the install is absent, but present it must be
+    /// Requires `PEACECRAFT3_LEGACY_DIR` pointing at a 1.29b install; it must be
     /// recognised *and* all five of its archives must be found — a case-only
     /// spelling difference would otherwise open just one.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn identifies_the_legacy_129_build() {
-        let Ok(extra) = std::env::var("PEACECRAFT3_LEGACY_DIR") else {
-            eprintln!("skipping: PEACECRAFT3_LEGACY_DIR unset");
-            return;
-        };
+        let extra = std::env::var("PEACECRAFT3_LEGACY_DIR")
+            .expect("requires PEACECRAFT3_LEGACY_DIR pointing to a local WC3 1.29b install");
         let dir = std::path::Path::new(&extra);
-        if !dir.join("War3.mpq").is_file() {
-            eprintln!("skipping: no legacy install at {}", dir.display());
-            return;
-        }
+        assert!(
+            dir.join("War3.mpq").is_file(),
+            "no legacy install at {}",
+            dir.display()
+        );
         let mut install = Install::open(dir).unwrap_or_else(|e| panic!("{dir:?}: {e}"));
         assert_eq!(
             install.version,
@@ -1627,14 +1625,12 @@ mod memory_tests {
     /// filesystem to `seek`. If the two paths can drift, the wasm build is a
     /// different program from the desktop one.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn an_in_memory_archive_matches_a_file_backed_one() {
-        let Some(dir) = std::env::var_os("PEACECRAFT3_LEGACY_DIR")
+        let dir = std::env::var_os("PEACECRAFT3_LEGACY_DIR")
             .map(PathBuf::from)
             .filter(|d| d.is_dir())
-        else {
-            eprintln!("skipping: no install");
-            return;
-        };
+            .expect("requires PEACECRAFT3_LEGACY_DIR pointing to a local WC3 install");
         let path = dir.join("War3.mpq");
         let bytes = std::fs::read(&path).expect("read the archive");
 

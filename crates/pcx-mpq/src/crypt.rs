@@ -143,18 +143,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn decrypts_known_war3_block_table_head() {
         // Ground truth from the shipped archive: war3.mpq block entry 0 is
         // pos=0x20, compSize=0xC5B, size=0xAF46, flags=0x80000200.
-        let Some(dir) = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(|p| p.parent())
             .map(|p| p.join("wc3/game/app/war3.mpq"))
             .filter(|p| p.is_file())
-        else {
-            eprintln!("skipping: no extracted install");
-            return;
-        };
+            .expect("requires local WC3 install with wc3/game/app/war3.mpq");
         let t = build_table();
         let bytes = std::fs::read(dir).unwrap();
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());

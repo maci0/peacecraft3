@@ -204,7 +204,13 @@ fn decompress_sector_in(
         // one marker and one literal per final byte. Zero markers emit at
         // least one remaining byte, including a capped terminal run.
         let capacity = sparse_stage_capacity(out.len())?;
-        let mut intermediate = vec![0; capacity];
+        let mut intermediate = Vec::new();
+        intermediate.try_reserve_exact(capacity).map_err(|_| {
+            PayloadError::SparseStageCapacity {
+                output_capacity: out.len(),
+            }
+        })?;
+        intermediate.resize(capacity, 0);
         let produced = decompress_stage(
             scratch,
             COMPRESSION_ZLIB,
@@ -258,7 +264,10 @@ fn decompress_sector_in(
         if index + 1 == stages.len() {
             return decompress_stage(scratch, *stage, &input, out, table);
         }
-        let mut next = vec![0; out.len()];
+        let mut next = Vec::new();
+        next.try_reserve_exact(out.len())
+            .map_err(|_| PayloadError::Io(std::io::Error::from(std::io::ErrorKind::OutOfMemory)))?;
+        next.resize(out.len(), 0);
         let produced = decompress_stage(scratch, *stage, &input, &mut next, table)?;
         next.truncate(produced);
         input = next;
@@ -325,6 +334,9 @@ fn decompress_adpcm(
     channels: usize,
     tables: &crate::huffman::AdpcmTables,
 ) -> Result<usize, PayloadError> {
+    if tables.steps.is_empty() || tables.index_adjust.len() < 32 {
+        return Err(PayloadError::Adpcm);
+    }
     let header_size = 2 + channels * 2;
     if body.len() < header_size {
         return Err(PayloadError::Adpcm);
@@ -334,11 +346,10 @@ fn decompress_adpcm(
     let mut samples = [0i32; 2];
     let mut written = 0;
     let emit = |value: i32, written: &mut usize, out: &mut [u8]| {
-        let target = out
-            .get_mut(*written..*written + 2)
-            .ok_or(PayloadError::Adpcm)?;
+        let end = written.checked_add(2).ok_or(PayloadError::Adpcm)?;
+        let target = out.get_mut(*written..end).ok_or(PayloadError::Adpcm)?;
         target.copy_from_slice(&(value as i16).to_le_bytes());
-        *written += 2;
+        *written = end;
         Ok::<_, PayloadError>(())
     };
     for (channel, sample) in body[2..header_size].as_chunks::<2>().0.iter().enumerate() {
@@ -472,7 +483,6 @@ pub fn decode_block_with_huffman(
             produced: 0,
         });
     }
-    let mut out = Vec::with_capacity(file_size as usize);
     let encrypted = block_flags & flags::ENCRYPTED != 0;
 
     if block_flags & flags::SINGLE_UNIT != 0 {
@@ -484,7 +494,11 @@ pub fn decode_block_with_huffman(
         if (block_flags & flags::COMPRESS != 0 || block_flags & flags::IMPLODE != 0)
             && buf.len() != file_size as usize
         {
-            let mut plain = vec![0u8; file_size as usize];
+            let mut plain = Vec::new();
+            plain.try_reserve_exact(file_size as usize).map_err(|_| {
+                PayloadError::Io(std::io::Error::from(std::io::ErrorKind::OutOfMemory))
+            })?;
+            plain.resize(file_size as usize, 0);
             let n = decompress_payload(
                 &mut Scratch::default(),
                 &buf,
@@ -517,8 +531,17 @@ pub fn decode_block_with_huffman(
     // reading a table where there is none yields offsets that point past the end
     // of the packed data, which is how most of `war3.mpq` fails.
     let has_offset_table = block_flags & (flags::COMPRESS | flags::IMPLODE) != 0;
+    let table_bytes = if has_offset_table {
+        nsec.checked_add(1)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(PayloadError::SizeMismatch {
+                file_size: file_size as usize,
+                produced: 0,
+            })?
+    } else {
+        0
+    };
     let offsets: Vec<u32> = if has_offset_table {
-        let table_bytes = (nsec + 1) * 4;
         if raw.len() < table_bytes {
             return Err(PayloadError::SizeMismatch {
                 file_size: file_size as usize,
@@ -539,17 +562,20 @@ pub fn decode_block_with_huffman(
         // The final synthetic offset must not run past the packed data: a
         // stored block's last sector is short, and `cs` is usually not a
         // multiple of the sector size.
+        let raw_cap = u32::try_from(raw.len()).unwrap_or(u32::MAX);
         (0..=nsec)
-            .map(|i| (i as u32).saturating_mul(sector_size).min(raw.len() as u32))
+            .map(|i| (i as u32).saturating_mul(sector_size).min(raw_cap))
             .collect()
     };
 
-    out.reserve(file_size as usize);
+    let mut out = Vec::new();
+    out.try_reserve_exact(file_size as usize)
+        .map_err(|_| PayloadError::Io(std::io::Error::from(std::io::ErrorKind::OutOfMemory)))?;
     let mut scratch = Scratch::default();
     for i in 0..nsec {
         let start = offsets[i] as usize;
         let end = offsets[i + 1] as usize;
-        if start > end || end > raw.len() || (has_offset_table && start < (nsec + 1) * 4) {
+        if start > end || end > raw.len() || (has_offset_table && start < table_bytes) {
             return Err(PayloadError::SectorOutOfRange {
                 index: i,
                 count: nsec,
@@ -570,7 +596,13 @@ pub fn decode_block_with_huffman(
         {
             // Decode in place at the end of the output.
             let at = out.len();
-            out.resize(at + remaining, 0);
+            let next_len = at
+                .checked_add(remaining)
+                .ok_or(PayloadError::SizeMismatch {
+                    file_size: file_size as usize,
+                    produced: at,
+                })?;
+            out.resize(next_len, 0);
             let n = decompress_payload(&mut scratch, &sector, &mut out[at..], block_flags, table)?;
             if n != remaining {
                 return Err(PayloadError::SizeMismatch {
@@ -931,5 +963,31 @@ mod sparse_capacity_tests {
                 matches!(sparse_stage_capacity(capacity), Err(PayloadError::SparseStageCapacity { output_capacity }) if output_capacity == capacity)
             );
         }
+    }
+
+    #[test]
+    fn adpcm_empty_tables_and_short_index_adjust_refuse_without_panicking() {
+        let body = [0u8, 0, 1, 0, 0];
+        let mut out = [0u8; 8];
+        let empty = crate::huffman::AdpcmTables {
+            steps_va: 0,
+            index_va: 0,
+            steps: Vec::new(),
+            index_adjust: vec![0; 32],
+        };
+        assert!(matches!(
+            decompress_adpcm(&body, &mut out, 1, &empty),
+            Err(PayloadError::Adpcm)
+        ));
+        let short_adjust = crate::huffman::AdpcmTables {
+            steps_va: 0,
+            index_va: 0,
+            steps: vec![1; 89],
+            index_adjust: vec![0; 31],
+        };
+        assert!(matches!(
+            decompress_adpcm(&body, &mut out, 1, &short_adjust),
+            Err(PayloadError::Adpcm)
+        ));
     }
 }

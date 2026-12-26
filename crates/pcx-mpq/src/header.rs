@@ -187,11 +187,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn parses_every_shipped_archive() {
-        let Some(dir) = install_dir() else {
-            eprintln!("skipping: no extracted install");
-            return;
-        };
+        let dir = install_dir().expect("requires local WC3 install under wc3/game/app");
         for name in ["war3.mpq", "War3x.mpq", "War3xlocal.mpq", "War3Patch.mpq"] {
             let mut f = std::fs::File::open(dir.join(name)).unwrap();
             let h = Header::parse(&mut f).unwrap();

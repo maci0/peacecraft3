@@ -788,7 +788,15 @@ impl MapInfo {
                 for _ in 0..sublist_count {
                     first.push(c.u32()?);
                 }
-                let entry_count = c.checked_count("table list entry", 4)?;
+                let entry_min = sublist_count
+                    .checked_mul(4)
+                    .and_then(|n| n.checked_add(4))
+                    .ok_or(Error::InfoFraming(FramingViolation::CountExceedsBytes {
+                        what: "table list entry",
+                        at: c.at,
+                        have: bytes.len().saturating_sub(c.at),
+                    }))?;
+                let entry_count = c.checked_count("table list entry", entry_min)?;
                 let mut second = Vec::with_capacity(entry_count);
                 for _ in 0..entry_count {
                     second.push(TableEntry {
@@ -1616,8 +1624,7 @@ mod tests {
 #[cfg(test)]
 mod version25_regressions {
     use super::*;
-    #[test]
-    fn tft_fields_and_nested_item_tables_are_authored() {
+    fn v25_prefix() -> Vec<u8> {
         let mut data = Vec::new();
         for word in [25u32, 11, 12] {
             data.extend(word.to_le_bytes());
@@ -1652,6 +1659,12 @@ mod version25_regressions {
         data.extend(b"authoredsound\0");
         data.push(b'A');
         data.extend(0x99aabbccu32.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn tft_fields_and_nested_item_tables_are_authored() {
+        let mut data = v25_prefix();
         for _ in 0..5 {
             data.extend(0u32.to_le_bytes());
         }
@@ -1679,5 +1692,29 @@ mod version25_regressions {
         assert_eq!(screen.custom_model, None);
         assert_eq!(info.extra_u32_19, Some(0x99aabbcc));
         assert_eq!(info.item_tables[0].sets, [vec![[33, 0x41424344]], vec![]]);
+    }
+
+    #[test]
+    fn table_list_entry_count_includes_sublist_bytes() {
+        let mut bytes = v25_prefix();
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // players
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // forces
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // start locations
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // pairs
+        bytes.extend_from_slice(&1u32.to_le_bytes()); // 1 table list
+        bytes.extend_from_slice(&7u32.to_le_bytes()); // id
+        bytes.extend_from_slice(b"t\0"); // name
+        bytes.extend_from_slice(&2u32.to_le_bytes()); // sublist_count = 2 (each entry needs 4 + 8 = 12 B)
+        bytes.extend_from_slice(&10u32.to_le_bytes());
+        bytes.extend_from_slice(&11u32.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes()); // entry_count = 2 (needs 24 B, only 8 B left)
+        bytes.extend_from_slice(&[0u8; 8]);
+        assert!(matches!(
+            MapInfo::from_bytes(bytes),
+            Err(Error::InfoFraming(FramingViolation::CountExceedsBytes {
+                what: "table list entry",
+                ..
+            }))
+        ));
     }
 }

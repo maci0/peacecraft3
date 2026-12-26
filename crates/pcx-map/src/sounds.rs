@@ -77,7 +77,7 @@ impl Sounds {
         // At least three one-byte strings plus their terminators and the
         // fixed word tail per record.
         let per_record_min = 3 + SOUND_WORD_COUNT * 4;
-        let max_records = data.len() / per_record_min;
+        let max_records = (data.len() - 8) / per_record_min;
         if count as usize > max_records {
             return Err(SoundError::TooManyRecords {
                 count,
