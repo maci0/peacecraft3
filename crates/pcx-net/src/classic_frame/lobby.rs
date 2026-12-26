@@ -573,9 +573,13 @@ fn decode_chat_body(body: &[u8]) -> Result<ChatMessage<'_>, LobbyError> {
     let rest = &body[1 + total + 2..];
     match flag {
         CHAT_FLAG_MESSAGE => {
-            if rest.is_empty() || rest.contains(&0) {
+            let (message, tail) = cstring(rest, "unterminated chat message")?;
+            if message.is_empty() {
+                return Err(LobbyError::Malformed("chat message is empty"));
+            }
+            if !tail.is_empty() {
                 return Err(LobbyError::Malformed(
-                    "chat message is empty or NUL-bearing",
+                    "chat message carries bytes past its terminator",
                 ));
             }
             Ok(ChatMessage {
@@ -583,7 +587,7 @@ fn decode_chat_body(body: &[u8]) -> Result<ChatMessage<'_>, LobbyError> {
                 from_pid,
                 flag,
                 extra: None,
-                payload: rest,
+                payload: message,
             })
         }
         CHAT_FLAG_TEAM | CHAT_FLAG_COLOUR | CHAT_FLAG_RACE | CHAT_FLAG_HANDICAP => {
@@ -601,9 +605,18 @@ fn decode_chat_body(body: &[u8]) -> Result<ChatMessage<'_>, LobbyError> {
             })
         }
         CHAT_FLAG_EXTRA => {
-            if rest.len() < 5 || rest[4..].is_empty() || rest[4..].contains(&0) {
+            if rest.len() < 6 {
                 return Err(LobbyError::Malformed(
-                    "chat extra-flags body is not 4 flag bytes plus a message",
+                    "chat extra-flags body is not 4 flag bytes plus a terminated message",
+                ));
+            }
+            let (message, tail) = cstring(&rest[4..], "unterminated chat message")?;
+            if message.is_empty() {
+                return Err(LobbyError::Malformed("chat message is empty"));
+            }
+            if !tail.is_empty() {
+                return Err(LobbyError::Malformed(
+                    "chat message carries bytes past its terminator",
                 ));
             }
             Ok(ChatMessage {
@@ -611,7 +624,7 @@ fn decode_chat_body(body: &[u8]) -> Result<ChatMessage<'_>, LobbyError> {
                 from_pid,
                 flag,
                 extra: Some(rest[0..4].try_into().expect("checked length")),
-                payload: &rest[4..],
+                payload: message,
             })
         }
         _ => Err(LobbyError::Malformed("chat flag is not 16, 17-20 or 32")),
@@ -634,7 +647,7 @@ pub fn decode_chat_to_host(family: u8, id: u8, body: &[u8]) -> Result<ChatMessag
     decode_chat_body(body)
 }
 
-/// Caller-supplied chat fields for `W3GS_CHAT_FROM_HOST`.
+/// Caller-supplied chat fields for `W3GS_CHAT_FROM_HOST` / `W3GS_CHAT_TO_HOST`.
 #[derive(Debug, Clone, Copy)]
 pub struct ChatSend<'a> {
     /// Receiver ids: 1 to 16 entries.
@@ -645,7 +658,7 @@ pub struct ChatSend<'a> {
     pub flag: u8,
     /// Four extra bytes, required exactly when `flag == 32`.
     pub extra: Option<&'a [u8; 4]>,
-    /// Message bytes (flag 16/32) or the single change byte.
+    /// Message bytes without terminator (flag 16/32) or the single change byte.
     pub payload: &'a [u8],
 }
 
@@ -653,7 +666,7 @@ fn encode_chat_frame(id: u8, chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
     if chat.to_pids.is_empty() || chat.to_pids.len() > 16 {
         return Err(LobbyError::Fields("chat needs 1..=16 receivers"));
     }
-    let extra_len = match chat.flag {
+    let (extra_len, nul_len) = match chat.flag {
         CHAT_FLAG_MESSAGE => {
             if chat.payload.is_empty() || chat.payload.contains(&0) {
                 return Err(LobbyError::Fields("chat message is empty or NUL-bearing"));
@@ -661,7 +674,7 @@ fn encode_chat_frame(id: u8, chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
             if chat.extra.is_some() {
                 return Err(LobbyError::Fields("flag 16 carries no extra bytes"));
             }
-            0usize
+            (0usize, 1usize)
         }
         CHAT_FLAG_TEAM | CHAT_FLAG_COLOUR | CHAT_FLAG_RACE | CHAT_FLAG_HANDICAP => {
             if chat.payload.len() != 1 {
@@ -672,7 +685,7 @@ fn encode_chat_frame(id: u8, chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
             if chat.extra.is_some() {
                 return Err(LobbyError::Fields("change requests carry no extra bytes"));
             }
-            0usize
+            (0usize, 0usize)
         }
         CHAT_FLAG_EXTRA => {
             if chat.extra.is_none() {
@@ -681,7 +694,7 @@ fn encode_chat_frame(id: u8, chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
             if chat.payload.is_empty() || chat.payload.contains(&0) {
                 return Err(LobbyError::Fields("chat message is empty or NUL-bearing"));
             }
-            4usize
+            (4usize, 1usize)
         }
         _ => return Err(LobbyError::Fields("chat flag is not 16, 17-20 or 32")),
     };
@@ -689,6 +702,7 @@ fn encode_chat_frame(id: u8, chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
         .checked_add(chat.to_pids.len())
         .and_then(|n| n.checked_add(extra_len))
         .and_then(|n| n.checked_add(chat.payload.len()))
+        .and_then(|n| n.checked_add(nul_len))
         .ok_or(LobbyError::Frame(FrameError::Oversize {
             declared: usize::MAX,
             limit: u16::MAX as usize,
@@ -716,6 +730,9 @@ fn encode_chat_frame(id: u8, chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
         body.extend_from_slice(extra);
     }
     body.extend_from_slice(chat.payload);
+    if nul_len == 1 {
+        body.push(0);
+    }
     Ok(encode(W3GS_FAMILY, id, &body)?)
 }
 
@@ -1386,12 +1403,47 @@ mod count_check_tests {
             payload: b"ready",
         })
         .unwrap();
+        assert_eq!(frame.last(), Some(&0));
         let decoded = super::super::decode_one(&frame, frame.len()).unwrap();
         let msg = decoded.chat_to_host().unwrap();
         assert_eq!(msg.to_pids, &[1, 2]);
         assert_eq!(msg.from_pid, 2);
         assert_eq!(msg.payload, b"ready");
         assert!(decoded.chat_from_host().is_err());
+
+        // Unterminated and trailing-byte chat messages are refused.
+        let unterminated = &decoded.body()[..decoded.body().len() - 1];
+        assert!(decode_chat_to_host(W3GS_FAMILY, CHAT_TO_HOST_ID, unterminated).is_err());
+        let mut trailing = decoded.body().to_vec();
+        trailing.push(b'x');
+        assert!(decode_chat_to_host(W3GS_FAMILY, CHAT_TO_HOST_ID, &trailing).is_err());
+
+        // Extra-flags chat (flag 32) also NUL-terminates on the wire.
+        let extra = encode_chat_from_host(&ChatSend {
+            to_pids: &[1],
+            from_pid: 2,
+            flag: CHAT_FLAG_EXTRA,
+            extra: Some(&[0, 0, 0, 0]),
+            payload: b"glhf",
+        })
+        .unwrap();
+        assert_eq!(extra.last(), Some(&0));
+        let extra_decoded = super::super::decode_one(&extra, extra.len()).unwrap();
+        let extra_msg = extra_decoded.chat_from_host().unwrap();
+        assert_eq!(extra_msg.extra, Some(&[0, 0, 0, 0]));
+        assert_eq!(extra_msg.payload, b"glhf");
+
+        // Flag 17..=20 single-byte change requests stay unterminated.
+        let team = encode_chat_to_host(&ChatSend {
+            to_pids: &[1],
+            from_pid: 2,
+            flag: CHAT_FLAG_TEAM,
+            extra: None,
+            payload: &[1],
+        })
+        .unwrap();
+        let team_decoded = super::super::decode_one(&team, team.len()).unwrap();
+        assert_eq!(team_decoded.chat_to_host().unwrap().payload, &[1]);
 
         let huge = vec![b'a'; usize::from(u16::MAX)];
         assert!(matches!(

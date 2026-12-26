@@ -213,6 +213,10 @@ pub fn encode_enterchat() -> Result<Vec<u8>, BncsError> {
 }
 
 /// Reads a `SID_ENTERCHAT` reply: the unique name without its terminator.
+///
+/// Accepts both the single-field form (`unique_name\0`) and the full
+/// BNCS form (`unique_name\0 stat_string\0 account_name\0`), refusing
+/// truncated or unterminated trailing strings.
 pub fn decode_enterchat(family: u8, id: u8, body: &[u8]) -> Result<&[u8], BncsError> {
     let body = check(family, id, SID_ENTERCHAT, body)?;
     let (name, rest) = cstring(body, "unterminated enterchat name")?;
@@ -220,16 +224,20 @@ pub fn decode_enterchat(family: u8, id: u8, body: &[u8]) -> Result<&[u8], BncsEr
         return Err(BncsError::Malformed("enterchat name is empty"));
     }
     if !rest.is_empty() {
-        return Err(BncsError::Malformed(
-            "enterchat carries bytes past the name",
-        ));
+        let (_, rest) = cstring(rest, "unterminated enterchat stat string")?;
+        let (_, tail) = cstring(rest, "unterminated enterchat account name")?;
+        if !tail.is_empty() {
+            return Err(BncsError::Malformed(
+                "enterchat carries bytes past the account name",
+            ));
+        }
     }
     Ok(name)
 }
 
 /// Builds a `SID_JOINCHANNEL` frame. An empty channel selects first-join
 /// flags; a nonempty one selects no-create flags, following the pinned
-/// sender. The channel is sent raw, without a terminator.
+/// sender. The channel is NUL-terminated on the wire.
 pub fn encode_joinchannel(channel: &[u8]) -> Result<Vec<u8>, BncsError> {
     if channel.contains(&0) {
         return Err(BncsError::Fields("channel holds a terminator byte"));
@@ -239,7 +247,9 @@ pub fn encode_joinchannel(channel: &[u8]) -> Result<Vec<u8>, BncsError> {
             "channel exceeds the 64-byte caller ceiling",
         ));
     }
-    let mut body = Vec::with_capacity(4 + channel.len());
+    let mut body = Vec::new();
+    body.try_reserve_exact(4 + channel.len() + 1)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(
         &(if channel.is_empty() {
             JOIN_FIRST
@@ -249,11 +259,12 @@ pub fn encode_joinchannel(channel: &[u8]) -> Result<Vec<u8>, BncsError> {
         .to_le_bytes(),
     );
     body.extend_from_slice(channel);
+    body.push(0);
     Ok(encode(BNCS_FAMILY, SID_JOINCHANNEL, &body)?)
 }
 
-/// Builds a `SID_CHATCOMMAND` frame from raw command bytes, without a
-/// terminator and capped at one realm line.
+/// Builds a `SID_CHATCOMMAND` frame from raw command bytes, capped at one
+/// realm line, and appends the wire NUL terminator.
 pub fn encode_chatcommand(command: &[u8]) -> Result<Vec<u8>, BncsError> {
     if command.is_empty() || command.contains(&0) {
         return Err(BncsError::Fields("chat command is empty or NUL-bearing"));
@@ -261,7 +272,12 @@ pub fn encode_chatcommand(command: &[u8]) -> Result<Vec<u8>, BncsError> {
     if command.len() > 255 {
         return Err(BncsError::Fields("chat command exceeds one 255-byte line"));
     }
-    Ok(encode(BNCS_FAMILY, SID_CHATCOMMAND, command)?)
+    let mut body = Vec::new();
+    body.try_reserve_exact(command.len() + 1)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
+    body.extend_from_slice(command);
+    body.push(0);
+    Ok(encode(BNCS_FAMILY, SID_CHATCOMMAND, &body)?)
 }
 
 /// A parsed `SID_CHATEVENT` body, borrowed from the frame.
@@ -404,8 +420,9 @@ pub struct AuthInfoRequest<'a> {
     pub country: &'a [u8],
 }
 
-/// Builds a `SID_AUTH_INFO` request. Language stays `enUS`, local IP
-/// `127.0.0.1` and timezone bias 300, following the pinned sender; the
+/// Builds a `SID_AUTH_INFO` request. Platform (`68XI`), product (`PX3W`/`3RAW`)
+/// and language (`SUne`) are little-endian `bn_int` tags per PvPGN
+/// `bnet_protocol.h`. Local IP stays `127.0.0.1` and timezone bias 300; the
 /// caller selects only version, product, locale and country.
 pub fn encode_auth_info(req: &AuthInfoRequest<'_>) -> Result<Vec<u8>, BncsError> {
     if req.country_abbrev.contains(&0) || req.country.contains(&0) {
@@ -414,18 +431,22 @@ pub fn encode_auth_info(req: &AuthInfoRequest<'_>) -> Result<Vec<u8>, BncsError>
     if req.country_abbrev.len() > 16 || req.country.len() > 64 {
         return Err(BncsError::Fields("country fields exceed caller ceilings"));
     }
-    let mut body = Vec::with_capacity(48 + req.country_abbrev.len() + req.country.len());
+    let mut body = Vec::new();
+    body.try_reserve_exact(36 + req.country_abbrev.len() + 1 + req.country.len() + 1)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(&[0, 0, 0, 0]); // protocol id
-    body.extend_from_slice(b"IX86");
-    body.extend_from_slice(if req.tft { b"W3XP" } else { b"WAR3" });
+    body.extend_from_slice(b"68XI");
+    body.extend_from_slice(if req.tft { b"PX3W" } else { b"3RAW" });
     body.extend_from_slice(&[req.ver, 0, 0, 0]);
-    body.extend_from_slice(b"enUS");
+    body.extend_from_slice(b"SUne");
     body.extend_from_slice(&[127, 0, 0, 1]);
     body.extend_from_slice(&300u32.to_le_bytes());
     body.extend_from_slice(&req.locale_id.to_le_bytes());
     body.extend_from_slice(&req.locale_id.to_le_bytes());
     body.extend_from_slice(req.country_abbrev);
+    body.push(0);
     body.extend_from_slice(req.country);
+    body.push(0);
     Ok(encode(BNCS_FAMILY, SID_AUTH_INFO, &body)?)
 }
 
@@ -451,6 +472,9 @@ pub struct AuthInfoReply<'a> {
 }
 
 /// Reads a `SID_AUTH_INFO` server reply.
+///
+/// Allows either no signature tail (classic clients) or exactly 128 bytes
+/// (Warcraft III RSA signature per [`super::auth_info::WARCRAFT3_SERVER_SIGNATURE_LEN`]).
 pub fn decode_auth_info(family: u8, id: u8, body: &[u8]) -> Result<AuthInfoReply<'_>, BncsError> {
     let body = check(family, id, SID_AUTH_INFO, body)?;
     if body.len() < 21 {
@@ -460,9 +484,9 @@ pub fn decode_auth_info(family: u8, id: u8, body: &[u8]) -> Result<AuthInfoReply
     }
     let (ver_file_name, rest) = cstring(&body[20..], "unterminated auth-info filename")?;
     let (formula, tail) = cstring(rest, "unterminated auth-info equation")?;
-    if !tail.is_empty() {
+    if !tail.is_empty() && tail.len() != super::auth_info::WARCRAFT3_SERVER_SIGNATURE_LEN {
         return Err(BncsError::Malformed(
-            "auth-info carries bytes past the equation",
+            "auth-info carries unexpected bytes past the equation",
         ));
     }
     Ok(AuthInfoReply {
@@ -524,7 +548,16 @@ pub fn encode_auth_check(req: &AuthCheckRequest<'_>) -> Result<Vec<u8>, BncsErro
             "exe info or owner name exceeds caller ceilings",
         ));
     }
-    let mut body = Vec::with_capacity(60 + req.exe_info.len() + req.key_owner_name.len());
+    let body_len = 20
+        + req.key_info_roc.len()
+        + req.key_info_tft.map_or(0, <[u8]>::len)
+        + req.exe_info.len()
+        + 1
+        + req.key_owner_name.len()
+        + 1;
+    let mut body = Vec::new();
+    body.try_reserve_exact(body_len)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(&req.client_token);
     body.extend_from_slice(&req.exe_version);
     body.extend_from_slice(&req.exe_version_hash);
@@ -535,7 +568,9 @@ pub fn encode_auth_check(req: &AuthCheckRequest<'_>) -> Result<Vec<u8>, BncsErro
         body.extend_from_slice(tft);
     }
     body.extend_from_slice(req.exe_info);
+    body.push(0);
     body.extend_from_slice(req.key_owner_name);
+    body.push(0);
     Ok(encode(BNCS_FAMILY, SID_AUTH_CHECK, &body)?)
 }
 
@@ -615,9 +650,12 @@ pub fn encode_account_logon(client_key: &[u8; 32], account: &[u8]) -> Result<Vec
             "account name exceeds the 32-byte ceiling",
         ));
     }
-    let mut body = Vec::with_capacity(32 + account.len());
+    let mut body = Vec::new();
+    body.try_reserve_exact(32 + account.len() + 1)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(client_key);
     body.extend_from_slice(account);
+    body.push(0);
     Ok(encode(BNCS_FAMILY, SID_AUTH_ACCOUNTLOGON, &body)?)
 }
 
@@ -657,7 +695,7 @@ pub fn decode_account_logon(
             server_key: None,
         });
     }
-    if body.len() != 72 {
+    if body.len() != 68 {
         return Err(BncsError::Malformed(
             "accepted account-logon is not status, salt and server key",
         ));
@@ -665,7 +703,7 @@ pub fn decode_account_logon(
     Ok(AccountLogonReply {
         status,
         salt: Some(body[4..36].try_into().expect("checked length")),
-        server_key: Some(body[36..72].try_into().expect("checked length")),
+        server_key: Some(body[36..68].try_into().expect("checked length")),
     })
 }
 
@@ -676,15 +714,33 @@ pub fn encode_account_logon_proof(proof: &[u8; 20]) -> Result<Vec<u8>, BncsError
 }
 
 /// Reads a `SID_AUTH_ACCOUNTLOGONPROOF` reply: status 0 or 0x0E accepts.
+///
+/// Accepts the full BNCS form (`status (4) | M2 (20) | optional info\0`) as
+/// well as a bare 4-byte status word. Refuses short/partial M2 tails or
+/// unterminated/trailing info strings.
 pub fn decode_account_logon_proof(family: u8, id: u8, body: &[u8]) -> Result<bool, BncsError> {
     let body = check(family, id, SID_AUTH_ACCOUNTLOGONPROOF, body)?;
-    if body.len() != 4 {
-        return Err(BncsError::Malformed(
-            "account-logon-proof is not the status word",
+    if body.len() == 4 {
+        return Ok(matches!(
+            u32::from_le_bytes(body.try_into().expect("checked length")),
+            0 | 0x0E
         ));
     }
+    if body.len() < 24 {
+        return Err(BncsError::Malformed(
+            "account-logon-proof is shorter than status and M2 proof",
+        ));
+    }
+    if body.len() > 24 {
+        let (_, tail) = cstring(&body[24..], "unterminated account-logon-proof info")?;
+        if !tail.is_empty() {
+            return Err(BncsError::Malformed(
+                "account-logon-proof carries bytes past info string",
+            ));
+        }
+    }
     Ok(matches!(
-        u32::from_le_bytes(body.try_into().expect("checked length")),
+        u32::from_le_bytes(body[0..4].try_into().expect("checked length")),
         0 | 0x0E
     ))
 }
@@ -706,11 +762,14 @@ pub fn encode_logon_response(
             "account name is empty, NUL-bearing or overlong",
         ));
     }
-    let mut body = Vec::with_capacity(8 + password_hash.len() + account.len());
+    let mut body = Vec::new();
+    body.try_reserve_exact(8 + password_hash.len() + account.len() + 1)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(&client_token);
     body.extend_from_slice(&server_token);
     body.extend_from_slice(password_hash);
     body.extend_from_slice(account);
+    body.push(0);
     Ok(encode(BNCS_FAMILY, SID_LOGONRESPONSE, &body)?)
 }
 
@@ -795,14 +854,26 @@ pub fn encode_startadvex(ad: &GameAdvertisement<'_>) -> Result<Vec<u8>, BncsErro
     if ad.game_name.len() > 31 || ad.host_name.len() > 31 || ad.map_path.len() > 255 {
         return Err(BncsError::Fields("advertise names exceed caller ceilings"));
     }
+    let raw_stat_len = 4usize
+        .checked_add(1 + 2 + 2 + 4)
+        .and_then(|n| n.checked_add(ad.map_path.len()))
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_add(ad.host_name.len()))
+        .and_then(|n| n.checked_add(2))
+        .and_then(|n| n.checked_add(ad.map_sha1.len()))
+        .ok_or(BncsError::Fields("stat string overflows"))?;
     let mut stat = Vec::new();
+    stat.try_reserve_exact(raw_stat_len)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     stat.extend_from_slice(&ad.map_flags);
     stat.push(0);
     stat.extend_from_slice(&ad.map_width);
     stat.extend_from_slice(&ad.map_height);
     stat.extend_from_slice(&ad.map_crc);
     stat.extend_from_slice(ad.map_path);
+    stat.push(0);
     stat.extend_from_slice(ad.host_name);
+    stat.push(0);
     stat.push(0);
     stat.extend_from_slice(&ad.map_sha1);
     let stat = super::lobby::encode_stat_string(&stat);
@@ -811,7 +882,12 @@ pub fn encode_startadvex(ad: &GameAdvertisement<'_>) -> Result<Vec<u8>, BncsErro
     }
     let hexed = format!("{:08x}", ad.host_counter);
     let reversed: Vec<u8> = hexed.bytes().rev().collect();
-    let mut body = Vec::with_capacity(32 + ad.game_name.len() + stat.len());
+    // state(4) + uptime(4) + game_type(4) + provider(4) + ladder(4)
+    // + game_name\0 + game_password\0 + slots_free(1) + host_counter(8) + stat\0.
+    let body_len = 20 + ad.game_name.len() + 1 + 1 + 1 + 8 + stat.len() + 1;
+    let mut body = Vec::new();
+    body.try_reserve_exact(body_len)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(&ad.state.to_le_bytes());
     body.extend_from_slice(&ad.uptime.to_le_bytes());
     body.extend_from_slice(&ad.map_game_type);
@@ -819,6 +895,7 @@ pub fn encode_startadvex(ad: &GameAdvertisement<'_>) -> Result<Vec<u8>, BncsErro
     body.extend_from_slice(&[0, 0, 0, 0]);
     body.extend_from_slice(ad.game_name);
     body.push(0);
+    body.push(0); // empty game password NUL
     body.push(ad.slots_free);
     body.extend_from_slice(&reversed);
     body.extend_from_slice(&stat);
@@ -870,27 +947,56 @@ pub fn encode_getadvlistex(game_name: &[u8]) -> Result<Vec<u8>, BncsError> {
             "game-name filter exceeds the 31-byte ceiling",
         ));
     }
-    let mut body = Vec::with_capacity(18 + game_name.len());
+    // game_type/sub(4) + viewing_filter(4) + reserved(4) + count(4)
+    // + game_name\0 + game_password\0 + game_statstring\0.
+    let mut body = Vec::new();
+    body.try_reserve_exact(16 + game_name.len() + 3)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(&[255, 3, 0, 0]);
     body.extend_from_slice(&[255, 3, 0, 0]);
     body.extend_from_slice(&[0, 0, 0, 0]);
     body.extend_from_slice(&1u32.to_le_bytes());
     body.extend_from_slice(game_name);
-    body.extend_from_slice(&[0, 0]);
+    body.extend_from_slice(&[0, 0, 0]);
     Ok(encode(BNCS_FAMILY, SID_GETADVLISTEX, &body)?)
 }
 
 /// One advertised game host from a `SID_GETADVLISTEX` reply.
+///
+/// Layout follows BNETDocs `S>C 0x09 SID_GETADVLISTEX`:
+/// `settings(4) | language(4) | af_inet(2) | port_be(2) | ip(4) |
+/// sin_zero(8) | status(4) | elapsed(4) | name\0 | password\0 | statstring\0`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdvertisedHost<'a> {
     /// Server IPv4 address, network order.
     pub ip: [u8; 4],
-    /// Server port, little-endian on the wire.
+    /// Server port, decoded from network (big-endian) `sockaddr_in` order.
     pub port: u16,
+    /// Game status word (e.g. `ADVEX_PUBLIC` / `ADVEX_PRIVATE`).
+    pub status: u32,
+    /// Elapsed uptime in seconds.
+    pub elapsed_seconds: u32,
     /// Game-name bytes without the terminator.
     pub game_name: &'a [u8],
-    /// Four raw host-counter bytes in the sender's hex-swapped order.
-    pub host_counter_raw: [u8; 4],
+    /// Game-password bytes without the terminator.
+    pub game_password: &'a [u8],
+    /// Raw statstring bytes without the terminator.
+    pub statstring: &'a [u8],
+}
+
+/// Parse the 9-byte Warcraft III prefix of a `SID_GETADVLISTEX` statstring:
+/// 1 ASCII byte `slots_free` followed by 8 reversed lowercase/uppercase ASCII
+/// hex digits encoding the `u32` host counter.
+pub fn parse_wc3_stat_prefix(statstring: &[u8]) -> Option<(u8, u32)> {
+    let head = statstring.get(..9)?;
+    let slots_free = head[0];
+    let mut reversed = [0u8; 8];
+    for (i, &byte) in head[1..9].iter().rev().enumerate() {
+        reversed[i] = byte;
+    }
+    let text = std::str::from_utf8(&reversed).ok()?;
+    let host_counter = u32::from_str_radix(text, 16).ok()?;
+    Some((slots_free, host_counter))
 }
 
 /// Reads a `SID_GETADVLISTEX` reply, retaining up to `max_hosts` advertised
@@ -910,9 +1016,11 @@ pub fn decode_getadvlistex(
     }
     let found = u32::from_le_bytes(body[0..4].try_into().expect("checked length")) as usize;
     if found == 0 {
-        if body.len() != 4 {
+        // BNETDocs documents a 4-byte status word when count == 0; also accept
+        // the bare 4-byte count form and refuse any other trailing length.
+        if body.len() != 4 && body.len() != 8 {
             return Err(BncsError::Malformed(
-                "empty advlistex carries bytes past its game count",
+                "empty advlistex carries unexpected bytes past its game count",
             ));
         }
         return Ok(Vec::new());
@@ -922,37 +1030,43 @@ pub fn decode_getadvlistex(
             "host ceiling must admit one advertised host",
         ));
     }
+    let cap = found.min(max_hosts);
     let mut hosts = Vec::new();
-    let mut at = 4;
-    while hosts.len() < found.min(max_hosts) {
-        // Ten reserved bytes, port, IP, then the game name.
-        if body.len() < at + 10 + 2 + 4 + 1 {
+    let mut rest = &body[4..];
+    while hosts.len() < cap {
+        // settings(4) + language(4) + af_inet(2) + port_be(2) + ip(4)
+        // + sin_zero(8) + status(4) + elapsed(4) = 32 fixed bytes.
+        let Some((fixed, tail)) = rest.split_at_checked(32) else {
             return Err(BncsError::Malformed(
-                "advlistex host is shorter than its header",
+                "advlistex host is shorter than its 32-byte header",
             ));
-        }
-        at += 10;
-        let port = u16::from_le_bytes(body[at..at + 2].try_into().expect("checked host"));
-        let ip: [u8; 4] = body[at + 2..at + 6].try_into().expect("checked host");
-        let (game_name, rest) = cstring(&body[at + 6..], "unterminated advlistex game name")?;
+        };
+        let port = u16::from_be_bytes(fixed[10..12].try_into().expect("checked host"));
+        let ip: [u8; 4] = fixed[12..16].try_into().expect("checked host");
+        let status = u32::from_le_bytes(fixed[24..28].try_into().expect("checked host"));
+        let elapsed_seconds = u32::from_le_bytes(fixed[28..32].try_into().expect("checked host"));
+        let (game_name, after_name) = cstring(tail, "unterminated advlistex game name")?;
         if game_name.is_empty() {
             return Err(BncsError::Malformed("advlistex game name is empty"));
         }
-        // Two reserved bytes, then the hex-swapped host counter.
-        if rest.len() < 2 + 4 {
-            return Err(BncsError::Malformed(
-                "advlistex host is shorter than its counter",
-            ));
-        }
+        let (game_password, after_pass) =
+            cstring(after_name, "unterminated advlistex game password")?;
+        let (statstring, after_stat) = cstring(after_pass, "unterminated advlistex statstring")?;
+        hosts
+            .try_reserve(1)
+            .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
         hosts.push(AdvertisedHost {
             ip,
             port,
+            status,
+            elapsed_seconds,
             game_name,
-            host_counter_raw: rest[2..6].try_into().expect("checked counter"),
+            game_password,
+            statstring,
         });
-        at = body.len() - rest.len() + 2 + 4;
+        rest = after_stat;
     }
-    if hosts.len() != found.min(max_hosts) {
+    if hosts.len() != cap {
         return Err(BncsError::Malformed(
             "advlistex host count disagrees with its bodies",
         ));
@@ -962,6 +1076,7 @@ pub fn decode_getadvlistex(
 
 /// Builds a `SID_NOTIFYJOIN` frame announcing interest in `game_name`.
 /// Product id stays zero and product version 14, following the pinned sender.
+/// Appends empty `game_password\0`.
 pub fn encode_notifyjoin(game_name: &[u8]) -> Result<Vec<u8>, BncsError> {
     if game_name.is_empty() || game_name.contains(&0) {
         return Err(BncsError::Fields(
@@ -973,11 +1088,13 @@ pub fn encode_notifyjoin(game_name: &[u8]) -> Result<Vec<u8>, BncsError> {
             "notifyjoin game name exceeds the 31-byte ceiling",
         ));
     }
-    let mut body = Vec::with_capacity(9 + game_name.len());
+    let mut body = Vec::new();
+    body.try_reserve_exact(8 + game_name.len() + 2)
+        .map_err(|_| BncsError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(&[0, 0, 0, 0]);
     body.extend_from_slice(&TFT_PRODUCT_VERSION.to_le_bytes());
     body.extend_from_slice(game_name);
-    body.push(0);
+    body.extend_from_slice(&[0, 0]); // game_name\0 + empty game_password\0
     Ok(encode(BNCS_FAMILY, SID_NOTIFYJOIN, &body)?)
 }
 
@@ -991,4 +1108,207 @@ pub fn refuse_warden(family: u8, id: u8, body: &[u8]) -> Result<(), BncsError> {
     Err(BncsError::Malformed(
         "warden payloads are refused: anti-cheat is never answered",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classic_frame::{decode_one, encode};
+
+    #[test]
+    fn enterchat_accepts_short_and_full_forms_and_refuses_bad_tails() {
+        assert_eq!(
+            decode_enterchat(BNCS_FAMILY, SID_ENTERCHAT, b"alice\0"),
+            Ok(&b"alice"[..])
+        );
+        assert_eq!(
+            decode_enterchat(BNCS_FAMILY, SID_ENTERCHAT, b"alice\0PX3W\0alice\0"),
+            Ok(&b"alice"[..])
+        );
+        assert!(decode_enterchat(BNCS_FAMILY, SID_ENTERCHAT, b"alice\0stat").is_err());
+        assert!(decode_enterchat(BNCS_FAMILY, SID_ENTERCHAT, b"alice\0stat\0acct\0x").is_err());
+    }
+
+    #[test]
+    fn channel_chat_and_logon_encoders_nul_terminate_and_match_decoders() {
+        let join = encode_joinchannel(b"Clan").unwrap();
+        assert_eq!(
+            decode_one(&join, join.len()).unwrap().body(),
+            b"\x02\0\0\0Clan\0"
+        );
+        let cmd = encode_chatcommand(b"/who").unwrap();
+        assert_eq!(decode_one(&cmd, cmd.len()).unwrap().body(), b"/who\0");
+
+        let auth_req = encode_auth_info(&AuthInfoRequest {
+            ver: 29,
+            tft: true,
+            locale_id: 1033,
+            country_abbrev: b"USA",
+            country: b"United States",
+        })
+        .unwrap();
+        let body = decode_one(&auth_req, auth_req.len()).unwrap().body();
+        assert_eq!(&body[4..8], b"68XI");
+        assert_eq!(&body[8..12], b"PX3W");
+        assert_eq!(&body[16..20], b"SUne");
+        assert!(body.ends_with(b"USA\0United States\0"));
+
+        let mut reply_body = vec![0u8; 20];
+        reply_body.extend_from_slice(b"check.mpq\0A=1\0");
+        assert!(decode_auth_info(BNCS_FAMILY, SID_AUTH_INFO, &reply_body).is_ok());
+        reply_body.extend_from_slice(&[0x55; 128]);
+        assert!(decode_auth_info(BNCS_FAMILY, SID_AUTH_INFO, &reply_body).is_ok());
+        reply_body.push(0);
+        assert!(decode_auth_info(BNCS_FAMILY, SID_AUTH_INFO, &reply_body).is_err());
+
+        let auth_check = encode_auth_check(&AuthCheckRequest {
+            tft: false,
+            client_token: [1; 4],
+            exe_version: [2; 4],
+            exe_version_hash: [3; 4],
+            key_info_roc: &[4; 36],
+            key_info_tft: None,
+            exe_info: b"ver",
+            key_owner_name: b"owner",
+        })
+        .unwrap();
+        assert!(auth_check.ends_with(b"ver\0owner\0"));
+
+        let acct_req = encode_account_logon(&[7; 32], b"alice").unwrap();
+        assert!(acct_req.ends_with(b"alice\0"));
+        assert_eq!(
+            decode_one(&acct_req, acct_req.len()).unwrap().body().len(),
+            38
+        );
+
+        let mut acct_ok = vec![0u8; 68];
+        acct_ok[4..36].fill(0xAA);
+        acct_ok[36..68].fill(0xBB);
+        let parsed = decode_account_logon(BNCS_FAMILY, SID_AUTH_ACCOUNTLOGON, &acct_ok).unwrap();
+        assert_eq!(parsed.salt.unwrap(), &[0xAA; 32]);
+        assert_eq!(parsed.server_key.unwrap(), &[0xBB; 32]);
+        acct_ok.extend_from_slice(&[0; 4]);
+        assert!(decode_account_logon(BNCS_FAMILY, SID_AUTH_ACCOUNTLOGON, &acct_ok).is_err());
+
+        assert_eq!(
+            decode_account_logon_proof(
+                BNCS_FAMILY,
+                SID_AUTH_ACCOUNTLOGONPROOF,
+                &0u32.to_le_bytes()
+            ),
+            Ok(true)
+        );
+        let mut proof_full = vec![0u8; 24];
+        proof_full.extend_from_slice(b"ok\0");
+        assert_eq!(
+            decode_account_logon_proof(BNCS_FAMILY, SID_AUTH_ACCOUNTLOGONPROOF, &proof_full),
+            Ok(true)
+        );
+        proof_full.pop();
+        assert!(
+            decode_account_logon_proof(BNCS_FAMILY, SID_AUTH_ACCOUNTLOGONPROOF, &proof_full)
+                .is_err()
+        );
+
+        let legacy = encode_logon_response([1; 4], [2; 4], &[3; 20], b"bob").unwrap();
+        assert!(legacy.ends_with(b"bob\0"));
+    }
+
+    #[test]
+    fn startadvex_includes_all_nul_separators_and_password_and_decodes_stat() {
+        let frame = encode_startadvex(&GameAdvertisement {
+            state: ADVEX_PUBLIC,
+            uptime: 12,
+            map_game_type: [1, 0, 0, 0],
+            map_flags: [2, 0, 0, 0],
+            map_width: [64, 0],
+            map_height: [64, 0],
+            game_name: b"Match",
+            host_name: b"Host",
+            map_path: b"Maps\\a.w3x",
+            map_crc: [1, 2, 3, 4],
+            map_sha1: [0xAB; 20],
+            host_counter: 0x0123_4567,
+            slots_free: b'b',
+        })
+        .unwrap();
+        let body = decode_one(&frame, frame.len()).unwrap().body();
+        let (name, rest) = cstring(&body[20..], "name").unwrap();
+        assert_eq!(name, b"Match");
+        let (pass, rest) = cstring(rest, "password").unwrap();
+        assert_eq!(pass, b"");
+        let (stat_wire, tail) = cstring(rest, "stat").unwrap();
+        assert!(tail.is_empty());
+        assert_eq!(parse_wc3_stat_prefix(stat_wire), Some((b'b', 0x0123_4567)));
+
+        let encoded = &stat_wire[9..];
+        let mut decoded = Vec::new();
+        for group in encoded.chunks(8) {
+            let mask = group[0];
+            for (i, &b) in group[1..].iter().enumerate() {
+                decoded.push(if mask & (1 << (i + 1)) == 0 { b - 1 } else { b });
+            }
+        }
+        let (path, rest) = cstring(&decoded[13..], "map path").unwrap();
+        assert_eq!(path, b"Maps\\a.w3x");
+        let (host, rest) = cstring(rest, "host name").unwrap();
+        assert_eq!(host, b"Host");
+        assert_eq!(rest[0], 0);
+        assert_eq!(&rest[1..21], &[0xAB; 20]);
+    }
+
+    #[test]
+    fn getadvlistex_and_notifyjoin_follow_bnetdocs_wire_layout() {
+        let req = encode_getadvlistex(b"Game").unwrap();
+        assert!(req.ends_with(b"Game\0\0\0"));
+
+        let notify = encode_notifyjoin(b"Game").unwrap();
+        assert!(notify.ends_with(b"Game\0\0"));
+
+        assert_eq!(
+            decode_getadvlistex(BNCS_FAMILY, SID_GETADVLISTEX, &0u32.to_le_bytes(), 4),
+            Ok(Vec::new())
+        );
+        let mut empty_status = Vec::new();
+        empty_status.extend_from_slice(&0u32.to_le_bytes());
+        empty_status.extend_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            decode_getadvlistex(BNCS_FAMILY, SID_GETADVLISTEX, &empty_status, 4),
+            Ok(Vec::new())
+        );
+
+        let mut list = Vec::new();
+        list.extend_from_slice(&1u32.to_le_bytes()); // count
+        list.extend_from_slice(&1u32.to_le_bytes()); // settings
+        list.extend_from_slice(&0u32.to_le_bytes()); // lang
+        list.extend_from_slice(&2u16.to_le_bytes()); // AF_INET
+        list.extend_from_slice(&6112u16.to_be_bytes()); // port (network order)
+        list.extend_from_slice(&[127, 0, 0, 1]); // IP
+        list.extend_from_slice(&[0u8; 8]); // sin_zero
+        list.extend_from_slice(&ADVEX_PUBLIC.to_le_bytes()); // status
+        list.extend_from_slice(&42u32.to_le_bytes()); // elapsed
+        list.extend_from_slice(b"Room\0\0b76543210\0");
+        let wire = encode(BNCS_FAMILY, SID_GETADVLISTEX, &list).unwrap();
+        let hosts = decode_getadvlistex(
+            BNCS_FAMILY,
+            SID_GETADVLISTEX,
+            decode_one(&wire, wire.len()).unwrap().body(),
+            4,
+        )
+        .unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].ip, [127, 0, 0, 1]);
+        assert_eq!(hosts[0].port, 6112);
+        assert_eq!(hosts[0].status, ADVEX_PUBLIC);
+        assert_eq!(hosts[0].elapsed_seconds, 42);
+        assert_eq!(hosts[0].game_name, b"Room");
+        assert_eq!(hosts[0].game_password, b"");
+        assert_eq!(
+            parse_wc3_stat_prefix(hosts[0].statstring),
+            Some((b'b', 0x0123_4567))
+        );
+
+        list.pop(); // remove statstring NUL
+        assert!(decode_getadvlistex(BNCS_FAMILY, SID_GETADVLISTEX, &list, 4).is_err());
+    }
 }

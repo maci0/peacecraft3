@@ -456,8 +456,11 @@ pub fn encode_game_info(ad: &GameAdvertisement<'_>) -> Result<Vec<u8>, Discovery
     if ad.stat_extension.len() > 64 {
         return Err(E::Packet("stat extension exceeds its caller ceiling"));
     }
-    let mut stat =
-        Vec::with_capacity(13 + ad.map_path.len() + ad.host_name.len() + ad.stat_extension.len());
+    let mut stat = Vec::new();
+    stat.try_reserve_exact(
+        13 + ad.map_path.len() + 1 + ad.host_name.len() + 2 + ad.stat_extension.len(),
+    )
+    .map_err(|_| E::Allocation)?;
     stat.extend_from_slice(&ad.map_flags);
     stat.push(ad.stat_reserved);
     stat.extend_from_slice(&ad.map_dimensions[0].to_le_bytes());
@@ -470,7 +473,9 @@ pub fn encode_game_info(ad: &GameAdvertisement<'_>) -> Result<Vec<u8>, Discovery
     stat.push(0);
     stat.extend_from_slice(ad.stat_extension);
     let encoded = super::lobby::encode_stat_string(&stat);
-    let mut body = Vec::with_capacity(38 + ad.game_name.len() + encoded.len());
+    let mut body = Vec::new();
+    body.try_reserve_exact(16 + ad.game_name.len() + 1 + 1 + encoded.len() + 1 + 22)
+        .map_err(|_| E::Allocation)?;
     body.extend_from_slice(&ad.profile.product);
     body.extend_from_slice(&ad.profile.version.to_le_bytes());
     body.extend_from_slice(&ad.host_counter.to_le_bytes());

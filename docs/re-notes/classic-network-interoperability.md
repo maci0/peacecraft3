@@ -516,3 +516,54 @@ Commands, delivered-frame artifacts and UI observations remain local under
 This is a transport abort, not a graceful W3GS leave. Application worker and
 revision-bound publication wiring, lag/reconnect policy, countdown and original-
 client gameplay remain open. NET-C08 is not closed by these transport checks.
+
+## Bounded W3GS/BNCS wire audit and synthetic loopback lifecycle
+
+Synthetic end-to-end TCP loopback tests (`crates/pcx-net/tests/classic_loopback.rs`)
+and a wire audit across `classic_frame/` surfaced and fixed confirmed format
+bugs in the previously unexercised encoders and decoders:
+
+- **W3GS (`7edbe61`)**:
+  - `lobby::encode_stat_string`: fixed inverted odd-byte mask polarity (`b & 1 != 0`)
+    so it inverts `game_info::parse` / `UTIL_DecodeStatString`.
+  - `game_info::encode_game_info`: added the missing final stat suffix `0` byte
+    before `stat_extension`.
+  - `lobby::encode_playerinfo` / `decode_playerinfo`: added the missing NUL
+    terminator after `name` in the encoder and fixed the sockaddr tail check from
+    32/6 trailing zero bytes to 34/8 bytes in the decoder.
+  - Added `encode_reject_join`, `encode_map_check` / `decode_map_check`,
+    `encode_map_size`, `encode_chat_to_host`, `encode_incoming_action` /
+    `encode_incoming_action2` / `encode_outgoing_action`, `crc32_prefix` /
+    `verify_incoming_crc32_prefix`, and `decode_payload` (delegating to
+    `w3g::action::decode_actions`).
+  - `classic_session`: fixed `ClassicLobby::leave` and timeout cleanup to remove
+    the normalized `player_name_key(&player.name)` instead of raw bytes; added
+    `max_action_count` and `max_pending_turns` ceilings, `LagStopped` recovery,
+    pong-tick validation, `flush_turn`, peer-agreement `W3GS_OUTGOING_KEEPALIVE`
+    verification (without inventing WC3's internal simulation hash), and a
+    mirroring `ClassicClient` state machine.
+- **BNCS & W3GS chat follow-up**:
+  - `lobby::encode_chat_frame` / `decode_chat_body`: matched GHost++'s
+    NUL-terminated C-string wire format for flags 16 (`CHAT_FLAG_MESSAGE`) and
+    32 (`CHAT_FLAG_EXTRA`); single-byte change requests (flags 17–20) remain
+    unterminated.
+  - `bncs`: switched `encode_auth_info` tags to little-endian `bn_int` order
+    (`68XI`, `PX3W`/`3RAW`, `SUne`); added missing NUL terminators in
+    `encode_joinchannel`, `encode_chatcommand`, `encode_auth_info`,
+    `encode_auth_check`, `encode_account_logon`, `encode_logon_response`,
+    `encode_startadvex` (map path NUL, pre-SHA-1 NUL, and empty game password
+    NUL), `encode_getadvlistex` (trailing password + statstring NULs), and
+    `encode_notifyjoin` (empty game password NUL); fixed `decode_account_logon`
+    accepted length from 72 to 68 bytes; accepted full 3-string `SID_ENTERCHAT`,
+    128-byte WC3 `SID_AUTH_INFO` signature tail, and full `SID_AUTH_ACCOUNTLOGONPROOF`
+    M2/info replies; updated `decode_getadvlistex` to match BNETDocs `S>C 0x09`
+    (32-byte header with network-order port, `game_password\0`, `statstring\0`,
+    and optional empty status word) plus `parse_wc3_stat_prefix`; tightened
+    `encode_game_info` and `bncs` buffer reservations to `try_reserve_exact`.
+
+All of the above are verified by synthetic unit tests and loopback TCP only.
+Live Legacy 1.29.2 gameplay captures (including the exact `W3GS_INCOMING_ACTION`
+checksum prefix, `W3GS_OUTGOING_KEEPALIVE` simulation hash, real client lobby
+chat, post-1.14b W3G action IDs beyond the qualified sample, and original-client
+crossplay) remain unverified and open.
+
