@@ -7,7 +7,7 @@
 //! compatibility. Discovery is separate from game transport, so browsing hosts
 //! does not require joining one.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -61,9 +61,9 @@ pub struct UdpTransport {
     socket: Option<UdpSocket>,
     /// Registration table: a `Peer` indexes caller-registered endpoints.
     /// Source-address matching is not endpoint authentication.
-    peers: HashMap<Peer, SocketAddr>,
+    peers: BTreeMap<Peer, SocketAddr>,
     /// Reverse map, so an incoming datagram can be attributed to a `Peer`.
-    by_addr: HashMap<SocketAddr, Peer>,
+    by_addr: BTreeMap<SocketAddr, Peer>,
     next: u32,
 }
 
@@ -185,8 +185,7 @@ impl UdpTransport {
                     Err(e) => return Err(e.into()),
                 }
             }
-            out.sort_by(|a, b| a.name.cmp(&b.name));
-            out.dedup_by(|a, b| a.addr == b.addr);
+            sort_and_dedup_hosts(&mut out);
             Ok(out)
         })();
         match socket.set_nonblocking(true) {
@@ -197,6 +196,12 @@ impl UdpTransport {
             }),
         }
     }
+}
+
+fn sort_and_dedup_hosts(hosts: &mut Vec<Host>) {
+    hosts.sort_by(|a, b| a.addr.cmp(&b.addr).then_with(|| a.name.cmp(&b.name)));
+    hosts.dedup_by(|a, b| a.addr == b.addr);
+    hosts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.addr.cmp(&b.addr)));
 }
 
 /// A LAN game, as advertised by a host.
@@ -410,6 +415,48 @@ mod tests {
             t.send(peer, &big),
             Err(TransportError::DatagramTooLarge(_))
         ));
+    }
+
+    #[test]
+    fn sort_and_dedup_hosts_removes_nonadjacent_duplicates_and_sorts_deterministically() {
+        let addr_a: SocketAddr = "127.0.0.1:6112".parse().unwrap();
+        let addr_b: SocketAddr = "127.0.0.1:6113".parse().unwrap();
+        let addr_c: SocketAddr = "127.0.0.1:6114".parse().unwrap();
+        let mut hosts = vec![
+            Host {
+                name: "Zulu".into(),
+                addr: addr_a,
+                map: "m1".into(),
+                players: (1, 4),
+            },
+            Host {
+                name: "Alpha".into(),
+                addr: addr_c,
+                map: "m2".into(),
+                players: (1, 4),
+            },
+            Host {
+                name: "Alpha".into(),
+                addr: addr_b,
+                map: "m3".into(),
+                players: (1, 4),
+            },
+            Host {
+                name: "Beta".into(),
+                addr: addr_a,
+                map: "m4".into(),
+                players: (2, 4),
+            },
+        ];
+        sort_and_dedup_hosts(&mut hosts);
+        assert_eq!(hosts.len(), 3);
+        assert_eq!(
+            hosts
+                .iter()
+                .map(|h| (h.name.as_str(), h.addr))
+                .collect::<Vec<_>>(),
+            vec![("Alpha", addr_b), ("Alpha", addr_c), ("Beta", addr_a)]
+        );
     }
 }
 

@@ -301,10 +301,8 @@ impl<A: SessionAuthority> Host<A> {
                             Ok(None) => {}
                             Err(error) => {
                                 warn!(peer = peer.0, player, error = %error, "session_server: authority refused packet");
-                                if !send(
-                                    connection,
-                                    Message::Text(format!("{{\"error\":\"{error}\"}}").into()),
-                                ) {
+                                let payload = encode_error_json(&error.to_string());
+                                if !send(connection, Message::Text(payload.into())) {
                                     closed.push((peer, "refusal_send"));
                                     break;
                                 }
@@ -424,9 +422,21 @@ impl SessionAuthority for Session {
     }
 }
 
+fn encode_error_json(message: &str) -> String {
+    serde_json::json!({ "error": message }).to_string()
+}
+
 #[cfg(test)]
 mod tick_debt_tests {
     use super::*;
+
+    #[test]
+    fn error_json_escapes_quotes_backslashes_and_newlines() {
+        let raw = "bad \"tick\" \\ line\nnext";
+        let encoded = encode_error_json(raw);
+        let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["error"].as_str(), Some(raw));
+    }
 
     #[test]
     fn delayed_polls_preserve_each_logical_tick() {

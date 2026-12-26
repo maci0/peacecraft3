@@ -233,11 +233,10 @@ mod tests {
     /// What holds for both, and is what is asserted: four gateways, four zones
     /// from the same set, and the zones in the order the numbered keys give.
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn the_shipped_gateway_list_parses() {
-        let Some(bytes) = shipped("BattleNet\\bnserver-WAR3.ini") else {
-            eprintln!("skipping: no install");
-            return;
-        };
+        let bytes = shipped("BattleNet\\bnserver-WAR3.ini")
+            .expect("requires local WC3 install with BattleNet\\bnserver-WAR3.ini");
         let text = String::from_utf8(bytes).expect("utf-8 ini");
         let list = ServerList::parse(&text);
 
