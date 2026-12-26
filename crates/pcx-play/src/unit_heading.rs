@@ -105,11 +105,22 @@ fn decimal(text: &[u8], numeric: &NumericPolicy) -> Result<f32, String> {
 }
 
 impl Rules {
-    pub(crate) fn cast_ready(&self, current: f32, goal: f32) -> Result<bool, real::MathError> {
+    /// Native `0x8bbaa0` (`0x8bbbca..0x8bbc08`): tests whether the shortest arc between
+    /// `current` and `goal` is within `half_angle` up to `self.tolerance` (`0x10db124`).
+    pub(crate) fn facing_within(
+        &self,
+        current: f32,
+        goal: f32,
+        half_angle: f32,
+    ) -> Result<bool, real::MathError> {
         let delta = self.delta(current, goal)?.abs();
-        Ok(delta <= self.window
-            || f32::from_bits(real::sub(delta.to_bits(), self.window.to_bits())?).abs()
+        Ok(delta <= half_angle
+            || f32::from_bits(real::sub(delta.to_bits(), half_angle.to_bits())?).abs()
                 < self.tolerance)
+    }
+
+    pub(crate) fn cast_ready(&self, current: f32, goal: f32) -> Result<bool, real::MathError> {
+        self.facing_within(current, goal, self.window)
     }
     pub(crate) fn normalize(
         &self,
@@ -686,6 +697,26 @@ pub(crate) mod tests {
         .with_native_game_clock(&image, budget)
         .unwrap();
         (image, origin, numeric, budget)
+    }
+
+    #[test]
+    fn facing_within_checks_arbitrary_half_angle_and_tolerance() {
+        let rules = Rules {
+            period: 0.03,
+            window: 0.25,
+            tolerance: 0.03125,
+            half_turn: 6.,
+            full_turn: 12.,
+            visual: None,
+            profile: None,
+            timed: None,
+        };
+        assert!(rules.facing_within(1.0, 1.5, 0.5).unwrap());
+        assert!(rules.facing_within(1.0, 1.515625, 0.5).unwrap());
+        assert!(!rules.facing_within(1.0, 1.5625, 0.5).unwrap());
+        // Wrap-around across full_turn boundary (11.75 to 0.25 -> shortest arc 0.5).
+        assert!(rules.facing_within(11.75, 0.25, 0.5).unwrap());
+        assert!(!rules.facing_within(11.25, 0.25, 0.5).unwrap());
     }
 
     #[test]

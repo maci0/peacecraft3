@@ -6148,3 +6148,264 @@ fn is_unit_enemy_reads_the_players_view_and_never_counts_neutral_passive() {
     assert_eq!(ally(h, b, own).unwrap(), Value::Bool(false));
     assert_eq!(ally(h, a, own).unwrap(), Value::Bool(true));
 }
+
+#[test]
+fn read_attack_half_angle_reads_misc_profile_and_rejects_invalid_values() {
+    let stock = b"[Misc]\nAttackHalfAngle=0.5\n";
+    let custom = b"[Misc]\nAttackHalfAngle=0.375\n";
+    assert_eq!(
+        ObjectHost::read_attack_half_angle(&[("stock", stock)], 4096).unwrap(),
+        0.5
+    );
+    assert_eq!(
+        ObjectHost::read_attack_half_angle(&[("stock", stock), ("map", custom)], 4096).unwrap(),
+        0.375
+    );
+    for bad in [
+        &b"[Misc]\nOther=1.0\n"[..],
+        &b"[Misc]\nAttackHalfAngle=-0.25\n"[..],
+        &b"[Misc]\nAttackHalfAngle=NaN\n"[..],
+        &b"[Misc]\nAttackHalfAngle=Inf\n"[..],
+    ] {
+        assert!(ObjectHost::read_attack_half_angle(&[("bad", bad)], 4096).is_err());
+    }
+
+    let (mut vm, _, _) = open(&armed("64", "normal"));
+    let h = &mut vm.host().inner;
+    for bad in [-0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(h.admit_attack_half_angle(bad).is_err());
+    }
+    h.admit_attack_half_angle(0.0).unwrap();
+    h.admit_attack_half_angle(0.375).unwrap();
+}
+
+#[test]
+#[ignore = "requires PCX_WAR3_EXE; native attack-facing turn gate and ranged stationary timed facing"]
+fn native_attack_facing_turns_before_swing_and_timed_facing_admits_ranged_weapons() {
+    let (image, origin, numeric, budget) =
+        crate::unit_activity::heading::tests::selected_numeric_image();
+    let registry = crate::campaign_client::order_registry(&image, origin.clone()).unwrap();
+    let activity = crate::campaign_client::unit_activity(&image, origin, &registry)
+        .unwrap()
+        .with_heading(&image, &numeric, budget)
+        .unwrap();
+    let heading = activity.heading_rules().unwrap();
+    let profile = heading.profile.as_ref().unwrap();
+
+    // Ranged missile + splash + nonzero minRange unit: native 0x4ab440/0x800140 admits stationary timed turns.
+    let mut ranged = armed("400", "missile");
+    ranged.retain(|(id, _)| id != b"W005");
+    ranged.extend([
+        column(
+            b"W005",
+            SlkId::UnitWeapons,
+            "acquire",
+            FieldKind::Real,
+            "500",
+        ),
+        column(
+            b"W011",
+            SlkId::UnitWeapons,
+            "minRange",
+            FieldKind::Real,
+            "100",
+        ),
+        column(b"W012", SlkId::UnitWeapons, "Farea1", FieldKind::Int, "25"),
+        column(b"W013", SlkId::UnitWeapons, "Harea1", FieldKind::Int, "50"),
+        column(b"W014", SlkId::UnitWeapons, "Qarea1", FieldKind::Int, "100"),
+        column(
+            b"W015",
+            SlkId::UnitWeapons,
+            "Hfact1",
+            FieldKind::Real,
+            "0.5",
+        ),
+        column(
+            b"W016",
+            SlkId::UnitWeapons,
+            "Qfact1",
+            FieldKind::Real,
+            "0.25",
+        ),
+        column(
+            b"W017",
+            SlkId::UnitWeapons,
+            "splashTargs1",
+            FieldKind::Token,
+            "ground,enemy",
+        ),
+        column(
+            b"H001",
+            SlkId::UnitData,
+            &profile.turn_column,
+            FieldKind::Real,
+            "0.4",
+        ),
+        column(
+            b"H002",
+            SlkId::UnitData,
+            &profile.window_column,
+            FieldKind::Real,
+            "30",
+        ),
+        column(
+            b"H003",
+            SlkId::UnitData,
+            &profile.selector_column,
+            FieldKind::Int,
+            "5",
+        ),
+    ]);
+    let mut speed = column(
+        b"M002",
+        SlkId::UnitData,
+        "Missilespeed",
+        FieldKind::Int,
+        "900",
+    );
+    speed.1.metadata.as_mut().unwrap().source = FieldSource::Profile {
+        key: "missilespeed".into(),
+        index: 0,
+        slots: 1,
+    };
+    ranged.push(speed);
+
+    let extra = format!(
+        "{}\n{}{DECLARATIONS}{BUFF_DECLARATIONS}\n\
+native SetUnitFacingTimed takes unit u, real a, real d returns nothing\n\
+native SetUnitFacing takes unit u, real a returns nothing\n\
+native SetUnitPosition takes unit u, real x, real y returns nothing\n",
+        enumeration::TRIGGERS,
+        super::activity::ORDERS,
+    );
+    let mut h = position_host_admitting(1000, 16, MAP, &extra, &ranged, |h| h)
+        .with_locations()
+        .unwrap()
+        .with_player_unit_events(8)
+        .unwrap()
+        .with_unit_states(crate::playercolor_host::UnitStateBudget { max_records: 8 })
+        .unwrap()
+        .with_player_alliances(crate::playercolor_host::PlayerAllianceBudget { max_records: 8 })
+        .unwrap()
+        .with_unit_explosions(8)
+        .unwrap()
+        .with_player_scores()
+        .unwrap()
+        .with_order_registry(registry)
+        .unwrap()
+        .with_script_numeric(numeric)
+        .with_script_random(Arc::new(crate::script_random::profile::fixture()), 64)
+        .unwrap()
+        .with_timer_runtime(0.)
+        .unwrap();
+    h.admit_unit_activity(activity, 65536).unwrap();
+    h.native("SetRandomSeed", &[Value::Int(7)]).unwrap();
+    h.admit_unit_vitals(HeroVitals {
+        life_per_strength: 25.0,
+        mana_per_intelligence: 15.0,
+        life_regen_per_strength: 0.0,
+        mana_regen_per_intelligence: 0.0,
+    })
+    .unwrap();
+    h.admit_combat(rules(), "attack").unwrap();
+    h.admit_attack_half_angle(0.5).unwrap();
+    h.admit_native_game_clock().unwrap();
+    assert!(
+        h.pace_native_game_clock(std::time::Duration::ZERO, &mut 100)
+            .unwrap()
+    );
+
+    let ctx = Arc::clone(h.player_context().unwrap());
+    let mut vm = Arc::clone(&ctx.scripts).owned_vm(h);
+    vm.init_globals().unwrap();
+    vm.call("setup", &[]).unwrap();
+    vm.call("listen", &[]).unwrap();
+    let Value::Handle(a) = vm.global("A") else {
+        panic!("A");
+    };
+    let Value::Handle(b) = vm.global("B") else {
+        panic!("B");
+    };
+    let h = &mut vm.host().inner;
+
+    // 1. Stationary ranged missile + splash + minRange unit enters timed facing cleanly.
+    h.native(
+        "SetUnitFacingTimed",
+        &[Value::Handle(a), Value::Real(135.0), Value::Real(1.0)],
+    )
+    .unwrap();
+    assert!(h.require_no_static_heading(a, "probe").is_err());
+
+    // Clear static relation with Stop, then face A away from B (180 deg) and order attack.
+    let stop = h
+        .standard_command_order(a, crate::standard_command::Kind::Stop)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        h.native(
+            "IssueImmediateOrderById",
+            &[Value::Handle(a), Value::Int(stop)]
+        )
+        .unwrap(),
+        Value::Bool(true)
+    );
+    h.native(
+        "SetUnitPosition",
+        &[Value::Handle(a), Value::Real(0.0), Value::Real(0.0)],
+    )
+    .unwrap();
+    h.native(
+        "SetUnitPosition",
+        &[Value::Handle(b), Value::Real(200.0), Value::Real(0.0)],
+    )
+    .unwrap();
+    h.native("SetUnitFacing", &[Value::Handle(a), Value::Real(180.0)])
+        .unwrap();
+    assert_eq!(
+        h.native(
+            "IssueTargetOrder",
+            &[
+                Value::Handle(a),
+                Value::Str("attack".into()),
+                Value::Handle(b)
+            ]
+        )
+        .unwrap(),
+        Value::Bool(true)
+    );
+
+    // 2. First combat step must NOT start swing or fire attacked event while facing 180 deg away.
+    h.test_advance_combat().unwrap();
+    assert!(h.test_swing(a).is_none());
+    assert!(h.take_fired_event().is_none());
+
+    // Advance native physics frames (0.03s each) until A turns into the 0.5-rad AttackHalfAngle cone.
+    let mut frames_to_swing = 0;
+    for step in 1..=20 {
+        assert!(
+            h.pace_native_game_clock(std::time::Duration::from_millis(30), &mut 10_000)
+                .unwrap()
+        );
+        while let Some(point) = h
+            .next_native_physics_boundary(h.native_game_point().unwrap())
+            .unwrap()
+        {
+            h.begin_native_physics(point, &mut 10_000).unwrap();
+            h.finish_native_physics(point, &mut 10_000).unwrap();
+        }
+        h.test_advance_combat().unwrap();
+        if h.test_swing(a).is_some() {
+            frames_to_swing = step;
+            break;
+        }
+    }
+    // From pi (~3.1416 rad) to within 0.5 rad at 0.4 rad/frame takes ceil((pi - 0.5) / 0.4) = 7 frames.
+    assert!(
+        frames_to_swing >= 6,
+        "expected gradual turning over physics frames, got {frames_to_swing}"
+    );
+    assert!(
+        h.take_fired_event().is_some(),
+        "EVENT_UNIT_ATTACKED must fire when swing begins after turning into AttackHalfAngle"
+    );
+}
