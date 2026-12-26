@@ -289,6 +289,8 @@ fn executable_getter_pointer_coincidence_keeps_true_data_ambiguity_strict() {
         .0;
     let pointer = getter.to_le_bytes().to_vec();
     memory.push((0x700000, pointer.clone(), true));
+    // Unaligned byte coincidence inside non-vtable data is not an x86 vtable slot.
+    memory.push((0x700003, pointer.clone(), false));
     assert_eq!(decode(&memory).unwrap().classes.len(), CLASS_NAMES.len());
     memory.push((0x710000, pointer, false));
     assert!(
@@ -533,15 +535,19 @@ fn selected_original_autocast_classes_bind() {
     let codes: Vec<[u8; 4]> = rules.classes.iter().map(|c| c.code).collect();
     for code in [
         b"Aweb", b"Afae", b"Aren", b"Ablo", b"AUfu", b"Arst", b"ANms", b"AEim", b"Arep", b"ANba",
-        b"Acrs", b"Ambt", b"Anhe", b"Asps", b"Afak", b"ANpa",
+        b"Acrs", b"Ambt", b"Anhe", b"Asps", b"Afak", b"ANpa", b"AUcb", b"AEpa", b"Asds", b"Afzy",
+        b"AHfa", b"Avng", b"AHca", b"Amel", b"ANia", b"Arpb", b"Arpl", b"Arpm",
     ] {
         assert!(codes.contains(code), "missing autocast class {code:?}");
     }
     let class = |code: &[u8; 4]| rules.classes.iter().find(|c| c.code == *code).unwrap();
-    // Inner Fire, Web, Raise Dead, Black Arrow and Heal share the decoded ON handler;
-    // Mana Shield and Immolation override the update hook and stay undecoded.
+    // Inner Fire, Web, Raise Dead, Black Arrow, Heal and the remaining ordinary autocast classes
+    // share the decoded ON handler; Mana Shield and Immolation override the update hook and stay
+    // undecoded.
     for code in [
         b"Ainf", b"Aweb", b"Arai", b"ANba", b"Ahea", b"Ambt", b"Anhe", b"Asps", b"Afak", b"ANpa",
+        b"AUcb", b"AEpa", b"Asds", b"Afzy", b"AHfa", b"Avng", b"AHca", b"Amel", b"ANia", b"Arpb",
+        b"Arpl", b"Arpm",
     ] {
         assert!(class(code).enable.is_some(), "no ON decode for {code:?}");
     }
@@ -581,8 +587,19 @@ fn selected_original_autocast_classes_bind() {
     let timing = class(b"Ahea").tick.expect("selected Heal tick timing");
     assert!(timing.retry > timing.minimum_after_cast);
     assert!(timing.minimum_after_cast > 0.);
-    for code in [b"Aslo", b"Anhe", b"Asps", b"Afak", b"ANpa"] {
+    for code in [
+        b"Aslo", b"Anhe", b"Asps", b"Afak", b"ANpa", b"AUcb", b"AEpa", b"Asds", b"Afzy", b"AHfa",
+        b"Avng", b"AHca", b"Amel", b"ANia", b"Arpb", b"Arpl", b"Arpm",
+    ] {
         assert_eq!(class(code).tick, Some(timing));
+    }
+    for code in [
+        b"AUcb", b"Asds", b"Afzy", b"Avng", b"Amel", b"Arpb", b"Arpl", b"Arpm",
+    ] {
+        assert_eq!(class(code).enable, class(b"Ahea").enable);
+    }
+    for code in [b"AEpa", b"AHfa", b"AHca", b"ANia"] {
+        assert_eq!(class(code).enable, class(b"ANba").enable);
     }
     assert_ne!(class(b"Anhe").on, class(b"Ahea").on);
     assert_ne!(class(b"Anhe").off, class(b"Ahea").off);
