@@ -421,7 +421,10 @@ when it is 2400 or 4400 away, with no search-radius limit (the probe map's own `
 recreation is 900, far below both distances), and starts an explicit `harvest` on a tree that far from every depot. The recreation
 (`harvest_runtime.rs`, `select_depot`) no longer bounds lumber depot choice by `Ahar.Area`.
 
-Not established, so unchanged or refused: gold return distance (no gold probe; the bound stays),
+Not established (original-client gold probe still missing): gold return distance (`harvest_runtime.rs`,
+`select_depot` currently ignores `Ahar.Area` for both lumber and gold; `gold_harvest_runtime.rs:353`
+still prints the stale `acquisition radius {}` wording in its refusal message and needs a code fix,
+and `gold_harvest_runtime.rs:105` also mentions `Ahar Area` in its initial-order refusal),
 the choice among several depots (nearest by straight distance, ties by handle, is the recreation's),
 whether the nearest means path or straight distance, a worker with no depot at all (refused
 loudly), and behavior past 4400.
