@@ -17,8 +17,8 @@ reviewed executable windows (`EngineSeedPolicy`, `RaceResolutionPolicy`,
 `draw_random_secondary_real`, recording `CallSite::RaceResolution` and
 `CallSite::Wander` in `DrawLog` alongside full checkpoint persistence.
 `crates/pcx-play/src/script_random/real.rs` also refuses exponent wrap on
-addition underflow and multiplication overflow and refuses zero in `reciprocal`
-while preserving native normal arithmetic and multiplication underflow-to-zero.
+addition underflow and refuses zero in `reciprocal`, while preserving native
+`0x99ffe0` multiplication flush-to-zero (required for huge-angle trig inputs).
 
 ## Explicit new-game input (2026-12-16)
 
