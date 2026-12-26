@@ -10,6 +10,7 @@ struct GroundUniform {
     light_direction: vec4<f32>,
     light_diffuse: vec4<f32>,
     light_ambient: vec4<f32>,
+    fog_bounds: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var ground_texture: texture_2d_array<f32>;
@@ -20,6 +21,9 @@ struct GroundUniform {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var shadow_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var shadow_sampler: sampler;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var fog_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var fog_sampler: sampler;
 
 struct VertexIn {
     @builtin(instance_index) instance_index: u32,
@@ -84,18 +88,21 @@ fn sample_selector(packed: u32, uv: vec2<f32>) -> vec4<f32> {
     return textureSample(ground_texture, ground_sampler, uv, layer);
 }
 
-fn over(above: vec4<f32>, below: vec4<f32>) -> vec4<f32> {
-    return above * above.a + below * (1.0 - above.a);
-}
-
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let uv = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
-    var color = sample_selector(in.selectors.w, uv);
-    color = over(color, sample_selector(in.selectors.z, uv));
-    color = over(color, sample_selector(in.selectors.y, uv));
-    color = over(color, sample_selector(in.selectors.x, uv));
-    color = vec4<f32>(color.rgb * in.light, color.a);
+    let layer0 = sample_selector(in.selectors.x, uv);
+    let layer1 = sample_selector(in.selectors.y, uv);
+    let layer2 = sample_selector(in.selectors.z, uv);
+    let layer3 = sample_selector(in.selectors.w, uv);
+    // Bottom-to-top SRCALPHA/INVSRCALPHA compositing matches multi-pass terrain
+    // blending: empty slots yield alpha 0 (no-op) and transparent texels never
+    // leak hidden RGB or double-multiply alpha across 3- and 4-layer tiles.
+    var rgb = layer0.rgb;
+    rgb = mix(rgb, layer1.rgb, layer1.a);
+    rgb = mix(rgb, layer2.rgb, layer2.a);
+    rgb = mix(rgb, layer3.rgb, layer3.a);
+    var color = vec4<f32>(rgb * in.light, 1.0);
     if ground.shadow_color.a > 0.0 {
         let uv = (in.world_xy - ground.shadow_bounds.xy) / ground.shadow_bounds.zw;
         let coverage = textureSample(shadow_texture, shadow_sampler, uv).r;
@@ -105,6 +112,11 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let uv = (in.world_xy - ground.boundary_bounds.xy) / ground.boundary_bounds.zw;
         let coverage = textureSample(boundary_texture, boundary_sampler, uv).r;
         color = vec4<f32>(mix(color.rgb, ground.boundary_color.rgb, coverage * ground.boundary_color.a), 1.0);
+    }
+    if ground.fog_bounds.z > 0.0 && ground.fog_bounds.w > 0.0 {
+        let uv = (in.world_xy - ground.fog_bounds.xy) / ground.fog_bounds.zw;
+        let fog = textureSample(fog_texture, fog_sampler, uv);
+        color = vec4<f32>(color.rgb * (1.0 - fog.a) + fog.rgb, 1.0);
     }
     var out_color = vec4<f32>(color.rgb, 1.0);
 @if(DISTANCE_FOG) {

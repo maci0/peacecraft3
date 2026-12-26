@@ -97,14 +97,16 @@ struct GroundUniform {
     light_direction: Vec4,
     light_diffuse: Vec4,
     light_ambient: Vec4,
+    fog_bounds: Vec4,
 }
 
-// WGSL uniform block: layer array (4 vec4) + 7 vec4 members = 11 vec4s.
-const _: () = assert!(std::mem::size_of::<GroundUniform>() == 11 * std::mem::size_of::<Vec4>());
+// WGSL uniform block: layer array (4 vec4) + 8 vec4 members = 12 vec4s.
+const _: () = assert!(std::mem::size_of::<GroundUniform>() == 12 * std::mem::size_of::<Vec4>());
 const _: () = assert!(std::mem::align_of::<GroundUniform>() == std::mem::align_of::<Vec4>());
 const _: () = assert!(std::mem::offset_of!(GroundUniform, boundary_color) == 4 * 16);
 const _: () = assert!(std::mem::offset_of!(GroundUniform, shadow_color) == 6 * 16);
 const _: () = assert!(std::mem::offset_of!(GroundUniform, light_direction) == 8 * 16);
+const _: () = assert!(std::mem::offset_of!(GroundUniform, fog_bounds) == 11 * 16);
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct GroundMaterial {
@@ -119,6 +121,9 @@ pub struct GroundMaterial {
     #[texture(5)]
     #[sampler(6)]
     shadow_texture: Option<Handle<Image>>,
+    #[texture(7)]
+    #[sampler(8)]
+    fog_texture: Option<Handle<Image>>,
 }
 
 impl GroundMaterial {
@@ -134,9 +139,11 @@ impl GroundMaterial {
                 light_direction: Vec4::ZERO,
                 light_diffuse: Vec4::ZERO,
                 light_ambient: Vec4::ZERO,
+                fog_bounds: Vec4::ZERO,
             },
             boundary_texture: None,
             shadow_texture: None,
+            fog_texture: None,
         }
     }
 
@@ -201,6 +208,27 @@ impl GroundMaterial {
     pub fn clear_boundary(&mut self) {
         self.params.boundary_color = Vec4::ZERO;
         self.boundary_texture = None;
+    }
+
+    /// World fog-of-war / black-mask / boundary overlay texture in premultiplied
+    /// numeric RGBA8 (`rgb * a, a`), mapped over terrain world X/Y bounds.
+    pub fn set_fog_of_war(
+        &mut self,
+        texture: Handle<Image>,
+        bounds: Vec4,
+    ) -> Result<(), &'static str> {
+        if !bounds.is_finite() || bounds.z <= 0.0 || bounds.w <= 0.0 {
+            return Err("invalid terrain fog-of-war bounds");
+        }
+        self.fog_texture = Some(texture);
+        self.params.fog_bounds = bounds;
+        Ok(())
+    }
+
+    /// Remove the world fog-of-war overlay pass.
+    pub fn clear_fog_of_war(&mut self) {
+        self.params.fog_bounds = Vec4::ZERO;
+        self.fog_texture = None;
     }
     #[must_use]
     pub fn layer_base(&self) -> [u32; 16] {
@@ -898,6 +926,20 @@ mod tests {
         assert_eq!(material.params.light_diffuse, Vec4::new(0.6, 0.6, 0.6, 0.));
         material.clear_directional_light();
         assert_eq!(material.params.light_direction, Vec4::ZERO);
+        material
+            .set_fog_of_war(Handle::default(), Vec4::new(-128.0, -64.0, 256.0, 128.0))
+            .unwrap();
+        assert_eq!(
+            material.params.fog_bounds,
+            Vec4::new(-128.0, -64.0, 256.0, 128.0)
+        );
+        assert!(
+            material
+                .set_fog_of_war(Handle::default(), Vec4::new(0.0, 0.0, 0.0, 128.0))
+                .is_err()
+        );
+        material.clear_fog_of_war();
+        assert_eq!(material.params.fog_bounds, Vec4::ZERO);
     }
 
     fn blp(width: u32, height: u32, indices: &[u8]) -> Vec<u8> {

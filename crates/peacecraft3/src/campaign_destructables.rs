@@ -208,6 +208,9 @@ pub(super) fn project(
                 state.vertices += vertices;
                 state.actors.insert(id, actor);
             }
+            let fog_tint = input.object_fog.map_or([1.0; 3], |fog| {
+                fog.tint([instance.pose.translation.x, -instance.pose.translation.z])
+            });
             state.actors.get_mut(&id).expect("inserted actor").update(
                 visual,
                 input.now,
@@ -218,6 +221,7 @@ pub(super) fn project(
                     input.sun.map(|sun| (sun, input.parameters)),
                     input.view,
                     input.camera_rotation,
+                    fog_tint,
                 ),
             )?;
             Ok(())

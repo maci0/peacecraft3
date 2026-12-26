@@ -31,6 +31,40 @@ pub(super) fn pose(position: [f32; 3], angle: f32, scale: [f32; 3]) -> Result<Tr
     Ok(pose)
 }
 
+/// Multiplicative object fog-of-war tint matching `Warcraft III.exe`
+/// `0x736716` (object LUT starts from `0xFFFFFFFF` white and ramps to
+/// `FoggedObject` / `BlackMaskedObject`).
+#[derive(Clone, Copy)]
+pub(super) struct ObjectFog<'a> {
+    pub sampler: pcx_play::playercolor_host::VisionSampler<'a>,
+    pub fog: bool,
+    pub mask: bool,
+    pub colors: peacecraft3::campaign_boundary::FogOfWarColors,
+}
+
+impl ObjectFog<'_> {
+    pub(super) fn tint(self, position: [f32; 2]) -> [f32; 3] {
+        use pcx_play::playercolor_host::VisionState;
+        let state = self
+            .sampler
+            .presented(position, self.fog, self.mask)
+            .unwrap_or(VisionState::Masked);
+        match state {
+            VisionState::Visible => [1.0; 3],
+            VisionState::Fogged => [
+                f32::from(self.colors.fogged_object[0]) / 255.0,
+                f32::from(self.colors.fogged_object[1]) / 255.0,
+                f32::from(self.colors.fogged_object[2]) / 255.0,
+            ],
+            VisionState::Masked => [
+                f32::from(self.colors.black_masked_object[0]) / 255.0,
+                f32::from(self.colors.black_masked_object[1]) / 255.0,
+                f32::from(self.colors.black_masked_object[2]) / 255.0,
+            ],
+        }
+    }
+}
+
 pub(super) struct Input<'a> {
     pub reader: &'a pcx_assets::Resolver,
     pub terrain: &'a pcx_map::Terrain,
@@ -42,6 +76,8 @@ pub(super) struct Input<'a> {
     pub view: Option<&'a bevy::camera::primitives::Frustum>,
     /// Scene camera rotation in world space, used to orient billboarded joints.
     pub camera_rotation: Option<Quat>,
+    /// Multiplicative fog-of-war tint for static world objects (doodads and destructables).
+    pub object_fog: Option<ObjectFog<'a>>,
 }
 
 pub(super) fn project<'a>(
@@ -104,6 +140,9 @@ pub(super) fn project<'a>(
                     Visibility::Hidden
                 };
             }
+            let fog_tint = input.object_fog.map_or([1.0; 3], |fog| {
+                fog.tint([row.source.position[0], row.source.position[1]])
+            });
             if let Err(error) = actor.update(
                 visual,
                 input.now,
@@ -114,6 +153,7 @@ pub(super) fn project<'a>(
                     input.sun.map(|sun| (sun, input.parameters)),
                     input.view,
                     input.camera_rotation,
+                    fog_tint,
                 ),
             ) {
                 state.last_error = Some(format!("doodad {id}: {error}"));

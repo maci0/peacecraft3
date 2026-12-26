@@ -589,6 +589,141 @@ fn water_frame_paths(tex_file: &str, count: u32) -> Result<Vec<String>, String> 
         .collect())
 }
 
+/// Source-authored water depth levels (`UI\MiscData.txt` `[Water]`) and
+/// shallow/deep ARGB endpoints (`TerrainArt\Water.slk`), matching the native
+/// 256-entry LUT built at `Warcraft III.exe` `0x74b980` + `0x715ce0`.
+#[derive(Clone, Debug, PartialEq)]
+struct WaterDepthLut {
+    min_depth: f32,
+    max_depth: f32,
+    entries: [[u8; 4]; 256],
+}
+
+impl WaterDepthLut {
+    fn from_sources(
+        profile: &pcx_tera::WaterProfile<'_>,
+        misc_bytes: &[u8],
+    ) -> Result<Option<Self>, String> {
+        let Some(smin) = water_slk_rgba(profile, "Smin")? else {
+            return Ok(None);
+        };
+        let Some(smax) = water_slk_rgba(profile, "Smax")? else {
+            return Ok(None);
+        };
+        let Some(dmin) = water_slk_rgba(profile, "Dmin")? else {
+            return Ok(None);
+        };
+        let Some(dmax) = water_slk_rgba(profile, "Dmax")? else {
+            return Ok(None);
+        };
+        let (min_depth, deep_level, max_depth) = read_water_depths(misc_bytes)?;
+        let span = max_depth - min_depth;
+        if !(span.is_finite() && span > 0.0) {
+            return Err("UI\\MiscData.txt: Water MaxDepth must exceed MinDepth".into());
+        }
+        // Native `0x74b9f6..0x74ba07`: `cvttss2si((deep_level - min_depth) / (max_depth - min_depth) * 255.0)`.
+        let deep_index = (((deep_level - min_depth) / span) * 255.0).clamp(0.0, 255.0) as usize;
+        let mut entries = [[255u8; 4]; 256];
+        fill_rgba_ramp(&mut entries, 0, deep_index, smin, smax);
+        fill_rgba_ramp(&mut entries, deep_index, 255, dmin, dmax);
+        Ok(Some(Self {
+            min_depth,
+            max_depth,
+            entries,
+        }))
+    }
+
+    fn sample(&self, depth: f32) -> [f32; 4] {
+        let t = ((depth - self.min_depth) / (self.max_depth - self.min_depth)).clamp(0.0, 1.0);
+        let idx = ((t * 255.0) as usize).min(255);
+        self.entries[idx].map(|c| f32::from(c) / f32::from(u8::MAX))
+    }
+}
+
+/// Linear channel ramp matching native `0x715ce0` (`cvttss2si(start + delta * (i / span))`).
+fn fill_rgba_ramp(lut: &mut [[u8; 4]; 256], start: usize, end: usize, from: [u8; 4], to: [u8; 4]) {
+    if start >= end {
+        lut[start.min(255)] = to;
+        return;
+    }
+    let span = (end - start) as f32;
+    for (step, slot) in lut[start..=end].iter_mut().enumerate() {
+        let t = (step as f32) / span;
+        *slot = std::array::from_fn(|c| {
+            let a = f32::from(from[c]);
+            let d = f32::from(to[c]) - a;
+            (a + d * t).clamp(0.0, 255.0) as u8
+        });
+    }
+}
+
+fn water_slk_rgba(
+    profile: &pcx_tera::WaterProfile<'_>,
+    prefix: &str,
+) -> Result<Option<[u8; 4]>, String> {
+    let keys = ["R", "G", "B", "A"].map(|suffix| format!("{prefix}_{suffix}"));
+    let mut values = [0u8; 4];
+    for (index, key) in keys.iter().enumerate() {
+        let Some(raw) = profile.field(key) else {
+            return Ok(None);
+        };
+        let parsed = raw
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("Water.slk: invalid {key} byte {raw:?}"))?;
+        values[index] = parsed;
+    }
+    Ok(Some(values))
+}
+
+fn read_water_depths(bytes: &[u8]) -> Result<(f32, f32, f32), String> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|e| format!("UI\\MiscData.txt: invalid UTF-8: {e}"))?;
+    let mut in_water = false;
+    let mut min_depth = None;
+    let mut deep_level = None;
+    let mut max_depth = None;
+    for raw_line in text.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[')
+            && let Some(section) = rest.strip_suffix(']')
+        {
+            in_water = section.trim().eq_ignore_ascii_case("water");
+            continue;
+        }
+        if !in_water {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let parse_f32 = |name: &str| {
+            value
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("UI\\MiscData.txt: invalid Water/{name}"))
+        };
+        if key.eq_ignore_ascii_case("MinDepth") {
+            min_depth = Some(parse_f32("MinDepth")?);
+        } else if key.eq_ignore_ascii_case("DeepLevel") {
+            deep_level = Some(parse_f32("DeepLevel")?);
+        } else if key.eq_ignore_ascii_case("MaxDepth") {
+            max_depth = Some(parse_f32("MaxDepth")?);
+        }
+    }
+    Ok((
+        min_depth.ok_or("UI\\MiscData.txt: missing Water/MinDepth")?,
+        deep_level.ok_or("UI\\MiscData.txt: missing Water/DeepLevel")?,
+        max_depth.ok_or("UI\\MiscData.txt: missing Water/MaxDepth")?,
+    ))
+}
+
 fn prepare_water(
     terrain: &Terrain,
     reader: &pcx_assets::Resolver,
@@ -724,6 +859,25 @@ fn prepare_water(
         .iter()
         .map(|[x, y, z]| [*x, *z, -*y])
         .collect();
+    if let Ok(misc_asset) = reader.resolve_bounded("UI\\MiscData.txt", read_limit)
+        && let Some(lut) = WaterDepthLut::from_sources(&profile, &misc_asset.bytes)
+            .map_err(|detail| read_error("UI\\MiscData.txt", detail))?
+    {
+        let colors: Vec<[f32; 4]> = mesh
+            .positions
+            .iter()
+            .zip(&mesh.uvs)
+            .map(|([_, _, water_z], [u, v])| {
+                let cx = (*u).round().clamp(0.0, terrain.width() as f32) as u32;
+                let cy = (*v).round().clamp(0.0, terrain.height() as f32) as u32;
+                let ground_z =
+                    pcx_tera::corner_world(terrain, cx, cy).map_or(*water_z, |corner| corner[2]);
+                lut.sample(*water_z - ground_z)
+            })
+            .collect();
+        render_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        receipts.push(receipt(&misc_asset));
+    }
     render_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     render_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, mesh.uvs.clone());
     render_mesh.insert_indices(Indices::U32(mesh.indices.clone()));
@@ -1307,6 +1461,48 @@ mod tests {
         assert_eq!(
             sampler.address_mode_v,
             bevy::image::ImageAddressMode::Repeat
+        );
+    }
+
+    #[test]
+    fn water_depth_lut_interpolates_shallow_and_deep_ramps_from_source_tables() {
+        let slk = concat!(
+            "ID;PWXL;N;E\r\n",
+            "C;Y1;X1;K\"waterID\"\r\nC;X2;K\"height\"\r\n",
+            "C;X3;K\"Smin_R\"\r\nC;X4;K\"Smin_G\"\r\nC;X5;K\"Smin_B\"\r\nC;X6;K\"Smin_A\"\r\n",
+            "C;X7;K\"Smax_R\"\r\nC;X8;K\"Smax_G\"\r\nC;X9;K\"Smax_B\"\r\nC;X10;K\"Smax_A\"\r\n",
+            "C;X11;K\"Dmin_R\"\r\nC;X12;K\"Dmin_G\"\r\nC;X13;K\"Dmin_B\"\r\nC;X14;K\"Dmin_A\"\r\n",
+            "C;X15;K\"Dmax_R\"\r\nC;X16;K\"Dmax_G\"\r\nC;X17;K\"Dmax_B\"\r\nC;X18;K\"Dmax_A\"\r\n",
+            "C;Y2;X1;K\"LSha\"\r\nC;X2;K-0.7\r\n",
+            "C;X3;K10\r\nC;X4;K20\r\nC;X5;K30\r\nC;X6;K40\r\n",
+            "C;X7;K110\r\nC;X8;K120\r\nC;X9;K130\r\nC;X10;K140\r\n",
+            "C;X11;K50\r\nC;X12;K60\r\nC;X13;K70\r\nC;X14;K200\r\n",
+            "C;X15;K150\r\nC;X16;K160\r\nC;X17;K170\r\nC;X18;K255\r\n",
+            "E\r\n"
+        );
+        let misc = b"[Water]\nMinDepth=10\nDeepLevel=60\nMaxDepth=110\n";
+        let table = pcx_slq::Table::parse(slk.as_bytes()).unwrap();
+        let profile = pcx_tera::WaterProfile::open(
+            &table,
+            "Water.slk",
+            pcx_tera::WaterSelection::Tileset,
+            &terrain(0x40),
+        )
+        .unwrap();
+        let lut = WaterDepthLut::from_sources(&profile, misc)
+            .unwrap()
+            .expect("depth LUT built");
+        assert_eq!(lut.entries[0], [10, 20, 30, 40]);
+        // At `DeepLevel` (`(60 - 10) / (110 - 10) * 255 = 127`), second ramp starts at `Dmin`.
+        assert_eq!(lut.entries[127], [50, 60, 70, 200]);
+        assert_eq!(lut.entries[255], [150, 160, 170, 255]);
+        assert_eq!(
+            lut.sample(10.0),
+            [10, 20, 30, 40].map(|c| f32::from(c) / 255.0)
+        );
+        assert_eq!(
+            lut.sample(110.0),
+            [150, 160, 170, 255].map(|c| f32::from(c) / 255.0)
         );
     }
 

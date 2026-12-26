@@ -108,6 +108,7 @@ pub(crate) struct UnitActors {
     parameters: Option<Arc<pcx_play::menu_lighting::Parameters>>,
     parameters_attempted: bool,
     palette: Option<Arc<TeamPalette>>,
+    fog_colors: Option<peacecraft3::campaign_boundary::FogOfWarColors>,
     water: Option<Result<WaterSurface, String>>,
     sky: sky::Sky,
     doodads: doodads::Doodads,
@@ -1464,13 +1465,14 @@ impl Actor {
         assets: &mut DrawAssets,
         (visibility, transforms): (&mut Query<&mut Visibility>, &mut ActorTransforms<'_, '_>),
         terrain: &pcx_map::Terrain,
-        (light, view, camera_rotation): (
+        (light, view, camera_rotation, fog_tint): (
             Option<(
                 &pcx_play::day_night::Sun,
                 &pcx_play::menu_lighting::Parameters,
             )>,
             Option<&Frustum>,
             Option<Quat>,
+            [f32; 3],
         ),
     ) -> Result<(), String> {
         let animation = visual.animation()?;
@@ -1512,10 +1514,16 @@ impl Actor {
             return Ok(());
         }
         let blend = animation.blend_sample(now)?;
-        let tint = match visual {
+        let base_tint = match visual {
             Visual::Unit(unit, ..) => unit_tint(unit, self.tint, self.channel_scale),
             _ => [self.tint[0], self.tint[1], self.tint[2], 1.0],
         };
+        let tint = [
+            base_tint[0] * fog_tint[0],
+            base_tint[1] * fog_tint[1],
+            base_tint[2] * fog_tint[2],
+            base_tint[3],
+        ];
         if tint[3] < 1.0
             && self
                 .material_modes
@@ -2046,6 +2054,12 @@ fn project(
             Ok(palette) => state.palette = Some(Arc::new(palette)),
             Err(e) => state.last_error = Some(format!("UI/war3skins.txt: {e}")),
         }
+        state.fog_colors = reader
+            .resolve_bounded("UI\\MiscData.txt", 1 << 20)
+            .ok()
+            .and_then(|asset| {
+                peacecraft3::campaign_boundary::FogOfWarColors::read(&asset.bytes, 1 << 20).ok()
+            });
     }
     let Some(palette) = state.palette.clone() else {
         return;
@@ -2221,12 +2235,27 @@ fn project(
                     sun.as_ref().map(|s| (s, &*parameters)),
                     view.as_ref(),
                     camera_rotation,
+                    [1.0; 3],
                 ),
             )
         {
             state.last_error = Some(format!("unit {id:?}: {e}"));
         }
     }
+    let object_fog = sight
+        .filter(|viewer| viewer.fog || viewer.mask)
+        .zip(state.fog_colors)
+        .and_then(|(viewer, colors)| {
+            objects
+                .vision_sampler(viewer.identity)
+                .ok()
+                .map(|sampler| doodads::ObjectFog {
+                    sampler,
+                    fog: viewer.fog,
+                    mask: viewer.mask,
+                    colors,
+                })
+        });
     let draw = doodads::Input {
         reader: &reader,
         terrain: &context.terrain,
@@ -2236,6 +2265,7 @@ fn project(
         sun: sun.as_ref(),
         view: view.as_ref(),
         camera_rotation,
+        object_fog,
     };
     project_ground_items(
         &mut commands,
@@ -2465,6 +2495,7 @@ fn project_ground_items<'a>(
                     draw.sun.map(|sun| (sun, draw.parameters)),
                     draw.view,
                     draw.camera_rotation,
+                    [1.0; 3],
                 ),
             )
         {

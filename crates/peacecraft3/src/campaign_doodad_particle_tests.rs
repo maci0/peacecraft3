@@ -40,6 +40,7 @@ fn draw(
             sun: None,
             view: None,
             camera_rotation: None,
+            object_fog: None,
         },
         std::iter::once(&source.row),
     );
