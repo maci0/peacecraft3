@@ -58,7 +58,7 @@ pub struct Rules {
     pub slow: Option<slow::Rules>,
 }
 /// Native class names whose getter, class ABI and OFF handler are read from the selected client.
-const CLASS_NAMES: [&str; 21] = [
+const CLASS_NAMES: [&str; 33] = [
     "CAbilitySlow",
     "CAbilityInnerFire",
     "CAbilityHeal",
@@ -80,6 +80,18 @@ const CLASS_NAMES: [&str; 21] = [
     "CAbilitySpellSteal",
     "CAbilityFlamingAttack",
     "CAbilityParasite",
+    "CAbilityCarrionScarabs",
+    "CAbilityPoisonArrows",
+    "CAbilitySelfDestruct",
+    "CAbilityFrenzy",
+    "CAbilityFlamingArrows",
+    "CAbilityVengeance",
+    "CAbilityColdArrows",
+    "CAbilityMeatLoad",
+    "CAbilityIncinerateArrow",
+    "CAbilityReplenish",
+    "CAbilityReplenishLife",
+    "CAbilityReplenishMana",
 ];
 const SCANS_PER_CLASS: usize = 3;
 /// One data scan for the vtables that share an ON handler.
@@ -252,33 +264,39 @@ impl Rules {
         mut work: usize,
         mut read: impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
     ) -> Result<Self, String> {
-        let mut find = |ranges: &[(u32, &[u8])], needle: &[u8]| -> Result<u32, String> {
-            let mut matches = Vec::new();
-            for &(va, b) in ranges {
-                work = work
-                    .checked_sub(b.len())
-                    .ok_or("autocast scan work exhausted")?;
-                for i in occurrences(b, needle) {
-                    if matches.len() == 2 {
-                        return Err("autocast source anchor ambiguous".into());
+        let mut find =
+            |ranges: &[(u32, &[u8])], needle: &[u8], aligned: bool| -> Result<u32, String> {
+                let mut matches = Vec::new();
+                for &(va, b) in ranges {
+                    work = work
+                        .checked_sub(b.len())
+                        .ok_or("autocast scan work exhausted")?;
+                    for i in occurrences(b, needle) {
+                        let found = va
+                            .checked_add(i.try_into().map_err(|_| "autocast offset overflow")?)
+                            .ok_or("autocast address overflow")?;
+                        if aligned && !found.is_multiple_of(4) {
+                            continue;
+                        }
+                        if matches.len() == 2 {
+                            return Err("autocast source anchor ambiguous".into());
+                        }
+                        matches.push(found);
                     }
-                    matches.push(
-                        va.checked_add(i.try_into().map_err(|_| "autocast offset overflow")?)
-                            .ok_or("autocast address overflow")?,
-                    )
                 }
-            }
-            unique(matches.into_iter())
-        };
+                unique(matches.into_iter())
+            };
         let mut classes = Vec::new();
         let mut shared: Vec<EnableDecode> = Vec::new();
         for name in CLASS_NAMES {
-            let name_va = find(&data, format!("{name}\0").as_bytes())?;
+            let name_va = find(&data, format!("{name}\0").as_bytes(), false)?;
             let mut getter = vec![0xb8];
             getter.extend(name_va.to_le_bytes());
             getter.push(0xc3);
-            let getter_va = find(&code, &getter)?;
-            let name_slot = find(&data, &getter_va.to_le_bytes())?;
+            let getter_va = find(&code, &getter, false)?;
+            // Vtable pointer slots are 4-byte aligned in x86 `.rdata`; unaligned byte coincidences
+            // inside non-vtable data (e.g. `CAbilitySelfDestruct`) are not vtable slots.
+            let name_slot = find(&data, &getter_va.to_le_bytes(), true)?;
             // Reviewed x86 class ABI: name slot, code slot and immediate on/off virtuals.
             let table = name_slot
                 .checked_sub(0x58)

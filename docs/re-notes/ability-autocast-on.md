@@ -359,3 +359,28 @@ exact named-gate results and full output remain at
 `/tmp/pc3-sol61-08-anpa-{sources.sha256,validation-receipt.json,verified.log}`.
 No application rebuild or chapter horizon was run in this branch. Actual cast
 and native clock/wake parity remain open.
+
+## Remaining 12 ordinary autocast classes
+
+Static PE/disassembly of the reviewed Legacy `1.29.2.9231` image (`3f2ed012...`)
+identifies the remaining 12 ability classes whose vtables share the exact
+ordinary toggle, update-hook, activation (`0xb9c590` / `0xb9c5c0`) and tick
+retry/minimum (`0xb9cbb0` / `0xb9cbd0`) slots with `CAbilityHeal`:
+
+- Group 1 (`0xb81160`): `CAbilityCarrionScarabs` (`AUcb`, vtable `0xf384e0`),
+  `CAbilitySelfDestruct` (`Asds`, `0xf60138`), `CAbilityFrenzy` (`Afzy`, `0xf6e6a4`),
+  `CAbilityVengeance` (`Avng`, `0xf997fc`), `CAbilityMeatLoad` (`Amel`, `0xfa266c`),
+  `CAbilityReplenish` (`Arpb`, `0xfc3330`), `CAbilityReplenishLife` (`Arpl`, `0xfc37bc`),
+  `CAbilityReplenishMana` (`Arpm`, `0xfc3c48`).
+- Group 2: `CAbilityPoisonArrows` (`AEpa`, `0xf5e574`),
+  `CAbilityFlamingArrows` (`AHfa`, `0xf96234`), `CAbilityColdArrows` (`AHca`, `0xfa0dfc`),
+  `CAbilityIncinerateArrow` (`ANia`, `0xfb7dbc`).
+
+All 12 constructors initialize the same embedded timer at `+0x128` (`0xe6e238`)
+with no extra `+0x20` flag writes (`CAbilityCarrionScarabs` and `CAbilityVengeance`
+call the already-admitted `CAbilityRaiseDead` base constructor `0xb97860`).
+`CAbilitySelfDestruct`'s name-getter address also appears unaligned at `0x100be27`
+(`% 4 == 3`) in `.rdata`, so `autocast_rules::Rules::decode` restricts vtable
+slot discovery to 4-byte aligned data addresses while keeping aligned duplicates
+strictly ambiguous. All 33 classes now bind through `CLASS_NAMES`; automatic
+target acquisition and casting remain separate work.
