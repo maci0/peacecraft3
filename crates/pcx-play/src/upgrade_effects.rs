@@ -57,8 +57,16 @@ pub enum Effect {
     MaxMana,
     /// `rhpx`: maximum life scaled by the owner's health factor, current life keeps its ratio.
     MaxLife,
+    /// `rhpo`: maximum life scaled by `delta * round(HP * factor)` (`0x6a3700` -> `0x669250` ->
+    /// `0x67b6c0` -> `0x6be8c0` mode 1).
+    MaxLifePercent,
+    /// `rman`: maximum mana scaled by `delta * manaN` (`0x6a4170` -> `0x67b740` -> `0x680350`
+    /// mode 1).
+    MaxManaPercent,
     /// `rmnr`: mana regeneration rate.
     ManaRegen,
+    /// `rhpr`: life regeneration rate (`0x6a3a60` -> `0x680290` -> `0x6a0f20`).
+    LifeRegen,
     /// `rtma`: the player-level routine adjusts the maximum allowed count of the slot's unit
     /// type (`0x6a5480`). The unit-level routine does nothing (`0x6a4d50`).
     PlayerTechMax,
@@ -80,7 +88,10 @@ pub fn classify(effect: &EffectId, defined: bool) -> Effect {
     match effect {
         b"rmnx" => Effect::MaxMana,
         b"rhpx" => Effect::MaxLife,
+        b"rhpo" => Effect::MaxLifePercent,
+        b"rman" => Effect::MaxManaPercent,
         b"rmnr" => Effect::ManaRegen,
+        b"rhpr" => Effect::LifeRegen,
         b"rtma" => Effect::PlayerTechMax,
         b"ratd" | b"ratx" => pending(
             "the native routine converts the delta to an integer and updates selected weapons; the selection mask's source-field and enum mappings are not decoded",
@@ -88,14 +99,6 @@ pub fn classify(effect: &EffectId, defined: bool) -> Effect {
         ),
         b"rmvx" | b"rmov" => pending(
             "the native routine adds a movement bonus whose interaction with the speed limits and the slow buff is not decoded",
-            true,
-        ),
-        b"rhpo" => pending(
-            "the native routine scales a unit value from a virtual query that is not decoded",
-            true,
-        ),
-        b"rman" => pending(
-            "the native routine scales a unit type value whose UnitBalance column is not decoded",
             true,
         ),
         b"rarm" => pending(
@@ -448,6 +451,64 @@ const PROFILE: &[(u32, usize, &str)] = &[
         0x90,
         "15d6ab48a8087cadc0717babce64446a2d2d886e26a8182ada794ed8c93b03c9",
     ),
+    // `rhpo` id, apply routine, `CUnit::vtable[+0x138]` and owner-scaled base `HP` reader.
+    (
+        0x6a36f0,
+        0x6,
+        "03a2b370c1e8b3fc2568486ff8e33b83e355c178192df0450649d72073f885fa",
+    ),
+    (
+        0x6a3700,
+        0x8b,
+        "6b11b062f858f362ed0095529fd4e8ccd00c964b05884c1593462cacd076de9b",
+    ),
+    (
+        0x669250,
+        0x3c,
+        "5fd5d37235989b566f8961f47bfb6d367a00d5ec26e8e5efe0cd10bf183680ad",
+    ),
+    (
+        0x67b6c0,
+        0x71,
+        "9ac51e087a236716761c5514cc976e0e4cab3050d56a7e4a3be28e335580ff22",
+    ),
+    // `rman` id, apply routine and cached `manaN` reader.
+    (
+        0x6a4160,
+        0x6,
+        "dd3b18858de6ab9b17c3c2677c96f38d851471861bb6535b66aa4ba7559b44f2",
+    ),
+    (
+        0x6a4170,
+        0x65,
+        "3820803a9a7333a7196c3ddcabeb8fbdf6735f5b8ae7560adfada2a330595ae0",
+    ),
+    (
+        0x67b740,
+        0x3d,
+        "982c069e1a7c862f3d096d98e8e4dbfa677fa7452ca4eed199dd47466e5d7af9",
+    ),
+    // `rhpr` id, apply routine, property update and life regeneration refresh.
+    (
+        0x6a3a50,
+        0x6,
+        "24180dc0e7e58a12257ea7c9e63ba1a2d1f6179ca82883ee0b9355c36d7482d0",
+    ),
+    (
+        0x6a3a60,
+        0x44,
+        "e571dcf210054157af2fada7e8e9f1e4c5a432caf53edfcf1ca11bf6a8d23157",
+    ),
+    (
+        0x680290,
+        0x3d,
+        "e4b912715ce4323b41f0311c6978e0f9fb7af5e2f8ea38c7ab3a29a61a29ef89",
+    ),
+    (
+        0x6a0f20,
+        0x143,
+        "2391b894d43f545ffdea5dd1e81bb8eaa06e58611a1a45b5a4a556ae9d1b2065",
+    ),
     // `rmnr` id, apply routine, property update and regeneration refresh.
     (
         0x6a45f0,
@@ -541,12 +602,20 @@ const PROFILE: &[(u32, usize, &str)] = &[
     ),
 ];
 
-/// Initialized data the implemented effects rely on: the `rtma` vtable, 32 slots from `0xe9fd64`.
-const DATA_PROFILE: &[(u32, usize, &str)] = &[(
-    0xe9fd64,
-    0x80,
-    "3cfba2a916db8e253c3dc13343e45530d84459e4f8bdd9531f9c85770a09d134",
-)];
+/// Initialized data the implemented effects rely on: the `rtma` vtable (32 slots from `0xe9fd64`)
+/// and `CUnit`'s `+0x138` vtable slot (`0xe9c63c` -> `0x669250`).
+const DATA_PROFILE: &[(u32, usize, &str)] = &[
+    (
+        0xe9fd64,
+        0x80,
+        "3cfba2a916db8e253c3dc13343e45530d84459e4f8bdd9531f9c85770a09d134",
+    ),
+    (
+        0xe9c63c,
+        0x4,
+        "7391904ccf5c270e7c68899447b8991b7fa26239a26d2ca295c86cc994fed24c",
+    ),
+];
 
 /// Refuse an executable whose upgrade-effect routines differ from the reviewed ones.
 pub(crate) fn verify_profile(pe: &Pe<'_>) -> Result<(), String> {
@@ -608,6 +677,40 @@ pub fn change_max_life(
     Ok(crate::inventory_powerup_host::clamp_life_pools(
         life, max_life, dead,
     ))
+}
+
+/// Percentage maximum-life change (`rhpo`, `0x6a3700`): multiplies the level delta by the
+/// owner-handicap-scaled and rounded base `HP` (`0x669250` -> `0x67b6c0`), then applies
+/// `0x6be8c0` mode 1.
+pub fn change_max_life_percent(
+    life: f32,
+    max_life: f32,
+    base_hp: f32,
+    delta: f32,
+    factor: f32,
+    rounding: Option<LifeRounding>,
+    dead: bool,
+) -> Result<(f32, f32), String> {
+    if !base_hp.is_finite() || base_hp < 0.0 || !delta.is_finite() || !factor.is_finite() {
+        return Err("non-finite or negative base life value".into());
+    }
+    let scaled_base = round_life_with(base_hp * factor, rounding);
+    change_max_life(life, max_life, delta * scaled_base, 1.0, rounding, dead)
+}
+
+/// Percentage maximum-mana change (`rman`, `0x6a4170`): multiplies the level delta by the unit
+/// type's `manaN` (`0x67b740`), then applies `0x680350` mode 1.
+pub fn change_max_mana_percent(
+    mana: f32,
+    max_mana: f32,
+    base_mana: f32,
+    delta: f32,
+    rounding: Option<LifeRounding>,
+) -> Result<(f32, f32), String> {
+    if !base_mana.is_finite() || base_mana < 0.0 || !delta.is_finite() {
+        return Err("non-finite or negative base mana value".into());
+    }
+    change_max_mana(mana, max_mana, delta * base_mana, rounding)
 }
 
 /// One unapplied slot with the reason, kept by the host for the player and upgrade.
@@ -682,6 +785,31 @@ mod tests {
             change_max_life(60.0, 100.0, 50.0, 0.0, None, false),
             Ok((60.0, 100.0))
         );
+    }
+
+    #[test]
+    fn percent_life_and_mana_use_scaled_rounded_base_hp_and_base_mana() {
+        // Base HP 101 * handicap 0.5 = 50.5 -> rounds half-up to 51; delta 0.2 -> 10.2 -> +10.
+        assert_eq!(
+            change_max_life_percent(25.0, 51.0, 101.0, 0.2, 0.5, None, false),
+            Ok((30.0, 61.0))
+        );
+        // Living floor preserved on decrease, dead unit stays at zero life.
+        assert_eq!(
+            change_max_life_percent(1.0, 200.0, 200.0, -0.5, 1.0, None, false),
+            Ok((1.0, 100.0))
+        );
+        assert_eq!(
+            change_max_life_percent(0.0, 100.0, 100.0, 0.25, 1.0, None, true),
+            Ok((0.0, 125.0))
+        );
+        // Base mana 200 * delta 0.35 = +70; 50/200 keeps 25% ratio -> 68/270 (67.5 -> 68).
+        assert_eq!(
+            change_max_mana_percent(50.0, 200.0, 200.0, 0.35, None),
+            Ok((68.0, 270.0))
+        );
+        assert!(change_max_life_percent(10.0, 100.0, -1.0, 0.1, 1.0, None, false).is_err());
+        assert!(change_max_mana_percent(10.0, 100.0, -1.0, 0.1, None).is_err());
     }
 
     fn sylk(headers: &[&str], rows: &[&[&str]]) -> Vec<u8> {

@@ -1,10 +1,11 @@
 # Upgrade effects
 
 A researched upgrade level changes the units of the researching player. The host applies
-`rmnx` maximum mana, `rhpx` maximum life and `rmnr` mana regeneration, and records every other nonzero effect as
-unapplied with a reason. Code: `crates/pcx-play/src/upgrade_effects.rs` (slots, arithmetic),
-`unit_upgrade_effects_host.rs` (units, ledger), the effect table in
-`upgrade_research::Rules`.
+`rmnx` maximum mana, `rhpx` maximum life, `rhpo` percentage maximum life, `rman` percentage
+maximum mana, `rmnr` mana regeneration and `rhpr` life regeneration, plus player-level `rtma`,
+and records every other nonzero effect as unapplied with a reason. Code:
+`crates/pcx-play/src/upgrade_effects.rs` (slots, arithmetic), `unit_upgrade_effects_host.rs`
+(units, ledger), the effect table in `upgrade_research::Rules`.
 
 ## Data
 
@@ -86,6 +87,19 @@ the remaining source-field mappings or form-change behavior.
   rate to the research clock. A negative or non-finite resulting base rate refuses.
   Hero attribute and passive item interactions use the existing model and have not been
   compared with the client for this effect.
+- `rhpo` (`0x6a36f0` / `0x6a3700`, native-code) queries `CUnit::vtable[+0x138]` (`0xe9c63c` ->
+  `0x669250`), which calls `0x67b6c0` to read cached `UnitBalance.HP` (`0x6b4107` -> `0x6b74b0` ->
+  type-cache `+0x80` at `0x67d199`), scale by the owner's health factor (`[player+0x35c]`), and
+  round through `0x9a1d70` (`LifeRounding`). It multiplies that scaled base by `value(to) - value(from)`
+  and dispatches `0x6be8c0` mode 1, keeping the current/maximum ratio and living floor.
+- `rman` (`0x6a4160` / `0x6a4170`, native-code) reads cached `UnitBalance.manaN` (`0x6b414f` ->
+  `0x6b74d0` -> type-cache `+0x88` at `0x67d1c7` -> `0x67b740`), multiplies by
+  `value(to) - value(from)`, and dispatches `0x680350` mode 1 (skipping a negative delta on a unit
+  without maximum mana).
+- `rhpr` (`0x6a3a50` / `0x6a3a60`, native-code) adds `value(to) - value(from)` to `[unit+0x1b8]`
+  via `0x680290` and refreshes life regeneration via `0x6a0f20`, mirroring `rmnr`. Prior life
+  regeneration is integrated to the research clock before the rate changes; a negative or
+  non-finite resulting base rate refuses atomically.
 - Rounding uses the health-handicap rounder when admitted and half-up otherwise, for mana
   as well as life, because both routines call the same helper.
 
@@ -94,18 +108,16 @@ the remaining source-field mappings or form-change behavior.
 Every other slot with a nonzero change is listed by `ObjectHost::unapplied_upgrade_effects`
 (player, upgrade, slot, effect id, levels, reason) and cleared when the level returns to
 zero. Nothing is approximated. A zero change of an effect whose decoded routine adds the
-delta (`ratd`, `ratx`, `rmvx`, `rmov`, `rhpo`, `rman`) is a no-op and not listed; the
+delta (`ratd`, `ratx`, `rmvx`, `rmov`) is a no-op and not listed; the
 remaining add routines were not all decoded, so their zero-change behavior rests on
 the additive shape.
 
 | Effect | Reason it is not applied |
 | --- | --- |
 | `ratd`, `ratx` | `0x6a61f0` and `0x6a5e60` convert the level delta to an integer with `0x9a07b0`, then use the selection mask from `0xb20150`. `ratd` adds to dice-number fields and `ratx` to base-damage fields (`0xb1e770`, `0xb1e810`). For representable finite values the conversion truncates toward zero. The setters registered as `BlzSetUnitDiceNumber` and `BlzSetUnitBaseDamage` reach those same fields. For these calls, the mask selects each component slot with kind 1 through 8 and classification outside 1, `0x40`, `0x80` and `0x100`; it does not test enabled-weapon bits. Mapping those component values back to authored weapon fields and enums remains unverified, so neither effect is applied. |
-| `rarm` | Native adds `levels * ` a unit type value (`0x6894f0`, probably `defUp`) to the armor bonus (`0x680070`). The armor model has no upgrade term, and the column is not confirmed. |
+| `rarm` | Native adds `levels * defUp` (`0x6b41f7` -> `0x6ae730` -> type-cache `+0x94` at `0x67d25a` -> `0x6894f0`) to the armor bonus (`0x680070`). The armor model has no upgrade term yet. |
 | `rmvx`, `rmov` | Native adds a movement bonus (`0xb67690`); its interaction with the speed limits and the slow buff is not decoded. `rmov` multiplies by a movement property (`+0x74`). |
-| `rhpo` | Native scales a value from a virtual query at `+0x138` that is not decoded. |
-| `rman` | Native scales a unit type value read at `0x67b740` (`+0x88`); the column is not confirmed. |
-| `rlev`, `rlum`, `ratr`, `rats`, `rspi`, `rhpr`, `rsig`, `ratc`, `radl`, `rmin`, `rrai`, `rent`, `renw`, `raud`, `rasd`, `rasr`, `rroo`, `ruro`, `rart`, `rauv` | The unit-level apply routine is not decoded. Their player-level routine is the no-op `0x6a4da0`, so a global upgrade changes nothing for them. |
+| `rlev`, `rlum`, `ratr`, `rats`, `rspi`, `rsig`, `ratc`, `radl`, `rmin`, `rrai`, `rent`, `renw`, `raud`, `rasd`, `rasr`, `rroo`, `ruro`, `rart`, `rauv` | The unit-level apply routine is not decoded. Their player-level routine is the no-op `0x6a4da0`, so a global upgrade changes nothing for them. |
 
 The host reads `inherit` and `global` from the selected rows and map edits. Stock `Rhst` has `inherit` 1 and
 `global` 0. `UpgradeMetaData` maps them to editor labels in the selected

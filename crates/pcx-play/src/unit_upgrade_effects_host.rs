@@ -5,13 +5,16 @@
 //! Matching unit: owned by the researching player, with the upgrade in its type's `UnitBalance`
 //! `upgrades` list (`0x694230`). Pools are written only after every unit projected.
 use super::current_research::definition_upgrade_codes;
+use super::unit_activity::balance_real;
 use super::{Entry, Error, Failure, ObjectHost};
 use crate::playercolor_host::{ExecutedUnit, Vitals};
 use crate::upgrade_effects::{
-    Effect, Slot, TECH_MAX_UNLIMITED, Unapplied, change_max_life, change_max_mana, tech_max_delta,
-    tech_max_step, tech_max_target,
+    Effect, Slot, TECH_MAX_UNLIMITED, Unapplied, change_max_life, change_max_life_percent,
+    change_max_mana, change_max_mana_percent, tech_max_delta, tech_max_step, tech_max_target,
 };
+use pcx_objects::editor::FieldSource;
 use pcx_script::{HandleId, Value};
+use pcx_sim::world::{Definition, FieldValue};
 
 const NATIVE: &str = "SetPlayerTechResearched";
 const MAX_LEVEL_PROJECTIONS: u64 = 1_000_000;
@@ -85,9 +88,26 @@ fn split<'a>(
     (applied, pending)
 }
 
+fn base_mana(definition: &Definition) -> Result<f32, String> {
+    match balance_real(definition, "manaN") {
+        Err(_)
+            if definition.fields.values().any(|f| {
+                f.metadata.as_ref().is_some_and(
+                    |m| matches!(&m.source, FieldSource::Column { column, .. } if column == "manaN"),
+                ) && matches!(&f.value, Ok(FieldValue::Cell(s)) if s.trim() == "-")
+            }) =>
+        {
+            Ok(0.0)
+        }
+        other => other,
+    }
+}
+
 /// Vitals after applying `slots` for a level change, in slot order.
+#[allow(clippy::too_many_arguments)]
 fn change_pools(
     mut vitals: Vitals,
+    definition: &Definition,
     applied: &[(&Slot, Effect)],
     from: i32,
     to: i32,
@@ -113,12 +133,41 @@ fn change_pools(
                     change_max_life(vitals.life, vitals.max_life, delta, factor, rounding, dead)
                         .map_err(|e| format!("{name}: {e}"))?;
             }
+            Effect::MaxLifePercent => {
+                let base = balance_real(definition, "HP").map_err(|e| format!("{name}: {e}"))?;
+                (vitals.life, vitals.max_life) = change_max_life_percent(
+                    vitals.life,
+                    vitals.max_life,
+                    base,
+                    delta,
+                    factor,
+                    rounding,
+                    dead,
+                )
+                .map_err(|e| format!("{name}: {e}"))?;
+            }
+            Effect::MaxManaPercent => {
+                let base = base_mana(definition).map_err(|e| format!("{name}: {e}"))?;
+                if delta * base < 0.0 && vitals.max_mana <= 0.0 {
+                    continue;
+                }
+                (vitals.mana, vitals.max_mana) =
+                    change_max_mana_percent(vitals.mana, vitals.max_mana, base, delta, rounding)
+                        .map_err(|e| format!("{name}: {e}"))?;
+            }
             Effect::ManaRegen => {
                 let rate = vitals.regen.mana_per_second + delta;
                 if !rate.is_finite() || rate < 0.0 {
                     return Err(format!("{name}: invalid mana regeneration rate"));
                 }
                 vitals.regen.mana_per_second = rate;
+            }
+            Effect::LifeRegen => {
+                let rate = vitals.regen.life_per_second + delta;
+                if !rate.is_finite() || rate < 0.0 {
+                    return Err(format!("{name}: invalid life regeneration rate"));
+                }
+                vitals.regen.life_per_second = rate;
             }
             Effect::Pending { .. } | Effect::PlayerTechMax => {
                 unreachable!("split removes effects without a unit-level routine")
@@ -181,7 +230,7 @@ impl ObjectHost {
         }
         let dead = record.combat.as_ref().is_some_and(|combat| combat.dead);
         let factor = self.owner_health_handicap(record.owner)?;
-        for (codes, undo) in [(&old, true), (&new, false)] {
+        for (codes, definition, undo) in [(&old, &record.definition, true), (&new, next, false)] {
             for &(upgrade, level) in &row.research_levels {
                 if level == model.rules.initial || !codes.contains(&upgrade.to_be_bytes()) {
                     continue;
@@ -194,6 +243,7 @@ impl ObjectHost {
                 let (applied, _) = split(table, table.slots(upgrade), from, to);
                 vitals = change_pools(
                     vitals,
+                    definition,
                     &applied,
                     from,
                     to,
@@ -288,7 +338,14 @@ impl ObjectHost {
             if let Some(current) = vitals {
                 vitals = Some(
                     change_pools(
-                        current, &applied, level, initial, old_factor, rounding, dead,
+                        current,
+                        &record.definition,
+                        &applied,
+                        level,
+                        initial,
+                        old_factor,
+                        rounding,
+                        dead,
                     )
                     .map_err(fail)?,
                 );
@@ -353,7 +410,14 @@ impl ObjectHost {
             if let Some(current) = vitals {
                 vitals = Some(
                     change_pools(
-                        current, &applied, initial, level, new_factor, rounding, dead,
+                        current,
+                        &record.definition,
+                        &applied,
+                        initial,
+                        level,
+                        new_factor,
+                        rounding,
+                        dead,
                     )
                     .map_err(fail)?,
                 );
@@ -554,8 +618,17 @@ impl ObjectHost {
             let mut level = from;
             while level != to {
                 let next = if level < to { level + 1 } else { level - 1 };
-                vitals = change_pools(vitals, &applied, level, next, factor, rounding, dead)
-                    .map_err(|e| fail(format!("{}: {e}", String::from_utf8_lossy(&code))))?;
+                vitals = change_pools(
+                    vitals,
+                    &record.definition,
+                    &applied,
+                    level,
+                    next,
+                    factor,
+                    rounding,
+                    dead,
+                )
+                .map_err(|e| fail(format!("{}: {e}", String::from_utf8_lossy(&code))))?;
                 level = next;
             }
             self.prepare_pending_upgrade_pool_change(id, &vitals)?;
@@ -732,6 +805,7 @@ impl ObjectHost {
             let (applied, _) = split(table, table.slots(upgrade), initial, level);
             vitals = change_pools(
                 vitals,
+                &record.definition,
                 &applied,
                 initial,
                 level,
