@@ -895,6 +895,17 @@ pub fn preflight_source(
     preflight_plans(model_path, bytes, &m, &model, &runtime, textures, &plans)
 }
 
+/// Orthographic clip depths (`near`, `far`) for panel geometry spanning `[low, high]` in model Z.
+///
+/// The panel camera sits at `z = 0` looking down `-Z`, so model `z` maps to view depth `-z`.
+/// Padding around `[low, high]` keeps vertices authored directly on `minimum_extent[2]` or
+/// `maximum_extent[2]` (and small bone-rotation Z rounding) strictly inside the clip volume
+/// instead of resting on NDC `0.0` / `1.0`, and avoids a degenerate `near == far` projection.
+fn panel_depth_range(low: f32, high: f32) -> (f32, f32) {
+    let pad = (high - low).max(1.0);
+    (-(high + pad), -(low - pad))
+}
+
 fn preflight_plans(
     path: &str,
     bytes: &[u8],
@@ -1426,6 +1437,8 @@ pub fn spawn(
         incoming_plan(p, clock.phase)?;
     }
     let mut panels = Vec::with_capacity(prepared.len());
+    let mut panel_orders: Vec<(Entity, i32, u32)> = Vec::new();
+    let mut ordinal = 0u32;
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for p in prepared {
         let (plan, frame) = incoming_plan(&p, clock.phase)?;
@@ -1480,6 +1493,29 @@ pub fn spawn(
             path: p.path.clone(),
             reason: error.to_string(),
         })?;
+        for &(geoset_id, entity, _) in &geosets.bound {
+            let geoset = p
+                .runtime
+                .geosets
+                .get(geoset_id)
+                .ok_or_else(|| PanelError::Decode {
+                    path: p.path.clone(),
+                    reason: format!("panel geoset {geoset_id} out of bounds"),
+                })?;
+            let material =
+                p.runtime
+                    .materials
+                    .get(geoset.material_id)
+                    .ok_or_else(|| PanelError::Decode {
+                        path: p.path.clone(),
+                        reason: format!("panel material {} out of bounds", geoset.material_id),
+                    })?;
+            panel_orders.push((entity, material.priority_plane, ordinal));
+            ordinal = ordinal.checked_add(1).ok_or_else(|| PanelError::Decode {
+                path: p.path.clone(),
+                reason: "panel geoset ordinal overflow".into(),
+            })?;
+        }
         low = low.min(p.model.minimum_extent[2]);
         high = high.max(p.model.maximum_extent[2]);
         panels.push(Panel {
@@ -1535,9 +1571,27 @@ pub fn spawn(
     }
     // The default sprite projection adds model X/Y to the frame's left/bottom
     // (`docs/re-notes/glue-coordinate-runtime.md`), so the camera centres the
-    // authored frame. Looking down -Z, depth runs from -maxZ to -minZ of the
-    // models' own extents; transparent geosets sort by that depth.
-    commands.spawn((
+    // authored frame. Looking down -Z, padded near/far depths keep vertices at
+    // `minimum_extent[2]` / `maximum_extent[2]` inside the clip volume, and
+    // `SourceOrderView` orders transparent geosets by authored `priority_plane`.
+    let (near, far) = panel_depth_range(low, high);
+    let camera = commands.spawn_empty().id();
+    let owner = bevy::render::sync_world::MainEntity::from(camera);
+    let max_phase_items = panel_orders.len().saturating_add(256);
+    let mut orders = bevy::render::sync_world::MainEntityHashMap::default();
+    for (entity, priority_plane, ordinal) in panel_orders {
+        orders.insert(
+            entity.into(),
+            crate::menu_particle_order::SourceOrder {
+                owner,
+                priority_plane,
+                kind: crate::menu_particle_order::SourceKind::Geometry,
+                ordinal,
+                sort_far_z: false,
+            },
+        );
+    }
+    commands.entity(camera).insert((
         Camera3d::default(),
         crate::menu_composition::MenuColourCamera,
         Projection::Orthographic(OrthographicProjection {
@@ -1545,8 +1599,8 @@ pub fn spawn(
                 width: crate::mainmenu::FRAME_W,
                 height: crate::mainmenu::FRAME_H,
             },
-            near: -high,
-            far: -low,
+            near,
+            far,
             ..OrthographicProjection::default_3d()
         }),
         Transform::from_xyz(
@@ -1558,6 +1612,12 @@ pub fn spawn(
             order: CAMERA_ORDER,
             clear_color: ClearColorConfig::None,
             ..default()
+        },
+        crate::menu_particle_order::SourceOrderView {
+            owners: Arc::from([owner]),
+            source: Arc::from("menu panels"),
+            orders: Arc::new(orders),
+            max_phase_items,
         },
         // Glue art is texture colour, not scene radiance.
         Tonemapping::None,
@@ -2808,6 +2868,17 @@ mod tests {
         );
         assert_eq!(panels.clock.phase, Phase::OptionsStand);
         assert!(panels.panels.iter().all(|panel| panel.options.is_ok()));
+    }
+
+    #[test]
+    fn panel_depth_range_keeps_boundary_vertices_strictly_inside_clip_volume() {
+        let (near, far) = panel_depth_range(497.896, 498.621);
+        assert!(near < -498.621, "near {near} must clear maximum_extent.z");
+        assert!(far > -497.896, "far {far} must clear minimum_extent.z");
+        assert!(near < far);
+
+        let (flat_near, flat_far) = panel_depth_range(0.0, 0.0);
+        assert!(flat_near < 0.0 && flat_far > 0.0);
     }
 
     #[test]

@@ -143,10 +143,18 @@ The panels draw through their own camera:
 - Order `0`: after the background (`−1`), before the UI (`1`); no clear.
 - `RenderLayers` layer 7 on the camera and the geosets, so neither camera draws
   the other's meshes.
-- Looking down −Z with near/far from the models' own Z extents. Transparent
-  geosets sort by depth, so larger Z draws in front. The native sprite depth
-  convention is not traced; the headless capture shows chains behind the metal
-  border, as expected.
+- Looking down −Z with padded near/far depths derived from the models' own Z
+  extents so vertices resting on `minimum_extent[2]` (e.g. `497.896`) or
+  `maximum_extent[2]` (`498.621`) stay strictly inside the clip volume instead
+  of clipping at NDC `0.0` / `1.0`. Native `CSpriteFrame` default orthographic
+  setup (`Warcraft III.exe` 1.29.2.9231 `0x00973d30`, native-code) passes
+  `zNear = -500.0f` (`0x973dcd`) and `zFar = +500.0f` (`0x973dc5`) into
+  `0x7e6480` followed by `scale(1, 1, -1)` (`0x973e1a`).
+- `SourceOrderView` attached to `PanelCamera` orders all blended panel geosets
+  by their authored `MTLS` `priorityPlane` (`-7..+7` in `TopLeftPanel-Expansion`
+  and `TopRightPanel-Expansion`, shipped-byte), keeping chain rivet brackets
+  (`priorityPlane = 3`/`4`) in front of the metal border (`priorityPlane = 2`)
+  and bottom-corner gear/chain layers (`-7..-3`) in back-to-front order.
 - `Tonemapping::None`: the art is texture colour, not scene radiance.
 - `NoFrustumCulling`: skinning moves geosets without refreshing their bounds.
 
