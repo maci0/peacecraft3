@@ -25,6 +25,7 @@ pub(super) struct Admission {
     max_records: usize,
     retained: usize,
     destroy_null: bool,
+    destroy_condition: bool,
 }
 impl ObjectHost {
     /// Admit the loaded `code -> conditionfunc` interface and its authored ancestry.
@@ -117,10 +118,41 @@ impl ObjectHost {
         } else {
             false
         };
+        let destroy_condition = if self
+            .inner
+            .program
+            .natives()
+            .get("DestroyCondition")
+            .is_some()
+        {
+            Self::contract(
+                &self.inner,
+                "DestroyCondition",
+                &["conditionfunc"],
+                "nothing",
+                false,
+                Some("conditionfunc"),
+            )?;
+            if self
+                .inner
+                .program
+                .natives()
+                .get("DestroyCondition")
+                .expect("checked declaration")
+                .source
+                != native.source
+            {
+                return Err(self.inner.error("DestroyCondition", Failure::Source));
+            }
+            true
+        } else {
+            false
+        };
         self.conditions = Some(Admission {
             max_records: budget.max_records,
             retained: 0,
             destroy_null,
+            destroy_condition,
         });
         Ok(self)
     }
@@ -166,6 +198,9 @@ impl ObjectHost {
         let admitted = self.conditions.as_ref()?;
         if name == "DestroyBoolExpr" && admitted.destroy_null {
             return Some(self.destroy_boolexpr(args));
+        }
+        if name == "DestroyCondition" && admitted.destroy_condition {
+            return Some(self.destroy_condition(args));
         }
         if name != NATIVE {
             return None;

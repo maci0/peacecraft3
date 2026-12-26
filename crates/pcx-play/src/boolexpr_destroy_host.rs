@@ -1,6 +1,8 @@
-//! `DestroyBoolExpr`: frees a filter or condition wrapper. Null is the declared native's
-//! no-op. A live wrapper becomes `Entry::DeadBoolExpr`, so every later lookup refuses
-//! with `Identity`. Destroying a dead wrapper refuses too. Handles are never reused.
+//! `DestroyBoolExpr`, `DestroyCondition`, and `DestroyFilter`: free a filter or
+//! condition wrapper (`Warcraft III.exe` 1.29.2.9231 `0x48f310`, `0x48f330`,
+//! `0x48f3d0`). Null is the declared native's no-op. A live wrapper becomes
+//! `Entry::DeadBoolExpr`, so every later lookup refuses with `Identity`.
+//! Destroying a dead wrapper refuses too. Handles are never reused.
 //!
 //! A wrapper that a stored registration still names is not freed. The arena keeps the
 //! registration's handle. `TriggerRemoveCondition` and `TriggerClearConditions`
@@ -13,6 +15,8 @@ use super::ObjectHost;
 use pcx_script::{HandleId, Value};
 
 const NATIVE: &str = "DestroyBoolExpr";
+const DESTROY_CONDITION: &str = "DestroyCondition";
+const DESTROY_FILTER: &str = "DestroyFilter";
 
 /// Whether a stored arena record names `id` as a boolean expression.
 fn names(entry: &Entry, id: HandleId) -> bool {
@@ -25,24 +29,50 @@ fn names(entry: &Entry, id: HandleId) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+enum DestroyKind {
+    Any,
+    Condition,
+    Filter,
+}
+
 impl ObjectHost {
     pub(super) fn destroy_boolexpr(&mut self, args: &[Value]) -> Result<Value, Error> {
+        self.destroy_boolexpr_kind(NATIVE, DestroyKind::Any, args)
+    }
+
+    pub(super) fn destroy_condition(&mut self, args: &[Value]) -> Result<Value, Error> {
+        self.destroy_boolexpr_kind(DESTROY_CONDITION, DestroyKind::Condition, args)
+    }
+
+    pub(super) fn destroy_filter(&mut self, args: &[Value]) -> Result<Value, Error> {
+        self.destroy_boolexpr_kind(DESTROY_FILTER, DestroyKind::Filter, args)
+    }
+
+    fn destroy_boolexpr_kind(
+        &mut self,
+        native: &'static str,
+        kind: DestroyKind,
+        args: &[Value],
+    ) -> Result<Value, Error> {
         let [value] = args else {
-            return Err(self.inner.error(NATIVE, Failure::Arguments));
+            return Err(self.inner.error(native, Failure::Arguments));
         };
         let id = match value {
             Value::Null => return Ok(Value::Null),
             Value::Handle(id) => *id,
-            _ => return Err(self.inner.error(NATIVE, Failure::Arguments)),
+            _ => return Err(self.inner.error(native, Failure::Arguments)),
         };
-        match self.inner.entry(id)? {
-            Entry::Filter { .. } | Entry::Condition { .. } => {}
-            Entry::DeadBoolExpr => return Err(self.inner.error(NATIVE, Failure::Identity)),
-            _ => return Err(self.inner.error(NATIVE, Failure::WrongFamily)),
+        match (kind, self.inner.entry(id)?) {
+            (DestroyKind::Any, Entry::Filter { .. } | Entry::Condition { .. })
+            | (DestroyKind::Condition, Entry::Condition { .. })
+            | (DestroyKind::Filter, Entry::Filter { .. }) => {}
+            (_, Entry::DeadBoolExpr) => return Err(self.inner.error(native, Failure::Identity)),
+            _ => return Err(self.inner.error(native, Failure::WrongFamily)),
         }
         if self.inner.arena.iter().any(|entry| names(entry, id)) {
             return Err(self.inner.error(
-                NATIVE,
+                native,
                 Failure::TriggerState(
                     "wrapper is named by a stored registration; destruction is unverified",
                 ),

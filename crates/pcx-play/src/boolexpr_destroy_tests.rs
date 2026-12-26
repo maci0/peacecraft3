@@ -153,3 +153,66 @@ fn admission_requires_the_declared_boolexpr_parameter() {
             .is_err()
     );
 }
+
+#[test]
+fn destroy_condition_and_destroy_filter_validate_exact_family_and_null() {
+    let common = format!(
+        "{COMMON}native DestroyCondition takes conditionfunc c returns nothing\nnative DestroyFilter takes filterfunc f returns nothing\n"
+    );
+    let mut h = ObjectHost::checked(enums_with_map(&common, MAP))
+        .unwrap()
+        .with_conditions(ConditionBudget { max_records: 4 })
+        .unwrap()
+        .with_filters(FilterBudget { max_records: 4 })
+        .unwrap();
+    let pred = h.inner.program.function_id("TruePred").unwrap();
+    let cond = h.native("Condition", &[Value::Code(pred)]).unwrap();
+    let filt = h.native("Filter", &[Value::Code(pred)]).unwrap();
+    let Value::Handle(cond_id) = cond else {
+        panic!("condition handle");
+    };
+    let Value::Handle(filt_id) = filt else {
+        panic!("filter handle");
+    };
+    // Null is a no-op for both.
+    assert_eq!(
+        h.native("DestroyCondition", &[Value::Null]).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.native("DestroyFilter", &[Value::Null]).unwrap(),
+        Value::Null
+    );
+    // Cross-family calls refuse without freeing the wrapper.
+    assert!(
+        h.native("DestroyCondition", std::slice::from_ref(&filt))
+            .is_err()
+    );
+    assert!(
+        h.native("DestroyFilter", std::slice::from_ref(&cond))
+            .is_err()
+    );
+    assert!(h.condition_callback(cond_id).is_ok());
+    assert!(h.filter_callback(filt_id).is_ok());
+    // Exact-family destruction frees each wrapper and rejects double-destroy.
+    assert_eq!(
+        h.native("DestroyCondition", std::slice::from_ref(&cond))
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.condition_callback(cond_id).unwrap_err().failure,
+        Failure::Identity
+    );
+    assert!(h.native("DestroyCondition", &[cond]).is_err());
+    assert_eq!(
+        h.native("DestroyFilter", std::slice::from_ref(&filt))
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.filter_callback(filt_id).unwrap_err().failure,
+        Failure::Identity
+    );
+    assert!(h.native("DestroyFilter", &[filt]).is_err());
+}

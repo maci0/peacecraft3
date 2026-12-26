@@ -25,6 +25,7 @@ pub(super) struct Admission {
     max_records: usize,
     retained: usize,
     destroy_null: bool,
+    destroy_filter: bool,
 }
 impl ObjectHost {
     /// Admit the loaded `code -> filterfunc` interface and its authored ancestry.
@@ -118,10 +119,35 @@ impl ObjectHost {
         } else {
             false
         };
+        let destroy_filter = if self.inner.program.natives().get("DestroyFilter").is_some() {
+            Self::contract(
+                &self.inner,
+                "DestroyFilter",
+                &["filterfunc"],
+                "nothing",
+                false,
+                Some("filterfunc"),
+            )?;
+            if self
+                .inner
+                .program
+                .natives()
+                .get("DestroyFilter")
+                .expect("checked declaration")
+                .source
+                != native.source
+            {
+                return Err(self.inner.error("DestroyFilter", Failure::Source));
+            }
+            true
+        } else {
+            false
+        };
         self.filters = Some(Admission {
             max_records: budget.max_records,
             retained: 0,
             destroy_null,
+            destroy_filter,
         });
         Ok(self)
     }
@@ -158,6 +184,9 @@ impl ObjectHost {
         let admitted = self.filters.as_ref()?;
         if name == "DestroyBoolExpr" && admitted.destroy_null {
             return Some(self.destroy_boolexpr(args));
+        }
+        if name == "DestroyFilter" && admitted.destroy_filter {
+            return Some(self.destroy_filter(args));
         }
         if name != NATIVE {
             return None;
