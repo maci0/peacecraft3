@@ -25,6 +25,18 @@
 //!   `0xe6ddd8` into a 256-byte buffer, then makes a script string of it, so
 //!   the result is the signed decimal text (`-5`, not `-005`).
 //!
+//! - `S2I`: string to integer. Decoded from `Warcraft III.exe` 1.29.2.9231:
+//!   the handler at `0x4a5840` reads raw C-string bytes via `0x469010` without
+//!   trigger-table lookup, returns `0` for null or empty strings, and
+//!   otherwise tail-calls `0xa6549f` (`atoi` -> `0xa639d8` signed base-10
+//!   conversion with C-locale whitespace skipping and 32-bit signed clamping).
+//!
+//! - `S2R`: string to real. Decoded from `Warcraft III.exe` 1.29.2.9231:
+//!   the handler at `0x4a5870` reads raw C-string bytes via `0x469010` without
+//!   trigger-table lookup, returns `0.0` for null or empty strings, and
+//!   otherwise delegates to the selected runtime's decimal-to-real parser
+//!   (`0x9a1760`) through [`crate::RealOps::string_to_real`].
+//!
 //! - `StringLength`: byte length through the first NUL, with one native
 //!   trigger-table lookup. See `docs/re-notes/script-string-natives.md` for
 //!   the selected-image evidence and native-specific lookup boundary.
@@ -72,6 +84,10 @@ pub enum NativeImpl {
     RealToInt,
     /// `I2S`, integer to its signed decimal text.
     IntToString,
+    /// `S2I`, raw C-string decimal text to signed 32-bit integer (`atoi`).
+    StringToInt,
+    /// `S2R`, raw C-string decimal text to real through a source-qualified runtime.
+    StringToReal,
     /// `R2S`, real formatting through a source-qualified runtime.
     RealToString,
     /// `R2SW`, the same formatter with explicit width and precision.
@@ -92,6 +108,8 @@ impl NativeImpl {
             Self::IntToReal => (&[TypeKind::Integer], TypeKind::Real),
             Self::RealToInt => (&[TypeKind::Real], TypeKind::Integer),
             Self::IntToString => (&[TypeKind::Integer], TypeKind::String),
+            Self::StringToInt => (&[TypeKind::String], TypeKind::Integer),
+            Self::StringToReal => (&[TypeKind::String], TypeKind::Real),
             Self::RealToString => (&[TypeKind::Real], TypeKind::String),
             Self::RealToStringWidth => (
                 &[TypeKind::Real, TypeKind::Integer, TypeKind::Integer],
@@ -269,6 +287,8 @@ pub fn implemented(name: &str) -> Option<NativeImpl> {
         "I2R" => Some(NativeImpl::IntToReal),
         "R2I" => Some(NativeImpl::RealToInt),
         "I2S" => Some(NativeImpl::IntToString),
+        "S2I" => Some(NativeImpl::StringToInt),
+        "S2R" => Some(NativeImpl::StringToReal),
         "R2S" => Some(NativeImpl::RealToString),
         "R2SW" => Some(NativeImpl::RealToStringWidth),
         "StringLength" => Some(NativeImpl::StringLength),

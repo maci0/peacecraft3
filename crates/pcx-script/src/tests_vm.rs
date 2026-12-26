@@ -643,6 +643,14 @@ fn numeric_conversions_and_string_length_are_the_natives_the_table_runs() {
         Some(crate::natives::NativeImpl::IntToString)
     );
     assert_eq!(
+        crate::natives::implemented("S2I"),
+        Some(crate::natives::NativeImpl::StringToInt)
+    );
+    assert_eq!(
+        crate::natives::implemented("S2R"),
+        Some(crate::natives::NativeImpl::StringToReal)
+    );
+    assert_eq!(
         crate::natives::implemented("I2R"),
         Some(crate::natives::NativeImpl::IntToReal)
     );
@@ -3570,4 +3578,164 @@ fn initialized_vm_callback_owner_is_absent_in_globals_and_present_in_calls_and_r
     vm.resume_thread(1).unwrap();
     assert_eq!(vm.global("count"), Value::Int(4));
     assert_eq!(vm.host().phases, [false, true, true, true]);
+}
+
+#[test]
+fn s2i_matches_native_c_string_atoi_boundaries_and_skips_wts_lookup() {
+    struct WtsHost;
+    impl crate::Host for WtsHost {
+        fn native(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+            Err(format!("unexpected host native {name}"))
+        }
+        fn native_table_string(&self, id: u32) -> Result<Option<String>, String> {
+            Ok((id == 1).then(|| "999".to_string()))
+        }
+    }
+    let src = "\
+native S2I takes string s returns integer
+function parse takes string s returns integer
+    return S2I(s)
+endfunction
+";
+    let program = program_of(src);
+    let mut vm = Vm::new(&program, WtsHost);
+    let cases: &[(Value, i32)] = &[
+        (Value::Null, 0),
+        (Value::Str("".into()), 0),
+        (Value::Str("   ".into()), 0),
+        (Value::Str("0".into()), 0),
+        (Value::Str("-0".into()), 0),
+        (Value::Str("+0".into()), 0),
+        (Value::Str("42".into()), 42),
+        (Value::Str("-42".into()), -42),
+        (Value::Str("+42".into()), 42),
+        (Value::Str(" \t\n\x0b\x0c\r123".into()), 123),
+        (Value::Str(" \t-987xyz".into()), -987),
+        (Value::Str("12.99".into()), 12),
+        (Value::Str("7 8".into()), 7),
+        (Value::Str("abc".into()), 0),
+        (Value::Str("--5".into()), 0),
+        (Value::Str("+-5".into()), 0),
+        (Value::Str("+ 5".into()), 0),
+        (Value::Str("TRIGSTR_001".into()), 0),
+        (Value::Str(b"42\099".to_vec().into()), 42),
+        (Value::Str(b"\042".to_vec().into()), 0),
+        (Value::Str("00000000000000000000042".into()), 42),
+        (Value::Str("2147483647".into()), i32::MAX),
+        (Value::Str("2147483648".into()), i32::MAX),
+        (Value::Str("4294967295".into()), i32::MAX),
+        (Value::Str("4294967296".into()), i32::MAX),
+        (Value::Str("999999999999999999999".into()), i32::MAX),
+        (Value::Str("-2147483648".into()), i32::MIN),
+        (Value::Str("-000000000000002147483648".into()), i32::MIN),
+        (Value::Str("-2147483649".into()), i32::MIN),
+        (Value::Str("-999999999999999999999".into()), i32::MIN),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            vm.call("parse", std::slice::from_ref(input)).unwrap(),
+            Value::Int(*expected),
+            "input={input:?}"
+        );
+    }
+
+    let bad = "native S2I takes integer s returns integer\nfunction f takes nothing returns integer\nreturn S2I(1)\nendfunction\n";
+    let bad_program = program_of(bad);
+    let err = Vm::new(&bad_program, crate::NullHost)
+        .call("f", &[])
+        .unwrap_err();
+    assert!(
+        err.message.contains("supplied declaration"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn s2r_delegates_nonempty_c_bytes_to_real_ops_and_handles_null_or_empty() {
+    struct StubReal;
+    impl crate::RealOps for StubReal {
+        fn literal(&self, spelling: &str) -> Result<f32, String> {
+            spelling
+                .parse()
+                .map_err(|e: std::num::ParseFloatError| e.to_string())
+        }
+        fn integer(&self, value: i32) -> Result<f32, String> {
+            Ok(value as f32)
+        }
+        fn binary(&self, _: crate::ast::BinOp, _: f32, _: f32) -> Result<Value, String> {
+            Err("unused".into())
+        }
+        fn string_to_real(&self, bytes: &[u8]) -> Result<f32, String> {
+            match bytes {
+                b"1.5" => Ok(1.5),
+                b"TRIGSTR_001" => Ok(-7.0),
+                _ => Err(format!("unexpected bytes {bytes:?}")),
+            }
+        }
+    }
+    struct StubHost(Option<StubReal>);
+    impl crate::Host for StubHost {
+        fn native(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+            Err(format!("unexpected host native {name}"))
+        }
+        fn native_table_string(&self, id: u32) -> Result<Option<String>, String> {
+            Ok((id == 1).then(|| "999.0".to_string()))
+        }
+        fn real_ops(&self) -> Option<&dyn crate::RealOps> {
+            self.0.as_ref().map(|r| r as &dyn crate::RealOps)
+        }
+    }
+    let src = "\
+native S2R takes string s returns real
+function parse takes string s returns real
+    return S2R(s)
+endfunction
+";
+    let program = program_of(src);
+    let mut bare = Vm::new(&program, StubHost(None));
+    assert_eq!(
+        bare.call("parse", &[Value::Null]).unwrap(),
+        Value::Real(0.0)
+    );
+    assert_eq!(
+        bare.call("parse", &[Value::Str("".into())]).unwrap(),
+        Value::Real(0.0)
+    );
+    assert_eq!(
+        bare.call("parse", &[Value::Str(b"\01.5".to_vec().into())])
+            .unwrap(),
+        Value::Real(0.0)
+    );
+    assert!(
+        bare.call("parse", &[Value::Str("1.5".into())])
+            .unwrap_err()
+            .message
+            .contains("selected runtime")
+    );
+
+    let mut qualified = Vm::new(&program, StubHost(Some(StubReal)));
+    assert_eq!(
+        qualified
+            .call("parse", &[Value::Str(b"1.5\099".to_vec().into())])
+            .unwrap(),
+        Value::Real(1.5)
+    );
+    assert_eq!(
+        qualified
+            .call("parse", &[Value::Str("TRIGSTR_001".into())])
+            .unwrap(),
+        Value::Real(-7.0)
+    );
+
+    let bad = "native S2R takes real s returns real\nfunction f takes nothing returns real\nreturn S2R(1.0)\nendfunction\n";
+    let bad_program = program_of(bad);
+    let err = Vm::new(&bad_program, crate::NullHost)
+        .call("f", &[])
+        .unwrap_err();
+    assert!(
+        err.message.contains("supplied declaration"),
+        "{}",
+        err.message
+    );
 }
