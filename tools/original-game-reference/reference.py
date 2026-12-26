@@ -390,6 +390,16 @@ def tick_compare(args):
     return compare_ticks(args, sys.modules[__name__])
 
 
+def tick_probe_plan(args):
+    from tick_compare import tick_probe_plan as plan_probe
+    return plan_probe(args, sys.modules[__name__])
+
+
+def tick_probe_parse(args):
+    from tick_compare import tick_probe_parse as parse_probe
+    return parse_probe(args, sys.modules[__name__])
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise Failure(message)
@@ -442,6 +452,14 @@ def parser():
     a.add_argument('--output', required=True, help='new output directory for index.html, tick-comparison.json, and frame PNGs')
     a.add_argument('--max-ticks', type=int, default=1024, help='maximum emitted tick rows (1..=100000, default 1024)')
     a.add_argument('--only-diffs', action='store_true', help='omit matching rows from emitted output')
+    a = s.add_parser('tick-probe-plan', help='generate a bounded periodic JASS tick-snapshot probe bundle')
+    a.add_argument('--scenario', required=True, help='JSON tick probe plan')
+    a.add_argument('--output', required=True, help='new local output directory under .scratch or /tmp')
+    a = s.add_parser('tick-probe-parse', help='parse a PCX_TICK1 Preload observation file into a tick-compare JSON manifest')
+    a.add_argument('--probe', required=True, help='probe bundle directory emitted by tick-probe-plan')
+    a.add_argument('--observation', required=True, help='PCX-TICK-*.txt observation file emitted by WC3 or PeaceCraft III')
+    a.add_argument('--output', required=True, help='new output JSON manifest path for tick-compare --left/--right')
+    a.add_argument('--label', help='optional provenance label for the parsed manifest')
     return p
 
 
@@ -467,7 +485,8 @@ def main(argv=None):
             handler = {'prepare': prepare, 'launch': launch, 'status': status, 'stop': stop,
                        'capture': capture, 'export-replay': export_replay, 'key': action, 'click': action, 'report': report,
                        'compare': compare, 'rng-plan': rng_plan, 'rng-compare': rng_compare,
-                       'tick-compare': tick_compare}[args.command]
+                       'tick-compare': tick_compare, 'tick-probe-plan': tick_probe_plan,
+                       'tick-probe-parse': tick_probe_parse}[args.command]
             result = handler(args)
         if args.command == 'tick-compare' and args.format == 'text':
             from tick_compare import format_text

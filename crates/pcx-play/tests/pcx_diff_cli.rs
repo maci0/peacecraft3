@@ -410,3 +410,103 @@ fn side_by_side_cli_covers_json_text_diffs_unequal_lengths_and_limits() {
         assert!(!stderr.is_empty(), "args={bad:?}");
     }
 }
+
+#[test]
+fn playrun_script_trace_map_refuses_invalid_args_and_existing_output() {
+    let bin = env!("CARGO_BIN_EXE_playrun-script");
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(help.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("trace-map"));
+
+    for bad in [
+        vec!["trace-map"],
+        vec![
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "bogus",
+            "--seed",
+            "1",
+            "--ticks",
+            "1",
+        ],
+        vec![
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "100001",
+        ],
+        vec![
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "10",
+            "--step-mode",
+            "legacy",
+            "--step-us",
+            "10000",
+        ],
+        vec![
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "5",
+            "--escape-at",
+            "6",
+        ],
+    ] {
+        let out = Command::new(bin).args(&bad).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "args={bad:?}");
+        assert!(out.stdout.is_empty(), "args={bad:?}");
+        assert!(!out.stderr.is_empty(), "args={bad:?}");
+    }
+
+    // Existing --output file must be refused with exit 2 before touching it.
+    let existing = write_trace("trace-map-existing.json", b"keep\n");
+    let out = Command::new(bin)
+        .args([
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "1",
+            "--output",
+            existing.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep\n");
+}

@@ -30,10 +30,12 @@ class ReferenceTests(unittest.TestCase):
         published = json.loads((HERE / 'schema/clispec-v0.3.json').read_text())
         jsonschema.Draft202012Validator(published).validate(schema)
         self.assertEqual(schema['clispec'], '0.3')
-        self.assertEqual(len(schema['commands']), 14)
+        self.assertEqual(len(schema['commands']), 16)
         names = [command['name'] for command in schema['commands']]
         self.assertIn('compare', names)
         self.assertIn('tick-compare', names)
+        self.assertIn('tick-probe-plan', names)
+        self.assertIn('tick-probe-parse', names)
         sha = hashlib.sha256((HERE / 'schema/clispec-v0.3.json').read_bytes()).hexdigest()
         self.assertIn(f'candidate  {sha}  schema/v0.3.json', (HERE / 'schema/CHECKSUMS.txt').read_text())
 
@@ -610,6 +612,100 @@ class TickCompareTests(unittest.TestCase):
             self.assertEqual(res.returncode, 2)
             self.assertFalse(res.stdout)
             self.assertFalse((root / 'out-bad-dim').exists())
+
+    def test_tick_probe_plan_parse_and_divergence_summary_end_to_end(self):
+        import struct
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            root = Path(tmp)
+            scenario = {
+                'version': 1,
+                'nonce': 'unit-check',
+                'period_s': 0.25,
+                'samples': 2,
+                'max_units': 8,
+                'include_rng_probe': True,
+                'seed': 17,
+            }
+            scen_path = root / 'scenario.json'
+            scen_path.write_text(json.dumps(scenario))
+            probe_dir = root / 'probe'
+            res = self.invoke('tick-probe-plan', '--scenario', str(scen_path), '--output', str(probe_dir))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(res.stderr)
+            planned = json.loads(res.stdout)
+            self.assertEqual(planned['scope'], 'periodic_jass_tick_snapshot')
+            self.assertEqual(planned['entrypoint'], 'PCXTickProbeStart')
+            self.assertEqual(planned['output_name'], 'PCX-TICK-unit-check.txt')
+            self.assertFalse(planned['deterministic_parity_verified'])
+            jass = (probe_dir / 'tick-probe.j').read_text()
+            self.assertIn('function PCXTickF32Bits', jass)
+            self.assertIn('call SetRandomSeed(17)', jass)
+            self.assertIn('call PreloadGenEnd("PCX-TICK-unit-check.txt")', jass)
+
+            # Retry into existing probe directory refuses with exit 2.
+            retry = self.invoke('tick-probe-plan', '--scenario', str(scen_path), '--output', str(probe_dir))
+            self.assertEqual(retry.returncode, 2)
+            self.assertFalse(retry.stdout)
+
+            # Oversized JASS array line budget refuses with exit 2.
+            bad_scen = root / 'bad-scenario.json'
+            bad_scen.write_text(json.dumps({**scenario, 'samples': 100, 'max_units': 100}))
+            bad_res = self.invoke('tick-probe-plan', '--scenario', str(bad_scen), '--output', str(root / 'bad-probe'))
+            self.assertEqual(bad_res.returncode, 2)
+            self.assertFalse((root / 'bad-probe').exists())
+
+            key = planned['scenario_sha256']
+            def f32_i32(val):
+                u = struct.unpack('>I', struct.pack('>f', val))[0]
+                return u - (1 << 32) if u >= (1 << 31) else u
+            hart = int.from_bytes(b'Hart', 'big')
+            obs_a = root / 'orig.txt'
+            obs_b = root / 'pc3.txt'
+            def make_obs(x1, face1):
+                return '\n'.join([
+                    'function PreloadFiles takes nothing returns nothing',
+                    f'\tcall Preload( "PCX_TICK1 {key} begin 2" )',
+                    f'\tcall Preload( "PCX_TICK1 {key} T 0 R 111" )',
+                    f'\tcall Preload( "PCX_TICK1 {key} U 0 {hart} 0 {f32_i32(-128.5)} {f32_i32(64.0)} {f32_i32(270.0)} {f32_i32(675.0)} {f32_i32(675.0)} {f32_i32(255.0)} {f32_i32(255.0)} 0 0 0" )',
+                    f'\tcall Preload( "PCX_TICK1 {key} T 1 R 222" )',
+                    f'\tcall Preload( "PCX_TICK1 {key} U 1 {hart} 0 {f32_i32(x1)} {f32_i32(64.0)} {f32_i32(face1)} {f32_i32(675.0)} {f32_i32(675.0)} {f32_i32(255.0)} {f32_i32(255.0)} 851986 0 0" )',
+                    f'\tcall Preload( "PCX_TICK1 {key} end 2" )',
+                    'endfunction',
+                ]) + '\n'
+            obs_a.write_text(make_obs(-120.0, 270.0))
+            obs_b.write_text(make_obs(-118.5, 265.0))
+
+            man_a = root / 'orig.json'
+            man_b = root / 'pc3.json'
+            res_a = self.invoke('tick-probe-parse', '--probe', str(probe_dir), '--observation', str(obs_a), '--output', str(man_a), '--label', 'orig')
+            self.assertEqual(res_a.returncode, 0, res_a.stderr)
+            self.assertEqual(json.loads(res_a.stdout)['samples'], 2)
+            res_b = self.invoke('tick-probe-parse', '--probe', str(probe_dir), '--observation', str(obs_b), '--output', str(man_b), '--label', 'pc3')
+            self.assertEqual(res_b.returncode, 0, res_b.stderr)
+
+            # Parse into existing output refuses with exit 2.
+            dup = self.invoke('tick-probe-parse', '--probe', str(probe_dir), '--observation', str(obs_a), '--output', str(man_a))
+            self.assertEqual(dup.returncode, 2)
+
+            # Side-by-side tick-compare detects exact first diverging entity, category, and delta!
+            cmp_out = root / 'cmp-out'
+            res_cmp = self.invoke('tick-compare', '--left', str(man_a), '--right', str(man_b), '--output', str(cmp_out))
+            self.assertEqual(res_cmp.returncode, 1, res_cmp.stderr)
+            self.assertFalse(res_cmp.stderr)
+            payload = json.loads(res_cmp.stdout)
+            self.assertFalse(payload['identical'])
+            self.assertEqual(payload['first_diverging_tick'], 1)
+            ds = payload['divergence_summary']
+            self.assertEqual(ds['first_tick'], 1)
+            self.assertEqual(ds['first_entity'], 'Hart@p0[0]')
+            self.assertEqual(ds['first_category'], 'facing')
+            self.assertEqual(ds['first_field'], 'units[0].face')
+            self.assertAlmostEqual(ds['first_delta'], -5.0)
+            self.assertGreaterEqual(ds['by_category']['facing'], 1)
+            self.assertGreaterEqual(ds['by_category']['position'], 1)
+            html_out = (cmp_out / 'index.html').read_text()
+            self.assertIn('First Divergence (tick 1)', html_out)
+            self.assertIn('Hart@p0[0]', html_out)
 
 
 if __name__ == '__main__':
