@@ -380,19 +380,19 @@ impl ObjectHost {
 
     /// `IsUnitInRange`, `IsUnitInRangeXY`, and `IsUnitInRangeLoc`.
     ///
-    /// Uses accepted `ExecutedUnit::position` and catalog collision radii:
-    /// - `IsUnitInRange(u, other, d)`: `dist(u, other) <= d + collision(u) + collision(other)`
-    ///   (two-unit collision-inclusive predicate, distinct from candidate-only `TriggerRegisterUnitInRange`
-    ///   per `docs/re-notes/script-unit-world.md`).
-    /// - `IsUnitInRangeXY(u, x, y, d)` / `IsUnitInRangeLoc(u, loc, d)`:
-    ///   `dist(u, point) <= d + collision(u)`.
-    ///
-    /// Boundaries / unmeasured native edge cases:
-    /// - `null` unit or location returns `false` (after validating remaining arguments).
-    /// - Non-finite distances/coordinates/positions/radii, negative distances, and removed units
-    ///   refuse explicitly rather than guessing unmeasured native behavior.
-    /// - Hidden units use their accepted position (matching `IsUnitInRegion` and range-event
-    ///   anchor lookup); native hidden-unit and exact-equality behavior remain unmeasured.
+    /// Grounded in Legacy 1.29.2.9231 (`0x499db0` -> `0x7ff5d0`, `0x499e00`/`0x499e70` -> `0x7ff460`):
+    /// - When image-decoded `group_range::Rules` are admitted, evaluates the exact normalized
+    ///   1/32-grid software-float predicate:
+    ///   - `IsUnitInRange(u, other, d)`: `r = max(norm(d) + norm(col_b) + norm(col_a), min_radius)`
+    ///     (`0x10db0a4` = `0.49f`), `dist_sq < r^2 || |dist_sq - r^2| < tol` (`0x10db054` = `0.001f`).
+    ///   - `IsUnitInRangeXY(u, x, y, d)` / `IsUnitInRangeLoc(u, loc, d)`:
+    ///     `r = norm(d) + norm(col_a)` (no `min_radius` floor before squaring),
+    ///     `dist_sq < r^2 || |dist_sq - r^2| < tol`.
+    /// - When placement/range rules are absent (unit-only synthetic hosts), falls back to
+    ///   non-negative finite `f64` distance comparison without guessing image constants.
+    /// - Null or removed units/locations return `false` (`0x483940`/`0x4823e0` returning null),
+    ///   after validating remaining argument types and non-finite inputs.
+    /// - Hidden units use their accepted position (`0x483940` resolves hidden units identically).
     pub(super) fn unit_in_range_query_native(
         &self,
         name: &str,
@@ -427,6 +427,13 @@ impl ObjectHost {
         if name == "IsUnitInRangeLoc" {
             super::trigger_admission::loaded_type(&self.inner, name, "location", "agent", source)?;
         }
+        let native_range = self.unit_placement.as_ref().and_then(|placement| {
+            placement
+                .rules()
+                .group_range()
+                .ok()
+                .map(|rules| (rules, placement.world_bounds()[0]))
+        });
         let fail_state = |msg| self.inner.error(name, Failure::UnitState(msg));
         let distance_val = |v: &Value| -> Result<f32, Error> {
             let d = v
@@ -435,17 +442,17 @@ impl ObjectHost {
             if !d.is_finite() {
                 return Err(fail_state("range distance must be finite"));
             }
-            if d < 0.0 {
+            if native_range.is_none() && d < 0.0 {
                 return Err(fail_state("negative range geometry is unqualified"));
             }
             Ok(d)
         };
-        let (first, second, distance) = match (name, args) {
+        let (first, second, distance, is_unit_pair) = match (name, args) {
             ("IsUnitInRange", [u, other, dist]) => {
                 let d = distance_val(dist)?;
                 let a = self.unit_range_endpoint(u, name)?;
                 let b = self.unit_range_endpoint(other, name)?;
-                (a, b, d)
+                (a, b, d, true)
             }
             ("IsUnitInRangeXY", [u, x, y, dist]) => {
                 let [Some(x), Some(y)] = [x, y].map(Value::as_real) else {
@@ -456,37 +463,67 @@ impl ObjectHost {
                 }
                 let d = distance_val(dist)?;
                 let a = self.unit_range_endpoint(u, name)?;
-                (a, Some(([x, y], 0.0)), d)
+                (a, Some(([x, y], 0.0)), d, false)
             }
             ("IsUnitInRangeLoc", [u, loc, dist]) => {
                 let d = distance_val(dist)?;
                 let a = self.unit_range_endpoint(u, name)?;
-                let b = if matches!(loc, Value::Null) {
-                    if !self.locations {
-                        return Err(self
-                            .inner
-                            .error(name, Failure::UnitActivity("locations not admitted".into())));
-                    }
-                    None
-                } else {
-                    let point = self.location_point(loc, name)?;
-                    if !point[0].is_finite() || !point[1].is_finite() {
-                        return Err(fail_state("range location coordinates must be finite"));
-                    }
-                    Some((point, 0.0))
-                };
-                (a, b, d)
+                let b = self.location_range_endpoint(loc, name)?;
+                (a, b, d, false)
             }
             _ => return Err(self.inner.error(name, Failure::Signature)),
         };
         let (Some((pos_a, col_a)), Some((pos_b, col_b))) = (first, second) else {
             return Ok(Value::Bool(false));
         };
+        if let Some((rules, origin)) = native_range {
+            let in_range = if is_unit_pair {
+                rules.unit_in_range_unit(pos_a, col_a, pos_b, col_b, distance, origin)
+            } else {
+                rules.unit_in_range_point(pos_a, col_a, pos_b, distance, origin)
+            }
+            .map_err(|e| self.inner.error(name, Failure::UnitActivity(e)))?;
+            return Ok(Value::Bool(in_range));
+        }
         let radius = f64::from(distance) + f64::from(col_a) + f64::from(col_b);
         let dx = f64::from(pos_a[0]) - f64::from(pos_b[0]);
         let dy = f64::from(pos_a[1]) - f64::from(pos_b[1]);
         // Finite f32 differences/radii cannot overflow f64 when squared (max ~2.3e77 << f64::MAX).
         Ok(Value::Bool(dx * dx + dy * dy <= radius * radius))
+    }
+
+    fn location_range_endpoint(
+        &self,
+        value: &Value,
+        name: &str,
+    ) -> Result<Option<([f32; 2], f32)>, Error> {
+        if !self.locations {
+            return Err(self
+                .inner
+                .error(name, Failure::UnitActivity("locations not admitted".into())));
+        }
+        let id = match value {
+            Value::Null => return Ok(None),
+            Value::Handle(id) => *id,
+            _ => return Err(self.inner.error(name, Failure::Signature)),
+        };
+        match self
+            .inner
+            .entry(id)
+            .map_err(|e| self.inner.error(name, e.failure))?
+        {
+            Entry::Location { point: Some(point) } => {
+                if !point[0].is_finite() || !point[1].is_finite() {
+                    return Err(self.inner.error(
+                        name,
+                        Failure::UnitState("range location coordinates must be finite"),
+                    ));
+                }
+                Ok(Some((*point, 0.0)))
+            }
+            Entry::Location { point: None } => Ok(None),
+            _ => Err(self.inner.error(name, Failure::WrongFamily)),
+        }
     }
 
     fn unit_range_endpoint(
@@ -505,12 +542,7 @@ impl ObjectHost {
             .map_err(|e| self.inner.error(name, e.failure))?
         {
             Entry::Unit { record } => record,
-            Entry::RemovedUnit { .. } => {
-                return Err(self.inner.error(
-                    name,
-                    Failure::UnitState("removed unit range query is unqualified"),
-                ));
-            }
+            Entry::RemovedUnit { .. } => return Ok(None),
             _ => return Err(self.inner.error(name, Failure::WrongFamily)),
         };
         let position = record.position.ok_or_else(|| {

@@ -977,8 +977,8 @@ endfunction
         Value::Bool(false)
     );
 
-    // Non-finite and negative distances/coordinates refuse explicitly.
-    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+    // Non-finite distances/coordinates refuse explicitly.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert!(
             v.host()
                 .inner
@@ -1012,6 +1012,51 @@ endfunction
             "IsUnitInRangeLoc bad dist {bad}"
         );
     }
+    // Negative distances follow native 0x7ff5d0 (clamped to decoded min_radius floor) and
+    // 0x7ff460 (unclamped (d + col)^2): at col_a + col_b + 64.0, d = -1.0 is outside for unit
+    // pair and point queries, while overlapping units stay inside the decoded minimum floor.
+    assert_eq!(
+        v.host()
+            .inner
+            .native("IsUnitInRange", &[a.clone(), b.clone(), Value::Real(-1.0)])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRange",
+                &[a.clone(), a.clone(), Value::Real(-1000.0)]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRangeXY",
+                &[
+                    a.clone(),
+                    Value::Real(16.0 + xy_dist),
+                    Value::Real(16.0),
+                    Value::Real(-1.0)
+                ]
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRangeLoc",
+                &[a.clone(), loc.clone(), Value::Real(-1.0)]
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert!(
             v.host()
@@ -1076,28 +1121,38 @@ endfunction
     );
     place(&mut v, "B", [16.0, 16.0]);
 
-    // Removed unit and removed location refuse explicitly.
+    // Removed unit and removed location return false (matching 0x483940 / 0x4823e0 null return).
     v.host()
         .inner
         .native("RemoveUnit", std::slice::from_ref(&b))
         .unwrap();
-    assert!(
+    assert_eq!(
         v.host()
             .inner
-            .native("IsUnitInRange", &[a.clone(), b, Value::Real(10.0)])
-            .unwrap_err()
-            .to_string()
-            .contains("removed unit range query")
+            .native("IsUnitInRange", &[a.clone(), b.clone(), Value::Real(10.0)])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRangeXY",
+                &[b, Value::Real(16.0), Value::Real(16.0), Value::Real(10.0)]
+            )
+            .unwrap(),
+        Value::Bool(false)
     );
     v.host()
         .inner
         .native("RemoveLocation", std::slice::from_ref(&loc))
         .unwrap();
-    assert!(
+    assert_eq!(
         v.host()
             .inner
             .native("IsUnitInRangeLoc", &[a, loc, Value::Real(10.0)])
-            .is_err()
+            .unwrap(),
+        Value::Bool(false)
     );
 }
 
