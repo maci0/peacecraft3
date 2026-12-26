@@ -154,9 +154,7 @@ These controls are documented by [Mesa](https://docs.mesa3d.org/envvars.html#env
 This route needs real RADV/Vulkan execution; browser SwiftShader/WebGL cannot
 validate AMD hardware bottlenecks. RGP viewer availability is listed by `doctor`. The local RGP 2.7.1
 package is under `.tools/profiling/` with its bundled libraries. A headless
-CLI probe did not establish viewer behavior. A newer native launcher capture has
-now been opened and visually inspected in RGP; the [GPU report](performance/gpu-launcher.md)
-records that evidence and its remaining campaign-coverage limits.
+CLI probe did not establish viewer behavior.
 
 For browser frames, use browser Performance tooling and the actual WebGL/WebGPU
 backend. On macOS use Xcode's Metal profiling tools; Windows Vulkan/DX12 uses the
@@ -176,8 +174,6 @@ threshold is used. Native profiling executables remain a separate check.
 
 Generated traces, captures and original asset content stay local and untracked.
 
-The [five-round optimization record](performance/five-rounds.md) adds deterministic
-CPU/allocation/upload checks, native GPU reports and accelerated fixed-tick pacing.
 On the latest host check `perf stat` works but both hardware and software stack
 sampling are denied; the earlier stack-capture smoke result above is historical.
 

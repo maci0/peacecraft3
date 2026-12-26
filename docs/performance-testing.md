@@ -20,7 +20,7 @@ A saturated machine can still hit a functional liveness timeout; passing the per
 python3 tools/perf/run.py
 ```
 
-This standalone tool calls the existing `pcx_sim::step`; it does not copy or replace the simulation. The workload is versioned `sim-movement-v1`: seed `0x574333`, 512 units, four players, 2,000 fixed ticks, and one deterministic move/stop/nop intent per player per tick. World and command setup happen before measurement. The gate checks the final world digest and actual allocation calls/requested bytes while executing those ticks. Its sorted input now requires zero allocations, reallocations and requested bytes. Unordered input retains the stable sorting fallback. See the [five optimization rounds](performance/five-rounds.md) for the unchanged-digest comparison and other work gates.
+This standalone tool calls the existing `pcx_sim::step`; it does not copy or replace the simulation. The workload is versioned `sim-movement-v1`: seed `0x574333`, 512 units, four players, 2,000 fixed ticks, and one deterministic move/stop/nop intent per player per tick. World and command setup happen before measurement. The gate checks the final world digest and actual allocation calls/requested bytes while executing those ticks. Its sorted input now requires zero allocations, reallocations and requested bytes. Unordered input retains the stable sorting fallback.
 
 The counters come from a forwarding process allocator, with no wall clock in gate mode. This catches allocation regressions in real simulation work even when background processes slow execution. The fixed tick/command/unit counts identify the workload; they are not claims about the simulator's internal instruction count. A CPU regression that adds work without allocating can pass this gate and needs instruction profiling/review. Changes to gameplay semantics require reviewing the expected digest, not automatically accepting a new baseline.
 
@@ -28,8 +28,6 @@ The small tool has its own locked manifest and release profile; it adds no depen
 cover assets, the script VM, campaign startup and rendering.
 
 The counting allocators here and in `crates/pcx-mdl/tests/pose_sampling.rs` need the unsafe `GlobalAlloc` interface to observe actual allocation calls. Both forward unchanged layouts and pointers to `System`; their counters do not allocate or unwind. The pose test uses saturating increments so counter overflow cannot unwind from an allocator callback. Each implementation carries its safety contract and the only local exception to the `unsafe_code = "deny"` policy. The game libraries and application inherit that policy from the workspace.
-
-The retained `vendor/naga` 26.0.0 snapshot now forbids unsafe code, uses checked handles/nonzero alignment arithmetic and the standard UTF-8 boundary method, and requires Rust 1.99 / edition 2024. It is separate from the registry Naga 30.0.1 selected by the application's lockfile on 2026-10-14. Standalone checks use a byte-identical copy in `.scratch/unsafe-naga/`, with only a `[workspace]` table appended for isolation: 115 native tests pass in both debug and release; minimal/no_std and all-feature WASM checks deny warnings and pass. These are synthetic code checks, not original-game runtime evidence.
 
 ## Optional reports
 

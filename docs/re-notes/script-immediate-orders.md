@@ -9,7 +9,7 @@ raised. The synthetic pocket needs 648 work rather than 4,647 and keeps the same
 endpoint. The unchanged Human03 diagnostic now reaches 4,096 ticks / 64 seconds
 without injected player orders. This preserves the recreation's grid rules and
 does not qualify native steering or blocked-order retention. Connected blocked
-goals may pay bounded extra proof work. See [five rounds](../performance/five-rounds.md).
+goals may pay bounded extra proof work.
 
 Patrol follow-up (2026-10-21): source-bound point patrols now retain two endpoints,
 reverse on arrival and resume after automatic combat. See [unit patrol](unit-patrol.md)

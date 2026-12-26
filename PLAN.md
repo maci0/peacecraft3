@@ -791,11 +791,6 @@ for supported records and remaining runtime limits.
 
 #### Scripting surface required
 
-The [complete scripting-host plan](docs/scripting-host-plan.md) separates the
-source-derived API inventory from tested behavior and presentation, and orders
-the remaining implementation gates. No declaration or successful stub counts as
-full support.
-
 - Raw JASS execution: lexer, parser, and the VM's value/handle model.
 - **Trigger desugaring:** `WTG` → JASS with the original's exact semantics, not an
   approximate transpile.
@@ -1112,9 +1107,6 @@ collisions, 0 unknown fourccs. The single record that resolves to nothing is
 both builds — reported by name, in `Refusal`, rather than dropped.
 
 ### M5 — Simulation core
-The current execution order, implementation inventory and behavioral gates are
-in [Core mechanics implementation and acceptance](docs/core-mechanics-plan.md).
-
 `pcx-sim`: entities, stats/attack/armour/resist model, damage types, orders, pathing,
 cooldowns, mana/regen, exp/levels, upkeep, projectiles, death/ragdoll.
 **Done when:** scripted 1v1 duels produce identical HP curves and identical RNG draws
