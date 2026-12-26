@@ -253,56 +253,115 @@ impl ObjectHost {
             return Ok(heading);
         };
         let activity = record.activity.as_ref().expect("timed activity");
-        let unsupported_weapon = if let Some(weapon) = record.combat.as_ref().and_then(|c| c.weapon)
-        {
+        let mut reasons = Vec::new();
+        if let Some(weapon) = record.combat.as_ref().and_then(|c| c.weapon) {
             let slot = weapon_slot(&record.definition, &weapon)
                 .ok_or_else(|| self.heading_error("timed facing weapon slot is unresolved"))?;
             let class = attack_class(&record.definition, slot, &weapon)
                 .map_err(|reason| self.heading_error(reason))?;
-            record.acquire_range.is_some()
-                || !class.melee
-                || !weapon.acquire.is_finite()
-                || weapon.acquire <= 0.0
-                || !weapon.range.is_finite()
-                || weapon.range <= 0.0
-                || weapon.missile_speed != MissileSpeed::Instant
-                || weapon.damage_point.is_none()
-                || weapon.min_range != 0.0
-                || weapon.splash.is_some()
-        } else {
-            false
-        };
+            if record.acquire_range.is_some() {
+                reasons.push("acquire_range_override");
+            }
+            if !class.melee {
+                reasons.push("non_melee_weapon");
+            }
+            if !weapon.acquire.is_finite() || weapon.acquire <= 0.0 {
+                reasons.push("invalid_weapon_acquire");
+            }
+            if !weapon.range.is_finite() || weapon.range <= 0.0 {
+                reasons.push("invalid_weapon_range");
+            }
+            if weapon.missile_speed != MissileSpeed::Instant {
+                reasons.push("non_instant_missile");
+            }
+            if weapon.damage_point.is_none() {
+                reasons.push("missing_damage_point");
+            }
+            if weapon.min_range != 0.0 {
+                reasons.push("nonzero_min_range");
+            }
+            if weapon.splash.is_some() {
+                reasons.push("splash_weapon");
+            }
+        }
         // shortcut: nondefault weapons, moving requests and paused relations require further qualification.
-        if !record.shown
-            || !activity.movable()
-            || self.current_unit_order(unit)? != 0
-            || self.campaign_ai.captain_member_role(unit).is_some()
-            || self.harvest_owns_unit(unit)
-            || self.curse_has_form_relation(unit)
-            || record.morph.is_some()
-            || record.construction.is_some()
-            || record.paused_since.is_some()
-            || record.combat.as_ref().is_some_and(|c| {
-                c.dead
-                    || unsupported_weapon
-                    || c.target.is_some()
-                    || c.attack_destination.is_some()
-                    || c.ground_target.is_some()
-                    || c.swing.is_some()
-            })
-            || activity.held
-            || activity.motion.is_some()
-            || activity.turn.is_some()
-            || activity.follow.is_some()
-            || activity.patrol.is_some()
-            || record.admitted_order.is_some_and(|(_, active)| active)
-            || !self.queued_orders(unit).is_empty()
-            || self.producer_has_training(unit)
-            || self.autocast_has_curse_phase(unit)
-        {
-            return Err(self.heading_error(
-                "timed facing requires a qualified stationary unit with a supported default melee weapon or no weapon and no active order",
-            ));
+        if !record.shown {
+            reasons.push("hidden");
+        }
+        if !activity.movable() {
+            reasons.push("immovable");
+        }
+        if self.current_unit_order(unit)? != 0 {
+            reasons.push("nonzero_current_order");
+        }
+        if self.campaign_ai.captain_member_role(unit).is_some() {
+            reasons.push("captain_member");
+        }
+        if self.harvest_owns_unit(unit) {
+            reasons.push("harvest_owner");
+        }
+        if self.curse_has_form_relation(unit) {
+            reasons.push("curse_form_relation");
+        }
+        if record.morph.is_some() {
+            reasons.push("morph_active");
+        }
+        if record.construction.is_some() {
+            reasons.push("construction_active");
+        }
+        if record.paused_since.is_some() {
+            reasons.push("paused");
+        }
+        if let Some(combat) = record.combat.as_ref() {
+            if combat.dead {
+                reasons.push("dead");
+            }
+            if combat.target.is_some() {
+                reasons.push("combat_target");
+            }
+            if combat.attack_destination.is_some() {
+                reasons.push("attack_destination");
+            }
+            if combat.ground_target.is_some() {
+                reasons.push("ground_target");
+            }
+            if combat.swing.is_some() {
+                reasons.push("combat_swing");
+            }
+        }
+        if activity.held {
+            reasons.push("held");
+        }
+        if activity.motion.is_some() {
+            reasons.push("moving");
+        }
+        if activity.turn.is_some() {
+            reasons.push("turning");
+        }
+        if activity.follow.is_some() {
+            reasons.push("following");
+        }
+        if activity.patrol.is_some() {
+            reasons.push("patrolling");
+        }
+        if record.admitted_order.is_some_and(|(_, active)| active) {
+            reasons.push("admitted_order_active");
+        }
+        if !self.queued_orders(unit).is_empty() {
+            reasons.push("queued_orders");
+        }
+        if self.producer_has_training(unit) {
+            reasons.push("active_training");
+        }
+        if self.autocast_has_curse_phase(unit) {
+            reasons.push("autocast_curse_phase");
+        }
+        if !reasons.is_empty() {
+            return Err(self.heading_error(timed_facing_refusal_message(
+                unit,
+                record.definition.rawcode,
+                &reasons,
+            )));
         }
         heading.target = Some(Target::Static(target));
         Ok(heading)
@@ -974,6 +1033,14 @@ impl ObjectHost {
     }
 }
 
+fn timed_facing_refusal_message(unit: HandleId, rawcode: [u8; 4], reasons: &[&str]) -> String {
+    let rawcode = String::from_utf8_lossy(&rawcode);
+    format!(
+        "timed facing requires a qualified stationary unit with a supported default melee weapon or no weapon and no active order (unit {unit:?}, rawcode {rawcode}, failing: {})",
+        reasons.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1036,5 +1103,21 @@ mod tests {
         assert!(original.validate_form_profile(&missing).is_err());
         assert!(missing.validate_form_profile(&original).is_err());
         assert_eq!(original, before);
+    }
+
+    #[test]
+    fn timed_facing_refusal_identifies_unit_rawcode_and_failing_clauses() {
+        let unit = HandleId::new(std::num::NonZeroU64::new(42).unwrap());
+        let message =
+            timed_facing_refusal_message(unit, *b"ugho", &["acquire_range_override", "paused"]);
+        assert!(message.starts_with(
+            "timed facing requires a qualified stationary unit with a supported default melee weapon or no weapon and no active order"
+        ));
+        assert!(message.contains(&format!("unit {unit:?}")), "{message}");
+        assert!(message.contains("rawcode ugho"), "{message}");
+        assert!(
+            message.contains("failing: acquire_range_override, paused"),
+            "{message}"
+        );
     }
 }

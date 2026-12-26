@@ -371,6 +371,9 @@ impl ObjectHost {
             // unit_range_runtime_host.rs
             "GetEnteringUnit",
             "GetTriggerUnit",
+            "IsUnitInRange",
+            "IsUnitInRangeLoc",
+            "IsUnitInRangeXY",
             // unit_revive_host.rs
             "ReviveHero",
             "ReviveHeroLoc",

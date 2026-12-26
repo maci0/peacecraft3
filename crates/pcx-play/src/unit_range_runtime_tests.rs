@@ -805,3 +805,384 @@ endfunction
         }
     }
 }
+
+#[test]
+fn is_unit_in_range_queries_use_collision_radii_without_event_runtime() {
+    let decls = format!(
+        "{}\ntype location extends agent\nnative Location takes real x, real y returns location\nnative MoveLocation takes location l, real x, real y returns nothing\nnative RemoveLocation takes location l returns nothing\nnative ShowUnit takes unit u, boolean shown returns nothing\nnative RemoveUnit takes unit u returns nothing\nnative IsUnitInRange takes unit u, unit other, real d returns boolean\nnative IsUnitInRangeXY takes unit u, real x, real y, real d returns boolean\nnative IsUnitInRangeLoc takes unit u, location loc, real d returns boolean\n",
+        enumeration::TRIGGERS
+    );
+    let scene = r#"
+globals
+unit A=null
+unit B=null
+location L=null
+endglobals
+function setup takes nothing returns nothing
+set A=CreateUnit(Player(4),'U001',16.0,16.0,0.0)
+set B=CreateUnit(Player(4),'U001',48.0,16.0,0.0)
+set L=Location(48.0,16.0)
+endfunction
+"#;
+    // Deliberately omit `with_unit_in_range` / `admit_unit_range_runtime`: queries only need units.
+    let h = position_host_program(100, 16, scene, &decls)
+        .with_locations()
+        .unwrap();
+    let ctx = Arc::clone(h.player_context().unwrap());
+    let mut v = Arc::clone(&ctx.scripts).owned_vm(h);
+    v.init_globals().unwrap();
+    v.call("setup", &[]).unwrap();
+
+    let a = v.global("A");
+    let b = v.global("B");
+    let loc = v.global("L");
+    let id_a = handle(&v, "A");
+    let id_b = handle(&v, "B");
+    let col_a = v.host().inner.range_test_collision(id_a);
+    let col_b = v.host().inner.range_test_collision(id_b);
+    assert!(col_a > 0.0 && col_b > 0.0);
+
+    // Place A and B at exact two-unit collision distance + 64.0.
+    let dist = col_a + col_b + 64.0;
+    place(&mut v, "A", [16.0, 16.0]);
+    place(&mut v, "B", [16.0 + dist, 16.0]);
+
+    // Two-unit predicate: distance == 64.0 is exact boundary; 63.9375 is outside.
+    // Candidate-only (TriggerRegisterUnitInRange) radius would be 64 + col_b < 64 + col_a + col_b.
+    assert_eq!(
+        v.host()
+            .inner
+            .native("IsUnitInRange", &[a.clone(), b.clone(), Value::Real(64.0)])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRange",
+                &[a.clone(), b.clone(), Value::Real(64.0 - 0.0625)]
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
+    // Self-query at distance 0 is always inside.
+    assert_eq!(
+        v.host()
+            .inner
+            .native("IsUnitInRange", &[a.clone(), a.clone(), Value::Real(0.0)])
+            .unwrap(),
+        Value::Bool(true)
+    );
+
+    // XY and Loc predicates add only the queried unit's collision radius.
+    let xy_dist = col_a + 64.0;
+    v.host()
+        .inner
+        .native(
+            "MoveLocation",
+            &[loc.clone(), Value::Real(16.0 + xy_dist), Value::Real(16.0)],
+        )
+        .unwrap();
+    for (native, args) in [
+        (
+            "IsUnitInRangeXY",
+            vec![
+                a.clone(),
+                Value::Real(16.0 + xy_dist),
+                Value::Real(16.0),
+                Value::Real(64.0),
+            ],
+        ),
+        (
+            "IsUnitInRangeLoc",
+            vec![a.clone(), loc.clone(), Value::Real(64.0)],
+        ),
+    ] {
+        assert_eq!(
+            v.host().inner.native(native, &args).unwrap(),
+            Value::Bool(true),
+            "{native} exact boundary"
+        );
+        let mut outside = args;
+        *outside.last_mut().unwrap() = Value::Real(64.0 - 0.0625);
+        assert_eq!(
+            v.host().inner.native(native, &outside).unwrap(),
+            Value::Bool(false),
+            "{native} just outside"
+        );
+    }
+
+    // Hidden units use their accepted position (documented boundary).
+    v.host()
+        .inner
+        .native("ShowUnit", &[b.clone(), Value::Bool(false)])
+        .unwrap();
+    assert_eq!(
+        v.host()
+            .inner
+            .native("IsUnitInRange", &[a.clone(), b.clone(), Value::Real(64.0)])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    v.host()
+        .inner
+        .native("ShowUnit", &[b.clone(), Value::Bool(true)])
+        .unwrap();
+
+    // Null unit or location returns false.
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRange",
+                &[Value::Null, b.clone(), Value::Real(100.0)]
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRange",
+                &[a.clone(), Value::Null, Value::Real(100.0)]
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRangeXY",
+                &[
+                    Value::Null,
+                    Value::Real(0.0),
+                    Value::Real(0.0),
+                    Value::Real(100.0)
+                ]
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRangeLoc",
+                &[a.clone(), Value::Null, Value::Real(100.0)]
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
+
+    // Non-finite and negative distances/coordinates refuse explicitly.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+        assert!(
+            v.host()
+                .inner
+                .native("IsUnitInRange", &[a.clone(), b.clone(), Value::Real(bad)])
+                .is_err(),
+            "IsUnitInRange bad dist {bad}"
+        );
+        assert!(
+            v.host()
+                .inner
+                .native(
+                    "IsUnitInRangeXY",
+                    &[
+                        a.clone(),
+                        Value::Real(0.0),
+                        Value::Real(0.0),
+                        Value::Real(bad)
+                    ]
+                )
+                .is_err(),
+            "IsUnitInRangeXY bad dist {bad}"
+        );
+        assert!(
+            v.host()
+                .inner
+                .native(
+                    "IsUnitInRangeLoc",
+                    &[a.clone(), loc.clone(), Value::Real(bad)]
+                )
+                .is_err(),
+            "IsUnitInRangeLoc bad dist {bad}"
+        );
+    }
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            v.host()
+                .inner
+                .native(
+                    "IsUnitInRangeXY",
+                    &[
+                        a.clone(),
+                        Value::Real(bad),
+                        Value::Real(0.0),
+                        Value::Real(10.0)
+                    ]
+                )
+                .is_err()
+        );
+        assert!(
+            v.host()
+                .inner
+                .native(
+                    "IsUnitInRangeXY",
+                    &[
+                        a.clone(),
+                        Value::Real(0.0),
+                        Value::Real(bad),
+                        Value::Real(10.0)
+                    ]
+                )
+                .is_err()
+        );
+    }
+
+    // Wrong-family handle refuses even if paired with null.
+    assert!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRange",
+                &[Value::Null, loc.clone(), Value::Real(10.0)]
+            )
+            .is_err()
+    );
+    assert!(
+        v.host()
+            .inner
+            .native(
+                "IsUnitInRangeLoc",
+                &[a.clone(), b.clone(), Value::Real(10.0)]
+            )
+            .is_err()
+    );
+
+    // Missing accepted position refuses explicitly.
+    let id_b = handle(&v, "B");
+    v.host().inner.range_test_position(id_b, None);
+    assert!(
+        v.host()
+            .inner
+            .native("IsUnitInRange", &[a.clone(), b.clone(), Value::Real(10.0)])
+            .unwrap_err()
+            .to_string()
+            .contains("accepted range position")
+    );
+    place(&mut v, "B", [16.0, 16.0]);
+
+    // Removed unit and removed location refuse explicitly.
+    v.host()
+        .inner
+        .native("RemoveUnit", std::slice::from_ref(&b))
+        .unwrap();
+    assert!(
+        v.host()
+            .inner
+            .native("IsUnitInRange", &[a.clone(), b, Value::Real(10.0)])
+            .unwrap_err()
+            .to_string()
+            .contains("removed unit range query")
+    );
+    v.host()
+        .inner
+        .native("RemoveLocation", std::slice::from_ref(&loc))
+        .unwrap();
+    assert!(
+        v.host()
+            .inner
+            .native("IsUnitInRangeLoc", &[a, loc, Value::Real(10.0)])
+            .is_err()
+    );
+}
+
+#[test]
+fn is_unit_in_range_rejects_constant_contract_mismatch_and_unadmitted_locations() {
+    let bad_const = format!(
+        "{}\nconstant native IsUnitInRange takes unit u, unit other, real d returns boolean\n",
+        enumeration::TRIGGERS
+    );
+    let scene = "function setup takes nothing returns nothing\nendfunction\n";
+    let mut h = position_host_program(100, 16, scene, &bad_const);
+    assert!(
+        h.native(
+            "IsUnitInRange",
+            &[Value::Null, Value::Null, Value::Real(0.0)]
+        )
+        .is_err()
+    );
+
+    let no_locs = format!(
+        "{}\ntype location extends agent\nnative IsUnitInRangeLoc takes unit u, location loc, real d returns boolean\n",
+        enumeration::TRIGGERS
+    );
+    let mut h = position_host_program(100, 16, scene, &no_locs);
+    assert!(
+        h.native(
+            "IsUnitInRangeLoc",
+            &[Value::Null, Value::Null, Value::Real(0.0)]
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("locations not admitted")
+    );
+}
+
+#[test]
+fn is_unit_in_range_distinguishes_two_unit_collision_from_trigger_registration() {
+    let decls = format!(
+        "{}\nnative IsUnitInRange takes unit u, unit other, real d returns boolean\nconstant native GetTriggerUnit takes nothing returns unit\nconstant native GetEnteringUnit takes nothing returns unit\nnative TriggerRegisterUnitInRange takes trigger t, unit u, real r, boolexpr f returns event\nglobals\nconstant unitevent TEST_RANGE=ConvertUnitEvent(-47)\nendglobals\n",
+        enumeration::TRIGGERS
+    );
+    let scene = r#"
+globals
+unit A=null
+unit B=null
+trigger T=null
+endglobals
+function setup takes nothing returns nothing
+set A=CreateUnit(Player(4),'U001',16.0,16.0,0.0)
+set B=CreateUnit(Player(4),'U001',16.0,16.0,0.0)
+set T=CreateTrigger()
+call TriggerRegisterUnitInRange(T,A,32.0,null)
+endfunction
+"#;
+    let mut h = position_host_program(100, 16, scene, &decls)
+        .with_unit_in_range(8)
+        .unwrap();
+    h.admit_unit_range_runtime("TEST_RANGE", 8).unwrap();
+    let ctx = Arc::clone(h.player_context().unwrap());
+    let mut v = Arc::clone(&ctx.scripts).owned_vm(h);
+    v.init_globals().unwrap();
+    v.call("setup", &[]).unwrap();
+
+    let id_a = handle(&v, "A");
+    let id_b = handle(&v, "B");
+    let col_a = v.host().inner.range_test_collision(id_a);
+    let col_b = v.host().inner.range_test_collision(id_b);
+    assert!(col_a > 0.0);
+    // Place B strictly past candidate-only radius (32 + col_b) but within two-unit radius (32 + col_a + col_b).
+    let x = 16.0 + 32.0 + col_b + col_a * 0.5;
+    place(&mut v, "B", [x, 16.0]);
+    let a = v.global("A");
+    let b = v.global("B");
+    assert_eq!(
+        v.host()
+            .inner
+            .native("IsUnitInRange", &[a, b, Value::Real(32.0)])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert!(
+        v.host()
+            .inner
+            .poll_unit_ranges(&mut 1000)
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -165,6 +165,83 @@ mod cached_tests {
     }
 
     #[test]
+    fn cached_restore_preserves_source_ability_order_over_reordered_payload() {
+        let mut rules = crate::hero_skills::tests::rules();
+        rules.initial_level = 1;
+        rules.first_rank = 1;
+        rules.progression.max_level = 10;
+        let budget = HeroBudget {
+            abilities_per_unit: 8,
+            overlay_objects: 0,
+            modifications_per_ability: 0,
+        };
+        // Fresh source order: authored abilList (`AInv`), implicit hero alias (`AHer`), then hero learn slots (`AHhb`).
+        let source = UnitAbilities {
+            hero: Some(HeroProgress {
+                level: 1,
+                skill_points: 1,
+                experience: None,
+            }),
+            levels: vec![(*b"AInv", 1), (*b"AHer", 1)],
+            cooldowns: vec![],
+            autocast_disabled: Vec::new(),
+            autocast_enabled: Vec::new(),
+            autocast_revision: 0,
+            autocast_order: None,
+            alarm_ignored: Vec::new(),
+            learnable: vec![Skill {
+                alias: *b"AHhb",
+                maximum: 3,
+                required: 1,
+                skip: 2,
+                dependency: None,
+            }],
+        };
+        let expected = vec![(*b"AInv", 1), (*b"AHer", 1), (*b"AHhb", 1)];
+        for abilities in [
+            vec![(*b"AHer", 1), (*b"AHhb", 1), (*b"AInv", 1)],
+            vec![(*b"AInv", 1), (*b"AHer", 1), (*b"AHhb", 1)],
+            vec![(*b"AHhb", 1), (*b"AInv", 1), (*b"AHer", 1)],
+        ] {
+            let saved = crate::game_cache::CachedUnit {
+                rawcode: *b"H001",
+                client_sha256: [0; 32],
+                install: "synthetic".into(),
+                edition: "fixture".into(),
+                hero: Some([1, 0]),
+                experience: None,
+                abilities,
+                cooldowns: vec![],
+                permanent_strength: 0,
+                pools: [5f32, 10., 1., 2.].map(f32::to_bits),
+                items: vec![],
+                rally: None,
+            };
+            let mut restored = source.clone();
+            restored.restore_cached(&saved, &rules, budget).unwrap();
+            assert_eq!(restored.levels().collect::<Vec<_>>(), expected);
+        }
+        // Invalid rank in a reordered payload must leave the source state unchanged.
+        let invalid = crate::game_cache::CachedUnit {
+            rawcode: *b"H001",
+            client_sha256: [0; 32],
+            install: "synthetic".into(),
+            edition: "fixture".into(),
+            hero: Some([1, 0]),
+            experience: None,
+            abilities: vec![(*b"AHer", 1), (*b"AHhb", 4), (*b"AInv", 1)],
+            cooldowns: vec![],
+            permanent_strength: 0,
+            pools: [5f32, 10., 1., 2.].map(f32::to_bits),
+            items: vec![],
+            rally: None,
+        };
+        let mut untouched = source.clone();
+        assert!(untouched.restore_cached(&invalid, &rules, budget).is_err());
+        assert_eq!(untouched, source);
+    }
+
+    #[test]
     fn grant_and_withdraw_keep_the_list_within_budget_and_report_overrides() {
         let mut state = UnitAbilities {
             hero: None,

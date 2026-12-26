@@ -1157,6 +1157,9 @@ impl ObjectHost {
         if let Some(result) = self.unit_range_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.unit_in_range_query_native(name, args) {
+            return result.map_err(|e| e.to_string());
+        }
         if let Some(result) = self.timer_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
