@@ -467,6 +467,7 @@ pub fn encode_game_info(ad: &GameAdvertisement<'_>) -> Result<Vec<u8>, Discovery
     stat.push(0);
     stat.extend_from_slice(ad.host_name);
     stat.push(0);
+    stat.push(0);
     stat.extend_from_slice(ad.stat_extension);
     let encoded = super::lobby::encode_stat_string(&stat);
     let mut body = Vec::with_capacity(38 + ad.game_name.len() + encoded.len());

@@ -14,14 +14,20 @@
 
 use std::collections::BTreeMap;
 
+use crate::classic_frame::action::{
+    ActionError, ActionLimits, ActionRecord, OutgoingAction, crc32_prefix, encode_incoming_action,
+    verify_incoming_crc32_prefix,
+};
 use crate::classic_frame::bncs::{
     AccountLogonReply, AuthCheckReply, AuthInfoReply, ChatEvent, ChatEventKind, KeyState,
 };
 use crate::classic_frame::lobby::{
-    ChatMessage, DOWNLOAD_VERIFIED, IncomingJoin, LagEntry, LeaveCode, MapSizeReport,
-    SLOT_OCCUPIED, SlotReadiness,
+    ChatMessage, DOWNLOAD_VERIFIED, IncomingJoin, Keepalive, LagEntry, LeaveCode, LobbyError,
+    MapSizeReport, SLOT_OCCUPIED, SlotReadiness,
 };
-use crate::classic_frame::map_check::Fingerprints;
+use crate::classic_frame::map_check::{Fingerprints, MapCheckBudget, MapCheckError, SelectedMap};
+use crate::classic_frame::slot_seed::{RawSlot, SlotSeedRecord};
+use crate::classic_frame::{OwnedFrame, REJECTJOIN_FULL, REJECTJOIN_STARTED, RejectJoin};
 
 /// Which edition/build the lobby negotiates. Explicit labels, never
 /// inferred from a path: a mismatched client refuses before start.
@@ -56,6 +62,12 @@ pub struct TimingPolicy {
     pub countdown_ms: u64,
     /// Most ordered-action bytes retained per game, bounding memory.
     pub max_action_bytes: usize,
+    /// Most queued ordered-action entries retained per turn, bounding
+    /// zero-payload action flooding.
+    pub max_action_count: usize,
+    /// Most unverified lockstep turns retained for keepalive checksum
+    /// comparison, bounding memory.
+    pub max_pending_turns: usize,
     /// Most lobby chat lines retained, bounding memory.
     pub max_chat_lines: usize,
 }
@@ -68,6 +80,8 @@ impl Default for TimingPolicy {
             lag_threshold_ms: 10_000,
             countdown_ms: 5_000,
             max_action_bytes: 1 << 20,
+            max_action_count: 1024,
+            max_pending_turns: 64,
             max_chat_lines: 128,
         }
     }
@@ -86,6 +100,18 @@ pub enum JoinRefusal {
     Name,
     /// The peer key is already bound to another player.
     DuplicatePeer,
+}
+
+impl JoinRefusal {
+    /// Standard `W3GS_REJECTJOIN` reason word where the pinned protocol defines
+    /// an exact match; other local refusals return `None` rather than guessing.
+    pub fn wire_code(&self) -> Option<u32> {
+        match self {
+            Self::Full => Some(REJECTJOIN_FULL),
+            Self::Started => Some(REJECTJOIN_STARTED),
+            Self::StaleAdvertisement | Self::Name | Self::DuplicatePeer => None,
+        }
+    }
 }
 
 /// One admitted lobby player.
@@ -107,6 +133,8 @@ pub struct LobbyPlayer {
     pub last_seen_ms: u64,
     /// Last ping tick sent to this peer.
     pub last_ping_ms: u64,
+    /// Wire tick value of the last ping sent to this peer, if any.
+    pub last_ping_ticks: Option<u32>,
     /// When the lag began, if the peer is lagging.
     pub lagging_since_ms: Option<u64>,
     /// Whether the peer reported a loaded game.
@@ -151,13 +179,18 @@ pub enum LobbyEvent {
         /// Entries with elapsed milliseconds.
         entries: Vec<LagEntry>,
     },
+    /// A lagging peer sent activity; announce `STOP_LAG`.
+    LagStopped {
+        /// Peer id and elapsed lag milliseconds.
+        entry: LagEntry,
+    },
     /// The countdown elapsed; deal the seed and start.
     CountdownFinished,
 }
 
 /// A retained ordered action: player id, four CRC bytes and payload, in
-/// wire order. CRC bytes are retained without verification: the `FullCRC`
-/// function is not in the retained sources.
+/// wire order. CRC bytes are retained without verification: the outgoing
+/// checksum algorithm is not qualified against a captured 1.29.2 game frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderedAction {
     /// Sending player id.
@@ -168,7 +201,142 @@ pub struct OrderedAction {
     pub payload: Vec<u8>,
 }
 
-/// A classic lobby: slots, readiness, countdown, seed and ordered actions.
+/// Result of flushing one lockstep turn into a `W3GS_INCOMING_ACTION` frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnDispatch {
+    /// Turn number assigned to this dispatch (monotonic from 0).
+    pub turn: u64,
+    /// Ordered actions included in this turn.
+    pub actions: Vec<OrderedAction>,
+    /// Encoded `W3GS_INCOMING_ACTION` wire frame ready to broadcast.
+    pub frame: Vec<u8>,
+}
+
+/// Why queuing or flushing a lockstep action failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionActionError {
+    /// Actions are accepted only while the lobby is in [`LobbyPhase::Playing`].
+    NotPlaying,
+    /// The sending player id is not admitted.
+    UnknownPlayer(u8),
+    /// The retained action queue exceeded byte or entry count ceilings.
+    Budget(&'static str),
+    /// Encoding the turn frame failed.
+    Encode(String),
+    /// The turn counter overflowed `u64`.
+    TurnOverflow,
+    /// Backing allocation failed.
+    Allocation,
+}
+
+impl std::fmt::Display for SessionActionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPlaying => write!(f, "action arrived outside playing phase"),
+            Self::UnknownPlayer(pid) => write!(f, "action player {pid} is not admitted"),
+            Self::Budget(reason) => write!(f, "{reason}"),
+            Self::Encode(err) => write!(f, "failed to encode incoming action turn: {err}"),
+            Self::TurnOverflow => write!(f, "lockstep turn counter overflow"),
+            Self::Allocation => write!(f, "action queue allocation failed"),
+        }
+    }
+}
+
+impl std::error::Error for SessionActionError {}
+
+/// Verdict after recording one peer's `W3GS_OUTGOING_KEEPALIVE` checksum for a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepaliveVerdict {
+    /// Recorded, still waiting on other active players for this turn.
+    Pending {
+        /// Turn number.
+        turn: u64,
+        /// Number of active peers that have submitted a matching checksum.
+        received: usize,
+        /// Total active peers required to agree.
+        expected: usize,
+    },
+    /// Every active peer submitted the same checksum word for this turn.
+    Verified {
+        /// Turn number.
+        turn: u64,
+        /// Agreed raw checksum word (opaque; WC3's internal sim hash is not
+        /// reimplemented here).
+        checksum: u32,
+    },
+}
+
+/// Why a `W3GS_OUTGOING_KEEPALIVE` report was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepaliveError {
+    /// Keepalives are accepted only while the lobby is in [`LobbyPhase::Playing`].
+    NotPlaying,
+    /// The reporting player id is not admitted.
+    UnknownPlayer(u8),
+    /// This player already reported a keepalive for the same turn.
+    Duplicate {
+        /// Turn number.
+        turn: u64,
+        /// Player id.
+        pid: u8,
+    },
+    /// Too many unverified turns are retained simultaneously.
+    TurnWindowExceeded {
+        /// Configured ceiling.
+        limit: usize,
+    },
+    /// Peer checksum differs from the first recorded checksum for this turn.
+    /// The reference checksum is kept unchanged so later checks stay anchored.
+    ChecksumMismatch {
+        /// Turn number.
+        turn: u64,
+        /// First player id that established the reference word for `turn`.
+        expected_pid: u8,
+        /// Reference checksum word.
+        expected: u32,
+        /// Disagreeing player id.
+        got_pid: u8,
+        /// Disagreeing checksum word.
+        got: u32,
+    },
+}
+
+impl std::fmt::Display for KeepaliveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPlaying => write!(f, "keepalive arrived outside playing phase"),
+            Self::UnknownPlayer(pid) => write!(f, "keepalive player {pid} is not admitted"),
+            Self::Duplicate { turn, pid } => {
+                write!(f, "duplicate keepalive from player {pid} for turn {turn}")
+            }
+            Self::TurnWindowExceeded { limit } => {
+                write!(f, "unverified keepalive turn window exceeds {limit}")
+            }
+            Self::ChecksumMismatch {
+                turn,
+                expected_pid,
+                expected,
+                got_pid,
+                got,
+            } => write!(
+                f,
+                "keepalive checksum mismatch on turn {turn}: player {got_pid} sent 0x{got:08x}, expected 0x{expected:08x} from player {expected_pid}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for KeepaliveError {}
+
+#[derive(Debug, Clone)]
+struct PendingTurnChecksums {
+    reference_pid: u8,
+    reference_checksum: u32,
+    reported: BTreeMap<u8, u32>,
+}
+
+/// A classic lobby: slots, readiness, countdown, seed, ordered actions,
+/// and peer-to-peer keepalive checksum agreement.
 #[derive(Debug)]
 pub struct ClassicLobby {
     build: NegotiatedBuild,
@@ -182,8 +350,10 @@ pub struct ClassicLobby {
     timing: TimingPolicy,
     next_pid: u8,
     seed: Option<[u8; 4]>,
+    turn: u64,
     actions: Vec<OrderedAction>,
     action_bytes: usize,
+    pending_keepalives: BTreeMap<u64, PendingTurnChecksums>,
     chat: Vec<String>,
 }
 
@@ -235,10 +405,17 @@ impl ClassicLobby {
             timing,
             next_pid: 1,
             seed: None,
+            turn: 0,
             actions: Vec::new(),
             action_bytes: 0,
+            pending_keepalives: BTreeMap::new(),
             chat: Vec::new(),
         }
+    }
+
+    /// Current lockstep turn counter (incremented on each [`Self::flush_turn`]).
+    pub fn turn(&self) -> u64 {
+        self.turn
     }
 
     /// Negotiated build labels.
@@ -308,6 +485,7 @@ impl ClassicLobby {
                 slot_status: SLOT_OCCUPIED,
                 last_seen_ms: now_ms,
                 last_ping_ms: now_ms,
+                last_ping_ticks: None,
                 lagging_since_ms: None,
                 loaded: false,
             },
@@ -399,8 +577,11 @@ impl ClassicLobby {
 
     /// Queues one outgoing ordered action, preserving wire order and the
     /// raw CRC bytes. Refuses when the retained backlog would exceed the
-    /// caller's byte budget.
+    /// caller's byte or entry count budgets.
     pub fn queue_action(&mut self, action: OrderedAction) -> Result<(), &'static str> {
+        if self.actions.len() >= self.timing.max_action_count {
+            return Err("ordered-action backlog exceeds its count budget");
+        }
         let len = action.payload.len();
         if self
             .action_bytes
@@ -409,9 +590,196 @@ impl ClassicLobby {
         {
             return Err("ordered-action backlog exceeds its byte budget");
         }
+        self.actions
+            .try_reserve(1)
+            .map_err(|_| "ordered-action backlog allocation failed")?;
         self.action_bytes += len;
         self.actions.push(action);
         Ok(())
+    }
+
+    /// Records a validated `W3GS_OUTGOING_ACTION` frame during play.
+    ///
+    /// Returns `Some(LagEntry)` if this peer was lagging and should trigger
+    /// `W3GS_STOP_LAG`.
+    pub fn record_outgoing_action(
+        &mut self,
+        action: &OutgoingAction<'_>,
+        now_ms: u64,
+    ) -> Result<Option<LagEntry>, SessionActionError> {
+        if !matches!(self.phase, LobbyPhase::Playing) {
+            return Err(SessionActionError::NotPlaying);
+        }
+        if !self.players.contains_key(&action.player_id) {
+            return Err(SessionActionError::UnknownPlayer(action.player_id));
+        }
+        if self.actions.len() >= self.timing.max_action_count {
+            return Err(SessionActionError::Budget(
+                "ordered-action backlog exceeds its count budget",
+            ));
+        }
+        let len = action.payload.len();
+        if self
+            .action_bytes
+            .checked_add(len)
+            .is_none_or(|n| n > self.timing.max_action_bytes)
+        {
+            return Err(SessionActionError::Budget(
+                "ordered-action backlog exceeds its byte budget",
+            ));
+        }
+        let mut payload = Vec::new();
+        payload
+            .try_reserve_exact(len)
+            .map_err(|_| SessionActionError::Allocation)?;
+        payload.extend_from_slice(action.payload);
+        self.actions
+            .try_reserve(1)
+            .map_err(|_| SessionActionError::Allocation)?;
+        self.action_bytes += len;
+        self.actions.push(OrderedAction {
+            player_id: action.player_id,
+            crc: *action.checksum,
+            payload,
+        });
+        Ok(self.touch_peer(action.player_id, now_ms))
+    }
+
+    /// Drains the current turn's queued actions into an ordered
+    /// `W3GS_INCOMING_ACTION` wire frame and advances [`Self::turn`].
+    ///
+    /// When non-empty, computes the 2-byte ISO-HDLC CRC-32 prefix over the
+    /// serialized subrecords via [`crc32_prefix`].
+    pub fn flush_turn(
+        &mut self,
+        send_interval: u16,
+        limits: ActionLimits,
+        max_frame_bytes: usize,
+    ) -> Result<TurnDispatch, SessionActionError> {
+        if !matches!(self.phase, LobbyPhase::Playing) {
+            return Err(SessionActionError::NotPlaying);
+        }
+        if self.actions.len() > limits.max_records {
+            return Err(SessionActionError::Budget(
+                "queued turn actions exceed incoming action record limit",
+            ));
+        }
+        let next_turn = self
+            .turn
+            .checked_add(1)
+            .ok_or(SessionActionError::TurnOverflow)?;
+        let records: Vec<ActionRecord<'_>> = self
+            .actions
+            .iter()
+            .map(|a| ActionRecord {
+                player_id: a.player_id,
+                payload: &a.payload,
+            })
+            .collect();
+        let checksum_prefix = if records.is_empty() {
+            None
+        } else {
+            Some(
+                crc32_prefix(&records, limits)
+                    .map_err(|e| SessionActionError::Encode(e.to_string()))?,
+            )
+        };
+        let frame = encode_incoming_action(
+            send_interval,
+            checksum_prefix,
+            &records,
+            limits,
+            max_frame_bytes,
+        )
+        .map_err(|e| SessionActionError::Encode(e.to_string()))?;
+        let turn = self.turn;
+        self.turn = next_turn;
+        let actions = self.drain_actions();
+        Ok(TurnDispatch {
+            turn,
+            actions,
+            frame,
+        })
+    }
+
+    /// Records one peer's `W3GS_OUTGOING_KEEPALIVE` checksum for `turn` and
+    /// verifies agreement against the first peer checksum recorded for `turn`.
+    ///
+    /// Does not attempt to reimplement WC3's internal simulation hash. A
+    /// disagreeing checksum returns [`KeepaliveError::ChecksumMismatch`]
+    /// without overwriting the reference checksum.
+    pub fn record_keepalive(
+        &mut self,
+        pid: u8,
+        turn: u64,
+        keepalive: Keepalive,
+        now_ms: u64,
+    ) -> Result<KeepaliveVerdict, KeepaliveError> {
+        if !matches!(self.phase, LobbyPhase::Playing) {
+            return Err(KeepaliveError::NotPlaying);
+        }
+        if !self.players.contains_key(&pid) {
+            return Err(KeepaliveError::UnknownPlayer(pid));
+        }
+        let _ = self.touch_peer(pid, now_ms);
+        let active_count = self.players.len();
+        if !self.pending_keepalives.contains_key(&turn) {
+            if self.pending_keepalives.len() >= self.timing.max_pending_turns {
+                return Err(KeepaliveError::TurnWindowExceeded {
+                    limit: self.timing.max_pending_turns,
+                });
+            }
+            if active_count == 1 {
+                return Ok(KeepaliveVerdict::Verified {
+                    turn,
+                    checksum: keepalive.checksum,
+                });
+            }
+            let mut reported = BTreeMap::new();
+            reported.insert(pid, keepalive.checksum);
+            self.pending_keepalives.insert(
+                turn,
+                PendingTurnChecksums {
+                    reference_pid: pid,
+                    reference_checksum: keepalive.checksum,
+                    reported,
+                },
+            );
+            return Ok(KeepaliveVerdict::Pending {
+                turn,
+                received: 1,
+                expected: active_count,
+            });
+        }
+        let entry = self
+            .pending_keepalives
+            .get_mut(&turn)
+            .expect("checked turn presence");
+        if entry.reported.contains_key(&pid) {
+            return Err(KeepaliveError::Duplicate { turn, pid });
+        }
+        if keepalive.checksum != entry.reference_checksum {
+            return Err(KeepaliveError::ChecksumMismatch {
+                turn,
+                expected_pid: entry.reference_pid,
+                expected: entry.reference_checksum,
+                got_pid: pid,
+                got: keepalive.checksum,
+            });
+        }
+        entry.reported.insert(pid, keepalive.checksum);
+        let received = entry.reported.len();
+        if received >= active_count {
+            let checksum = entry.reference_checksum;
+            self.pending_keepalives.remove(&turn);
+            Ok(KeepaliveVerdict::Verified { turn, checksum })
+        } else {
+            Ok(KeepaliveVerdict::Pending {
+                turn,
+                received,
+                expected: active_count,
+            })
+        }
     }
 
     /// Takes every queued ordered action in wire order.
@@ -438,15 +806,62 @@ impl ClassicLobby {
         &self.chat
     }
 
-    /// Marks a peer loaded.
+    /// Records activity from `pid` at `now_ms`. If the peer was lagging,
+    /// clears its lag state and returns a `LagEntry` for `W3GS_STOP_LAG`.
+    pub fn touch_peer(&mut self, pid: u8, now_ms: u64) -> Option<LagEntry> {
+        let player = self.players.get_mut(&pid)?;
+        player.last_seen_ms = now_ms;
+        let since = player.lagging_since_ms.take()?;
+        let elapsed_ms = u32::try_from(now_ms.saturating_sub(since)).unwrap_or(u32::MAX);
+        Some(LagEntry { pid, elapsed_ms })
+    }
+
+    /// Records a `W3GS_PONG_TO_HOST` echo. When a ping tick is outstanding
+    /// for `pid`, the echo must match it. Returns `Some(LagEntry)` if the
+    /// peer recovered from lag.
+    pub fn record_pong(
+        &mut self,
+        pid: u8,
+        ticks: u32,
+        now_ms: u64,
+    ) -> Result<Option<LagEntry>, &'static str> {
+        let Some(player) = self.players.get_mut(&pid) else {
+            return Err("unknown player cannot pong");
+        };
+        if let Some(expected) = player.last_ping_ticks
+            && ticks != expected
+        {
+            return Err("pong tick does not match last sent ping");
+        }
+        player.last_ping_ticks = None;
+        Ok(self.touch_peer(pid, now_ms))
+    }
+
+    /// Marks a peer loaded. Returns `false` if unknown.
     pub fn mark_loaded(&mut self, pid: u8, now_ms: u64) -> bool {
         if let Some(player) = self.players.get_mut(&pid) {
             player.loaded = true;
             player.last_seen_ms = now_ms;
+            player.lagging_since_ms = None;
             true
         } else {
             false
         }
+    }
+
+    /// True when at least one player is admitted and every admitted player
+    /// has reported `W3GS_GAMELOADED_SELF`.
+    pub fn all_loaded(&self) -> bool {
+        !self.players.is_empty() && self.players.values().all(|p| p.loaded)
+    }
+
+    fn prune_departed_player(&mut self, player: LobbyPlayer) {
+        self.names.remove(&player_name_key(&player.name));
+        let remaining = self.players.len();
+        self.pending_keepalives.retain(|_, pending| {
+            pending.reported.remove(&player.pid);
+            !pending.reported.is_empty() && pending.reported.len() < remaining
+        });
     }
 
     /// Applies a graceful leave: removes the peer and reports its code.
@@ -455,7 +870,7 @@ impl ClassicLobby {
         let Some(player) = self.players.remove(&pid) else {
             return Err("unknown player cannot leave");
         };
-        self.names.remove(&player.name);
+        self.prune_departed_player(player);
         Ok(LeaveCode::of(code))
     }
 
@@ -481,6 +896,7 @@ impl ClassicLobby {
             if now_ms.saturating_sub(player.last_ping_ms) >= self.timing.ping_interval_ms {
                 ping_due.push(player.pid);
                 player.last_ping_ms = now_ms;
+                player.last_ping_ticks = Some(ticks);
             }
             let silent = now_ms.saturating_sub(player.last_seen_ms);
             if silent >= self.timing.lag_threshold_ms && player.lagging_since_ms.is_none() {
@@ -494,7 +910,7 @@ impl ClassicLobby {
         }
         for pid in &timed_out {
             if let Some(player) = self.players.remove(pid) {
-                self.names.remove(&player.name);
+                self.prune_departed_player(player);
             }
         }
         if !timed_out.is_empty() {
@@ -751,6 +1167,313 @@ impl RealmSession {
     }
 }
 
+/// Client-side lifecycle phase for a classic W3GS game connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientPhase {
+    /// Not connected to a host.
+    Disconnected,
+    /// `W3GS_REQJOIN` sent; waiting for `W3GS_SLOTINFOJOIN` or `W3GS_REJECTJOIN`.
+    Joining,
+    /// Admitted; waiting for `W3GS_MAPCHECK`.
+    MapCheck,
+    /// Selected map verified and `W3GS_MAPSIZE` prepared; waiting in lobby.
+    Lobby,
+    /// Countdown started; waiting for `W3GS_COUNTDOWN_END`.
+    Countdown,
+    /// Countdown ended; loading map before sending `W3GS_GAMELOADED_SELF`.
+    Loading,
+    /// Loaded and exchanging ordered lockstep turns.
+    Playing,
+    /// Left gracefully with the classified leave code.
+    Left(LeaveCode),
+    /// Refused by the host or terminated by a protocol error.
+    Failed,
+}
+
+/// One ordered subrecord owned by a [`ClassicClient`] after frame validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientActionRecord {
+    /// Sending player id.
+    pub player_id: u8,
+    /// Raw action payload bytes, in wire order.
+    pub payload: Vec<u8>,
+}
+
+/// Errors produced by [`ClassicClient`] state transitions.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// Message arrived in the wrong lifecycle phase.
+    #[error("classic client received message outside expected phase {expected:?}, got {actual:?}")]
+    OutOfPhase {
+        /// Phase required by this transition.
+        expected: ClientPhase,
+        /// Current client phase.
+        actual: ClientPhase,
+    },
+    /// `W3GS_SLOTINFOJOIN` was not the expected profile.
+    #[error("classic client expected W3GS_SLOTINFOJOIN, got W3GS_SLOTINFO")]
+    ExpectedSlotInfoJoin,
+    /// `W3GS_SLOTINFO` was not the expected profile.
+    #[error("classic client expected W3GS_SLOTINFO, got W3GS_SLOTINFOJOIN")]
+    ExpectedSlotInfo,
+    /// Selected local map failed verification against `W3GS_MAPCHECK`.
+    #[error(transparent)]
+    MapCheck(#[from] MapCheckError),
+    /// Malformed lobby control frame.
+    #[error(transparent)]
+    Lobby(#[from] LobbyError),
+    /// Malformed action frame.
+    #[error(transparent)]
+    Action(#[from] ActionError),
+    /// Incoming action frame's 2-byte checksum prefix did not match
+    /// [`crate::classic_frame::action::crc32_prefix`].
+    #[error("incoming action CRC-32 prefix mismatch on turn {turn}")]
+    ChecksumMismatch {
+        /// Turn number where the mismatch occurred.
+        turn: u64,
+    },
+    /// Turn counter overflowed `u64`.
+    #[error("classic client turn counter overflow")]
+    TurnOverflow,
+    /// Buffer allocation failed.
+    #[error("classic client allocation failed")]
+    Allocation,
+}
+
+/// Socket-free client-side state machine mirroring [`ClassicLobby`].
+#[derive(Debug)]
+pub struct ClassicClient {
+    phase: ClientPhase,
+    pid: Option<u8>,
+    seed: Option<[u8; 4]>,
+    slots: Vec<RawSlot>,
+    reject_reason: Option<RejectJoin>,
+    turn: u64,
+    max_action_bytes: usize,
+}
+
+impl ClassicClient {
+    /// Starts disconnected with an explicit per-turn action byte cap.
+    pub fn new(max_action_bytes: usize) -> Self {
+        Self {
+            phase: ClientPhase::Disconnected,
+            pid: None,
+            seed: None,
+            slots: Vec::new(),
+            reject_reason: None,
+            turn: 0,
+            max_action_bytes,
+        }
+    }
+
+    /// Current client phase.
+    pub fn phase(&self) -> ClientPhase {
+        self.phase
+    }
+
+    /// Assigned player id, once `W3GS_SLOTINFOJOIN` is accepted.
+    pub fn pid(&self) -> Option<u8> {
+        self.pid
+    }
+
+    /// Latest seed bytes received in `W3GS_SLOTINFOJOIN` or `W3GS_SLOTINFO`.
+    pub fn seed(&self) -> Option<[u8; 4]> {
+        self.seed
+    }
+
+    /// Latest slot records received from the host.
+    pub fn slots(&self) -> &[RawSlot] {
+        &self.slots
+    }
+
+    /// Host rejection reason, if [`Self::on_reject_join`] fired.
+    pub fn reject_reason(&self) -> Option<RejectJoin> {
+        self.reject_reason
+    }
+
+    /// Number of incoming action turns accepted so far.
+    pub fn turn(&self) -> u64 {
+        self.turn
+    }
+
+    /// Transition `Disconnected -> Joining` after sending `W3GS_REQJOIN`.
+    pub fn begin_join(&mut self) -> Result<(), ClientError> {
+        if self.phase != ClientPhase::Disconnected {
+            return Err(ClientError::OutOfPhase {
+                expected: ClientPhase::Disconnected,
+                actual: self.phase,
+            });
+        }
+        self.phase = ClientPhase::Joining;
+        Ok(())
+    }
+
+    /// Record a `W3GS_REJECTJOIN` refusal and enter [`ClientPhase::Failed`].
+    pub fn on_reject_join(&mut self, reject: RejectJoin) -> Result<(), ClientError> {
+        if self.phase != ClientPhase::Joining {
+            return Err(ClientError::OutOfPhase {
+                expected: ClientPhase::Joining,
+                actual: self.phase,
+            });
+        }
+        self.reject_reason = Some(reject);
+        self.phase = ClientPhase::Failed;
+        Ok(())
+    }
+
+    /// Accept `W3GS_SLOTINFOJOIN`, retaining the assigned pid, seed and slots.
+    pub fn on_slotinfojoin(&mut self, record: &SlotSeedRecord) -> Result<u8, ClientError> {
+        if self.phase != ClientPhase::Joining {
+            return Err(ClientError::OutOfPhase {
+                expected: ClientPhase::Joining,
+                actual: self.phase,
+            });
+        }
+        let SlotSeedRecord::SlotInfoJoin { info, join } = record else {
+            return Err(ClientError::ExpectedSlotInfoJoin);
+        };
+        self.pid = Some(join.pid);
+        self.seed = Some(info.random_seed);
+        self.slots = info.slots.clone();
+        self.phase = ClientPhase::MapCheck;
+        Ok(join.pid)
+    }
+
+    /// Verify a `W3GS_MAPCHECK` frame against the caller's selected local map.
+    ///
+    /// On success, transitions `MapCheck -> Lobby` and returns the 13-byte
+    /// `W3GS_MAPSIZE` reply using `reply_prefix`. On failure, transitions to
+    /// [`ClientPhase::Failed`] and returns the refusal without emitting a reply.
+    pub fn on_map_check(
+        &mut self,
+        frame: &OwnedFrame,
+        selected: SelectedMap<'_>,
+        budget: MapCheckBudget,
+        reply_prefix: [u8; 4],
+    ) -> Result<[u8; 13], ClientError> {
+        if self.phase != ClientPhase::MapCheck {
+            return Err(ClientError::OutOfPhase {
+                expected: ClientPhase::MapCheck,
+                actual: self.phase,
+            });
+        }
+        match frame.bind_selected_map(selected, budget) {
+            Ok(matched) => {
+                self.phase = ClientPhase::Lobby;
+                Ok(matched.map_size_reply(reply_prefix))
+            }
+            Err(err) => {
+                self.phase = ClientPhase::Failed;
+                Err(ClientError::MapCheck(err))
+            }
+        }
+    }
+
+    /// Accept a `W3GS_SLOTINFO` update while waiting in the lobby or countdown.
+    pub fn on_slotinfo(&mut self, record: &SlotSeedRecord) -> Result<(), ClientError> {
+        if !matches!(self.phase, ClientPhase::Lobby | ClientPhase::Countdown) {
+            return Err(ClientError::OutOfPhase {
+                expected: ClientPhase::Lobby,
+                actual: self.phase,
+            });
+        }
+        let SlotSeedRecord::SlotInfo(info) = record else {
+            return Err(ClientError::ExpectedSlotInfo);
+        };
+        self.seed = Some(info.random_seed);
+        self.slots = info.slots.clone();
+        Ok(())
+    }
+
+    /// Handle `W3GS_COUNTDOWN_START` (`true`) or `W3GS_COUNTDOWN_END` (`false`).
+    pub fn on_countdown(&mut self, start: bool) -> Result<(), ClientError> {
+        if start {
+            if self.phase != ClientPhase::Lobby {
+                return Err(ClientError::OutOfPhase {
+                    expected: ClientPhase::Lobby,
+                    actual: self.phase,
+                });
+            }
+            self.phase = ClientPhase::Countdown;
+        } else {
+            if self.phase != ClientPhase::Countdown {
+                return Err(ClientError::OutOfPhase {
+                    expected: ClientPhase::Countdown,
+                    actual: self.phase,
+                });
+            }
+            self.phase = ClientPhase::Loading;
+        }
+        Ok(())
+    }
+
+    /// Transition `Loading -> Playing` once `W3GS_GAMELOADED_SELF` is sent.
+    pub fn mark_loaded(&mut self) -> Result<(), ClientError> {
+        if self.phase != ClientPhase::Loading {
+            return Err(ClientError::OutOfPhase {
+                expected: ClientPhase::Loading,
+                actual: self.phase,
+            });
+        }
+        self.phase = ClientPhase::Playing;
+        Ok(())
+    }
+
+    /// Accept a `W3GS_INCOMING_ACTION` or `W3GS_INCOMING_ACTION2` frame in play.
+    ///
+    /// When `verify_crc32` is true, validates the 2-byte checksum prefix via
+    /// [`verify_incoming_crc32_prefix`] (ISO-HDLC CRC-32 low 16 bits LE per
+    /// GHost++ convention; disable if inspecting unverified original 1.29.2
+    /// captures whose checksum differs).
+    pub fn on_incoming_actions(
+        &mut self,
+        frame: &OwnedFrame,
+        limits: ActionLimits,
+        verify_crc32: bool,
+    ) -> Result<Vec<ClientActionRecord>, ClientError> {
+        if self.phase != ClientPhase::Playing {
+            return Err(ClientError::OutOfPhase {
+                expected: ClientPhase::Playing,
+                actual: self.phase,
+            });
+        }
+        let parsed = frame.incoming_actions(limits)?;
+        if verify_crc32 && !verify_incoming_crc32_prefix(&parsed) {
+            return Err(ClientError::ChecksumMismatch { turn: self.turn });
+        }
+        let mut total_bytes = 0usize;
+        let mut out = Vec::new();
+        out.try_reserve_exact(parsed.records.len())
+            .map_err(|_| ClientError::Allocation)?;
+        for record in &parsed.records {
+            total_bytes = total_bytes
+                .checked_add(record.payload.len())
+                .ok_or(ClientError::Allocation)?;
+            if total_bytes > self.max_action_bytes {
+                return Err(ClientError::Allocation);
+            }
+            let mut payload = Vec::new();
+            payload
+                .try_reserve_exact(record.payload.len())
+                .map_err(|_| ClientError::Allocation)?;
+            payload.extend_from_slice(record.payload);
+            out.push(ClientActionRecord {
+                player_id: record.player_id,
+                payload,
+            });
+        }
+        self.turn = self.turn.checked_add(1).ok_or(ClientError::TurnOverflow)?;
+        Ok(out)
+    }
+
+    /// Record a graceful leave and transition to [`ClientPhase::Left`].
+    pub fn on_leave(&mut self, code: u32) -> LeaveCode {
+        let classified = LeaveCode::of(code);
+        self.phase = ClientPhase::Left(classified);
+        classified
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -924,5 +1647,254 @@ mod tests {
         assert!(lobby.finish_countdown([1, 2, 3, 4]).is_ok());
         assert!(lobby.finish_countdown([5, 6, 7, 8]).is_err());
         assert_eq!(lobby.seed(), Some([1, 2, 3, 4]));
+    }
+
+    fn test_lobby(timing: TimingPolicy, max_players: u8) -> ClassicLobby {
+        ClassicLobby::new(
+            NegotiatedBuild {
+                edition: "tft".into(),
+                version: "1.29b".into(),
+            },
+            NegotiatedMap {
+                protocol_path: b"Maps\\test.w3x".to_vec(),
+                fingerprints: Fingerprints {
+                    size: 16,
+                    crc32: 0,
+                    xoro: 0,
+                    sha1: [0; 20],
+                },
+            },
+            7,
+            9,
+            max_players,
+            timing,
+        )
+    }
+
+    fn join_req(name: &[u8], peer_key: u32) -> IncomingJoin<'_> {
+        IncomingJoin {
+            host_counter: 7,
+            entry_key: 9,
+            unknown: 0,
+            listen_port: 6112,
+            peer_key,
+            player_name: name,
+            address_tail: &[0; 10],
+        }
+    }
+
+    #[test]
+    fn normalized_name_is_released_on_leave_and_timeout() {
+        let timing = TimingPolicy {
+            peer_timeout_ms: 1_000,
+            lag_threshold_ms: 500,
+            ping_interval_ms: 400,
+            ..TimingPolicy::default()
+        };
+        let mut lobby = test_lobby(timing, 4);
+        let pid1 = lobby.join(&join_req("Caf\u{e9}".as_bytes(), 1), 0).unwrap();
+        lobby
+            .leave(pid1, crate::classic_frame::lobby::LEAVE_LOBBY)
+            .unwrap();
+        let pid2 = lobby
+            .join(&join_req("Cafe\u{301}".as_bytes(), 2), 100)
+            .unwrap();
+        let events = lobby.poll(1_100, 1);
+        assert!(events.contains(&LobbyEvent::Timeout { pids: vec![pid2] }));
+        assert!(
+            lobby
+                .join(&join_req("CAF\u{c9}".as_bytes(), 3), 1_200)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn zero_byte_action_flood_hits_count_ceiling_and_lag_recovers_on_pong() {
+        let timing = TimingPolicy {
+            ping_interval_ms: 100,
+            lag_threshold_ms: 200,
+            peer_timeout_ms: 1_000,
+            max_action_count: 2,
+            ..TimingPolicy::default()
+        };
+        let mut lobby = test_lobby(timing, 4);
+        let pid = lobby.join(&join_req(b"peer", 1), 0).unwrap();
+        for _ in 0..2 {
+            lobby
+                .queue_action(OrderedAction {
+                    player_id: pid,
+                    crc: [0; 4],
+                    payload: Vec::new(),
+                })
+                .unwrap();
+        }
+        assert!(
+            lobby
+                .queue_action(OrderedAction {
+                    player_id: pid,
+                    crc: [0; 4],
+                    payload: Vec::new(),
+                })
+                .is_err()
+        );
+
+        let events = lobby.poll(250, 77);
+        assert!(events.contains(&LobbyEvent::PingDue {
+            ticks: 77,
+            pids: vec![pid],
+        }));
+        assert!(matches!(
+            events.iter().find(|e| matches!(e, LobbyEvent::LagStarted { .. })),
+            Some(LobbyEvent::LagStarted { entries }) if entries[0].pid == pid
+        ));
+        assert!(lobby.record_pong(pid, 76, 260).is_err());
+        let recovered = lobby.record_pong(pid, 77, 260).unwrap();
+        assert_eq!(
+            recovered,
+            Some(LagEntry {
+                pid,
+                elapsed_ms: 260,
+            })
+        );
+    }
+
+    #[test]
+    fn keepalive_verifies_agreement_refuses_mismatch_duplicate_and_window_overflow() {
+        let timing = TimingPolicy {
+            max_pending_turns: 1,
+            countdown_ms: 0,
+            ..TimingPolicy::default()
+        };
+        let mut lobby = test_lobby(timing, 4);
+        let p1 = lobby.join(&join_req(b"alpha", 1), 0).unwrap();
+        let p2 = lobby.join(&join_req(b"beta", 2), 0).unwrap();
+        for pid in [p1, p2] {
+            lobby
+                .report_map_size(
+                    pid,
+                    &MapSizeReport {
+                        prefix: [0; 4],
+                        size_flag: crate::classic_frame::lobby::MAPSIZE_HAVE_MAP,
+                        map_size: 16,
+                    },
+                    0,
+                )
+                .unwrap();
+        }
+        lobby.begin_countdown(0).unwrap();
+        lobby.finish_countdown([1, 2, 3, 4]).unwrap();
+
+        assert_eq!(
+            lobby
+                .record_keepalive(
+                    p1,
+                    0,
+                    Keepalive {
+                        unknown: 0,
+                        checksum: 0xDEAD_BEEF,
+                    },
+                    10,
+                )
+                .unwrap(),
+            KeepaliveVerdict::Pending {
+                turn: 0,
+                received: 1,
+                expected: 2,
+            }
+        );
+        assert_eq!(
+            lobby.record_keepalive(
+                p1,
+                0,
+                Keepalive {
+                    unknown: 0,
+                    checksum: 0xDEAD_BEEF,
+                },
+                11,
+            ),
+            Err(KeepaliveError::Duplicate { turn: 0, pid: p1 })
+        );
+        assert_eq!(
+            lobby.record_keepalive(
+                p2,
+                1,
+                Keepalive {
+                    unknown: 0,
+                    checksum: 0x1111_1111,
+                },
+                12,
+            ),
+            Err(KeepaliveError::TurnWindowExceeded { limit: 1 })
+        );
+        assert_eq!(
+            lobby.record_keepalive(
+                p2,
+                0,
+                Keepalive {
+                    unknown: 0,
+                    checksum: 0xBAD0_0000,
+                },
+                13,
+            ),
+            Err(KeepaliveError::ChecksumMismatch {
+                turn: 0,
+                expected_pid: p1,
+                expected: 0xDEAD_BEEF,
+                got_pid: p2,
+                got: 0xBAD0_0000,
+            })
+        );
+        // Reference checksum stayed intact: matching submission verifies cleanly.
+        assert_eq!(
+            lobby
+                .record_keepalive(
+                    p2,
+                    0,
+                    Keepalive {
+                        unknown: 0,
+                        checksum: 0xDEAD_BEEF,
+                    },
+                    14,
+                )
+                .unwrap(),
+            KeepaliveVerdict::Verified {
+                turn: 0,
+                checksum: 0xDEAD_BEEF,
+            }
+        );
+
+        // Pending turn is cleared once departure leaves remaining peers satisfied.
+        assert!(matches!(
+            lobby.record_keepalive(
+                p1,
+                1,
+                Keepalive {
+                    unknown: 0,
+                    checksum: 0xCAFE_BABE,
+                },
+                15,
+            ),
+            Ok(KeepaliveVerdict::Pending { .. })
+        ));
+        lobby
+            .leave(p2, crate::classic_frame::lobby::LEAVE_DISCONNECT)
+            .unwrap();
+        assert_eq!(
+            lobby
+                .record_keepalive(
+                    p1,
+                    2,
+                    Keepalive {
+                        unknown: 0,
+                        checksum: 0x2222_2222,
+                    },
+                    16,
+                )
+                .unwrap(),
+            KeepaliveVerdict::Verified {
+                turn: 2,
+                checksum: 0x2222_2222,
+            }
+        );
     }
 }

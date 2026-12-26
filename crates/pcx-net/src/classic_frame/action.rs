@@ -270,6 +270,317 @@ fn walk_records<'a>(
     Ok(records)
 }
 
+/// Why a W3GS action frame could not be encoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionEncodeError {
+    /// Header limit is below [`super::HEADER_LEN`].
+    Limit,
+    /// Record count exceeds [`ActionLimits::max_records`].
+    CountOverflow {
+        /// Caller ceiling that was reached.
+        limit: usize,
+    },
+    /// A single subrecord payload does not fit in the wire `u16` length.
+    PayloadTooLarge {
+        /// Payload length that was refused.
+        declared: usize,
+    },
+    /// Whole frame length exceeds `max_frame_bytes` or `u16::MAX`.
+    Oversize {
+        /// Computed frame length (or `usize::MAX` on overflow).
+        declared: usize,
+        /// Effective frame ceiling.
+        limit: usize,
+    },
+    /// Non-empty incoming action list omitted `checksum_prefix`.
+    MissingChecksum,
+    /// Empty incoming action list supplied a `checksum_prefix`.
+    UnexpectedChecksum,
+    /// Outgoing player id is [`OUTGOING_REFUSED_PLAYER_ID`].
+    UnassignedPlayer,
+    /// Output buffer allocation failed.
+    Allocation,
+}
+
+impl fmt::Display for ActionEncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Limit => write!(f, "action frame limit must allow a 4-byte header"),
+            Self::CountOverflow { limit } => write!(f, "action subrecord count exceeds {limit}"),
+            Self::PayloadTooLarge { declared } => {
+                write!(f, "action subrecord payload length {declared} exceeds u16")
+            }
+            Self::Oversize { declared, limit } => {
+                write!(f, "action frame length {declared} exceeds limit {limit}")
+            }
+            Self::MissingChecksum => {
+                write!(
+                    f,
+                    "non-empty incoming action queue requires a checksum prefix"
+                )
+            }
+            Self::UnexpectedChecksum => {
+                write!(f, "empty incoming action queue carries no checksum prefix")
+            }
+            Self::UnassignedPlayer => write!(
+                f,
+                "outgoing action player id {OUTGOING_REFUSED_PLAYER_ID} is refused"
+            ),
+            Self::Allocation => write!(f, "action frame allocation failed"),
+        }
+    }
+}
+
+impl std::error::Error for ActionEncodeError {}
+
+/// Compute the 2-byte ISO-HDLC CRC-32 prefix (low 16 bits, little-endian) over
+/// serialized incoming subrecords (`pid || len_le_u16 || payload`).
+///
+/// Matches pinned GHost++ `SEND_W3GS_INCOMING_ACTION`'s `FullCRC` /
+/// `UTIL_CreateByteArray(..., false)` convention. Not yet verified against a
+/// live Legacy 1.29.2 gameplay capture.
+pub fn crc32_prefix(
+    records: &[ActionRecord<'_>],
+    limits: ActionLimits,
+) -> Result<[u8; INCOMING_CHECKSUM_LEN], ActionEncodeError> {
+    if records.len() > limits.max_records {
+        return Err(ActionEncodeError::CountOverflow {
+            limit: limits.max_records,
+        });
+    }
+    let mut hasher = crc32fast::Hasher::new();
+    for record in records {
+        let len = u16::try_from(record.payload.len()).map_err(|_| {
+            ActionEncodeError::PayloadTooLarge {
+                declared: record.payload.len(),
+            }
+        })?;
+        hasher.update(&[record.player_id]);
+        hasher.update(&len.to_le_bytes());
+        hasher.update(record.payload);
+    }
+    let crc = hasher.finalize().to_le_bytes();
+    Ok([crc[0], crc[1]])
+}
+
+/// Check an incoming action frame's `checksum_prefix` against [`crc32_prefix`].
+///
+/// An empty queue (no checksum and no records) returns `true`. A queue whose
+/// checksum presence disagrees with `records.is_empty()` returns `false`.
+pub fn verify_incoming_crc32_prefix(actions: &IncomingActions<'_>) -> bool {
+    match (actions.checksum_prefix, actions.records.is_empty()) {
+        (None, true) => true,
+        (Some(got), false) => {
+            let limits = ActionLimits {
+                max_records: actions.records.len(),
+            };
+            crc32_prefix(&actions.records, limits).is_ok_and(|want| &want == got)
+        }
+        _ => false,
+    }
+}
+
+fn encode_incoming(
+    id: u8,
+    prefix: [u8; PREFIX_LEN],
+    checksum_prefix: Option<[u8; INCOMING_CHECKSUM_LEN]>,
+    records: &[ActionRecord<'_>],
+    limits: ActionLimits,
+    max_frame_bytes: usize,
+) -> Result<Vec<u8>, ActionEncodeError> {
+    if max_frame_bytes < super::HEADER_LEN {
+        return Err(ActionEncodeError::Limit);
+    }
+    if records.len() > limits.max_records {
+        return Err(ActionEncodeError::CountOverflow {
+            limit: limits.max_records,
+        });
+    }
+    let checksum = match (records.is_empty(), checksum_prefix) {
+        (true, None) => None,
+        (true, Some(_)) => return Err(ActionEncodeError::UnexpectedChecksum),
+        (false, Some(sum)) => Some(sum),
+        (false, None) => return Err(ActionEncodeError::MissingChecksum),
+    };
+    let limit = max_frame_bytes.min(usize::from(u16::MAX));
+    let mut total =
+        super::HEADER_LEN
+            .checked_add(PREFIX_LEN)
+            .ok_or(ActionEncodeError::Oversize {
+                declared: usize::MAX,
+                limit,
+            })?;
+    if checksum.is_some() {
+        total = total
+            .checked_add(INCOMING_CHECKSUM_LEN)
+            .ok_or(ActionEncodeError::Oversize {
+                declared: usize::MAX,
+                limit,
+            })?;
+    }
+    for record in records {
+        if u16::try_from(record.payload.len()).is_err() {
+            return Err(ActionEncodeError::PayloadTooLarge {
+                declared: record.payload.len(),
+            });
+        }
+        total = total
+            .checked_add(SUBRECORD_HEADER_LEN)
+            .and_then(|n| n.checked_add(record.payload.len()))
+            .ok_or(ActionEncodeError::Oversize {
+                declared: usize::MAX,
+                limit,
+            })?;
+        if total > limit {
+            return Err(ActionEncodeError::Oversize {
+                declared: total,
+                limit,
+            });
+        }
+    }
+    if total > limit {
+        return Err(ActionEncodeError::Oversize {
+            declared: total,
+            limit,
+        });
+    }
+    let wire_len = u16::try_from(total).map_err(|_| ActionEncodeError::Oversize {
+        declared: total,
+        limit,
+    })?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| ActionEncodeError::Allocation)?;
+    out.extend_from_slice(&[W3GS_FAMILY, id]);
+    out.extend_from_slice(&wire_len.to_le_bytes());
+    out.extend_from_slice(&prefix);
+    if let Some(sum) = checksum {
+        out.extend_from_slice(&sum);
+    }
+    for record in records {
+        let len = u16::try_from(record.payload.len()).expect("checked u16 payload len");
+        out.push(record.player_id);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(record.payload);
+    }
+    Ok(out)
+}
+
+/// Encode a `W3GS_INCOMING_ACTION` frame with explicit checksum prefix and limits.
+pub fn encode_incoming_action(
+    send_interval: u16,
+    checksum_prefix: Option<[u8; INCOMING_CHECKSUM_LEN]>,
+    records: &[ActionRecord<'_>],
+    limits: ActionLimits,
+    max_frame_bytes: usize,
+) -> Result<Vec<u8>, ActionEncodeError> {
+    encode_incoming(
+        W3GS_INCOMING_ACTION,
+        send_interval.to_le_bytes(),
+        checksum_prefix,
+        records,
+        limits,
+        max_frame_bytes,
+    )
+}
+
+/// Encode a `W3GS_INCOMING_ACTION2` frame with raw prefix bytes, explicit
+/// checksum prefix, and caller limits.
+pub fn encode_incoming_action2(
+    prefix: [u8; PREFIX_LEN],
+    checksum_prefix: Option<[u8; INCOMING_CHECKSUM_LEN]>,
+    records: &[ActionRecord<'_>],
+    limits: ActionLimits,
+    max_frame_bytes: usize,
+) -> Result<Vec<u8>, ActionEncodeError> {
+    encode_incoming(
+        W3GS_INCOMING_ACTION2,
+        prefix,
+        checksum_prefix,
+        records,
+        limits,
+        max_frame_bytes,
+    )
+}
+
+/// Encode a `W3GS_OUTGOING_ACTION` frame for `player_id`.
+///
+/// Matches `RECEIVE_W3GS_OUTGOING_ACTION`: rejects player id `255` and writes
+/// the four raw checksum bytes followed by the opaque payload.
+pub fn encode_outgoing_action(
+    player_id: u8,
+    checksum: [u8; OUTGOING_CHECKSUM_LEN],
+    payload: &[u8],
+    max_frame_bytes: usize,
+) -> Result<Vec<u8>, ActionEncodeError> {
+    if max_frame_bytes < super::HEADER_LEN {
+        return Err(ActionEncodeError::Limit);
+    }
+    if player_id == OUTGOING_REFUSED_PLAYER_ID {
+        return Err(ActionEncodeError::UnassignedPlayer);
+    }
+    let limit = max_frame_bytes.min(usize::from(u16::MAX));
+    let total = super::HEADER_LEN
+        .checked_add(OUTGOING_CHECKSUM_LEN)
+        .and_then(|n| n.checked_add(payload.len()))
+        .ok_or(ActionEncodeError::Oversize {
+            declared: usize::MAX,
+            limit,
+        })?;
+    if total > limit {
+        return Err(ActionEncodeError::Oversize {
+            declared: total,
+            limit,
+        });
+    }
+    let wire_len = u16::try_from(total).map_err(|_| ActionEncodeError::Oversize {
+        declared: total,
+        limit,
+    })?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| ActionEncodeError::Allocation)?;
+    out.extend_from_slice(&[W3GS_FAMILY, W3GS_OUTGOING_ACTION]);
+    out.extend_from_slice(&wire_len.to_le_bytes());
+    out.extend_from_slice(&checksum);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Decode an opaque W3GS action payload using the bounded `.w3g` action codec.
+///
+/// Delegates to [`crate::w3g::action::decode_actions`] so wire and replay
+/// decoding share one bounded parser and version gate.
+pub fn decode_payload(
+    payload: &[u8],
+    version: crate::w3g::action::ActionVersion,
+    budget: crate::w3g::action::ActionBudget,
+) -> Result<Vec<crate::w3g::action::Action>, crate::w3g::action::ActionError> {
+    crate::w3g::action::decode_actions(payload, version, budget)
+}
+
+impl ActionRecord<'_> {
+    /// Decode this subrecord's payload with the bounded `.w3g` action parser.
+    pub fn decode_actions(
+        &self,
+        version: crate::w3g::action::ActionVersion,
+        budget: crate::w3g::action::ActionBudget,
+    ) -> Result<Vec<crate::w3g::action::Action>, crate::w3g::action::ActionError> {
+        decode_payload(self.payload, version, budget)
+    }
+}
+
+impl OutgoingAction<'_> {
+    /// Decode this outgoing action's payload with the bounded `.w3g` action parser.
+    pub fn decode_actions(
+        &self,
+        version: crate::w3g::action::ActionVersion,
+        budget: crate::w3g::action::ActionBudget,
+    ) -> Result<Vec<crate::w3g::action::Action>, crate::w3g::action::ActionError> {
+        decode_payload(self.payload, version, budget)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{BNCS_FAMILY, Decoder, FrameLimits, decode_one, encode};
@@ -501,5 +812,96 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn encode_round_trip_crc32_and_refusals() {
+        let records = [
+            super::ActionRecord {
+                player_id: 1,
+                payload: &[0x01, 0x61],
+            },
+            super::ActionRecord {
+                player_id: 2,
+                payload: &[0x66],
+            },
+        ];
+        let sum = super::crc32_prefix(&records, limits(2)).unwrap();
+        let incoming =
+            super::encode_incoming_action(100, Some(sum), &records, limits(2), 64).unwrap();
+        let frame = decode_one(&incoming, incoming.len()).unwrap();
+        let parsed = frame.incoming_actions(limits(2)).unwrap();
+        assert_eq!(parsed.prefix, IncomingPrefix::Interval(100));
+        assert!(super::verify_incoming_crc32_prefix(&parsed));
+        assert_eq!(parsed.records, records);
+
+        let version = crate::w3g::action::ActionVersion {
+            game_version: crate::w3g::action::QUALIFIED_GAME_VERSION,
+            build: crate::w3g::action::QUALIFIED_BUILD,
+        };
+        let budget = crate::w3g::action::ActionBudget {
+            max_commands: 1,
+            max_actions: 4,
+            max_objects: 0,
+            max_bytes: 16,
+        };
+        let decoded_actions = parsed.records[0].decode_actions(version, budget).unwrap();
+        assert_eq!(
+            decoded_actions,
+            vec![
+                crate::w3g::action::Action::Pause,
+                crate::w3g::action::Action::Escape,
+            ]
+        );
+
+        let mut bad_sum = sum;
+        bad_sum[0] ^= 0xFF;
+        let corrupted =
+            super::encode_incoming_action(100, Some(bad_sum), &records, limits(2), 64).unwrap();
+        let bad_parsed = decode_one(&corrupted, corrupted.len())
+            .unwrap()
+            .incoming_actions(limits(2))
+            .unwrap();
+        assert!(!super::verify_incoming_crc32_prefix(&bad_parsed));
+
+        let empty = super::encode_incoming_action2([0, 1], None, &[], limits(0), 16).unwrap();
+        let empty_parsed = decode_one(&empty, empty.len())
+            .unwrap()
+            .incoming_actions(limits(0))
+            .unwrap();
+        assert_eq!(empty_parsed.prefix, IncomingPrefix::Raw([0, 1]));
+        assert!(super::verify_incoming_crc32_prefix(&empty_parsed));
+
+        assert_eq!(
+            super::encode_incoming_action(100, None, &records, limits(2), 64),
+            Err(super::ActionEncodeError::MissingChecksum)
+        );
+        assert_eq!(
+            super::encode_incoming_action(100, Some([0, 0]), &[], limits(2), 64),
+            Err(super::ActionEncodeError::UnexpectedChecksum)
+        );
+        assert_eq!(
+            super::encode_incoming_action(100, Some(sum), &records, limits(1), 64),
+            Err(super::ActionEncodeError::CountOverflow { limit: 1 })
+        );
+        assert!(matches!(
+            super::encode_incoming_action(100, Some(sum), &records, limits(2), incoming.len() - 1),
+            Err(super::ActionEncodeError::Oversize { .. })
+        ));
+
+        let outgoing = super::encode_outgoing_action(2, [1, 2, 3, 4], &[0x67], 32).unwrap();
+        let out_parsed = decode_one(&outgoing, outgoing.len())
+            .unwrap()
+            .outgoing_action(2)
+            .unwrap();
+        assert_eq!(out_parsed.checksum, &[1, 2, 3, 4]);
+        assert_eq!(
+            out_parsed.decode_actions(version, budget).unwrap(),
+            vec![crate::w3g::action::Action::EnterBuildSubmenu]
+        );
+        assert_eq!(
+            super::encode_outgoing_action(OUTGOING_REFUSED_PLAYER_ID, [0; 4], &[], 32),
+            Err(super::ActionEncodeError::UnassignedPlayer)
+        );
     }
 }

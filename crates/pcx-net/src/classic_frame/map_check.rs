@@ -139,7 +139,144 @@ pub enum MapCheckError {
     },
 }
 
+/// Borrowed structural view of a `W3GS_MAPCHECK` frame.
+///
+/// Decoding a frame into this view does not verify local map bytes.
+/// [`Frame::bind_selected_map`] and [`OwnedFrame::bind_selected_map`] remain
+/// the sole paths that produce a verified [`MapMatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapCheckView<'a> {
+    /// Four unspecified prefix bytes, preserved raw.
+    pub prefix: [u8; 4],
+    /// Wire map path bytes without terminator.
+    pub protocol_path: &'a [u8],
+    /// Advertised size, CRC-32, XORO and SHA-1 fields.
+    pub fingerprints: Fingerprints,
+}
+
+/// Encode a `W3GS_MAPCHECK` frame from caller-supplied fields.
+///
+/// Refuses empty or NUL-bearing paths and enforces `max_frame_bytes` (capped
+/// by the 16-bit W3GS length field) before allocating.
+pub fn encode_map_check(
+    prefix: [u8; 4],
+    protocol_path: &[u8],
+    fingerprints: Fingerprints,
+    max_frame_bytes: usize,
+) -> Result<Vec<u8>, MapCheckError> {
+    use MapCheckError as E;
+    if max_frame_bytes < super::HEADER_LEN {
+        return Err(E::Packet("frame limit is shorter than the 4-byte header"));
+    }
+    if protocol_path.is_empty() || protocol_path.contains(&0) {
+        return Err(E::Selection("empty or terminated protocol path"));
+    }
+    let limit = max_frame_bytes.min(usize::from(u16::MAX));
+    // Header (4) + prefix (4) + path + NUL (1) + size/crc/xoro (12) + sha1 (20).
+    let total = super::HEADER_LEN
+        .checked_add(4)
+        .and_then(|n| n.checked_add(protocol_path.len()))
+        .and_then(|n| n.checked_add(1 + 32))
+        .ok_or(E::Packet("mapcheck frame length overflows"))?;
+    if total > limit {
+        return Err(E::Packet("mapcheck frame exceeds caller byte limit"));
+    }
+    let wire_len = u16::try_from(total).map_err(|_| E::Packet("mapcheck frame exceeds u16"))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| E::Packet("mapcheck allocation failed"))?;
+    out.extend_from_slice(&[W3GS_FAMILY, MAPCHECK_ID]);
+    out.extend_from_slice(&wire_len.to_le_bytes());
+    out.extend_from_slice(&prefix);
+    out.extend_from_slice(protocol_path);
+    out.push(0);
+    out.extend_from_slice(&fingerprints.size.to_le_bytes());
+    out.extend_from_slice(&fingerprints.crc32.to_le_bytes());
+    out.extend_from_slice(&fingerprints.xoro.to_le_bytes());
+    out.extend_from_slice(&fingerprints.sha1);
+    Ok(out)
+}
+
+/// Encode a 13-byte `W3GS_MAPSIZE` frame without allocating.
+///
+/// Admits only [`super::lobby::MAPSIZE_HAVE_MAP`] (`1`) or
+/// [`super::lobby::MAPSIZE_CONTINUE_DOWNLOAD`] (`3`). For verified local maps,
+/// prefer [`MapMatch::map_size_reply`].
+pub fn encode_map_size(
+    prefix: [u8; 4],
+    size_flag: u8,
+    map_size: u32,
+) -> Result<[u8; 13], MapCheckError> {
+    if size_flag != super::lobby::MAPSIZE_HAVE_MAP
+        && size_flag != super::lobby::MAPSIZE_CONTINUE_DOWNLOAD
+    {
+        return Err(MapCheckError::Packet(
+            "mapsize size flag is not 1 (have map) or 3 (continue download)",
+        ));
+    }
+    let mut reply = [
+        W3GS_FAMILY,
+        MAPSIZE_ID,
+        13,
+        0,
+        0,
+        0,
+        0,
+        0,
+        size_flag,
+        0,
+        0,
+        0,
+        0,
+    ];
+    reply[4..8].copy_from_slice(&prefix);
+    reply[9..].copy_from_slice(&map_size.to_le_bytes());
+    Ok(reply)
+}
+
+/// Parse a `W3GS_MAPCHECK` body without verifying local map bytes.
+pub fn decode_map_check(
+    family: u8,
+    id: u8,
+    body: &[u8],
+) -> Result<MapCheckView<'_>, MapCheckError> {
+    use MapCheckError as E;
+    if family != W3GS_FAMILY || id != MAPCHECK_ID {
+        return Err(E::Packet("wrong family or identifier"));
+    }
+    let (prefix, rest) = body
+        .split_first_chunk::<4>()
+        .ok_or(E::Packet("short prefix"))?;
+    let end = rest
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or(E::Packet("unterminated path"))?;
+    let (protocol_path, tail) = rest.split_at(end);
+    let tail: &[u8; 32] = tail[1..]
+        .try_into()
+        .map_err(|_| E::Packet("wrong fingerprint tail length"))?;
+    if protocol_path.is_empty() {
+        return Err(E::Packet("empty map path"));
+    }
+    let word = |at| u32::from_le_bytes(tail[at..at + 4].try_into().expect("checked tail"));
+    Ok(MapCheckView {
+        prefix: *prefix,
+        protocol_path,
+        fingerprints: Fingerprints {
+            size: word(0),
+            crc32: word(4),
+            xoro: word(8),
+            sha1: tail[12..].try_into().expect("checked tail"),
+        },
+    })
+}
+
 impl Frame<'_> {
+    /// Parse this `W3GS_MAPCHECK` structurally without verifying local bytes.
+    pub fn map_check(&self) -> Result<MapCheckView<'_>, MapCheckError> {
+        decode_map_check(self.family(), self.id(), self.body())
+    }
+
     /// Compare this MAPCHECK with exact selected map bytes and applicable preludes.
     pub fn bind_selected_map<'a>(
         &self,
@@ -151,6 +288,11 @@ impl Frame<'_> {
 }
 
 impl OwnedFrame {
+    /// Parse this retained `W3GS_MAPCHECK` structurally without verifying local bytes.
+    pub fn map_check(&self) -> Result<MapCheckView<'_>, MapCheckError> {
+        decode_map_check(self.family(), self.id(), self.body())
+    }
+
     /// Same selected-map check for frames emitted by the stream/TCP decoder.
     pub fn bind_selected_map<'a>(
         &self,
@@ -169,27 +311,11 @@ fn bind<'a>(
     budget: MapCheckBudget,
 ) -> Result<MapMatch<'a>, MapCheckError> {
     use MapCheckError as E;
-    if family != W3GS_FAMILY || id != MAPCHECK_ID {
-        return Err(E::Packet("wrong family or identifier"));
-    }
-    let (prefix, rest) = body
-        .split_first_chunk::<4>()
-        .ok_or(E::Packet("short prefix"))?;
-    let end = rest
-        .iter()
-        .position(|&byte| byte == 0)
-        .ok_or(E::Packet("unterminated path"))?;
-    let (path, tail) = rest.split_at(end);
-    let tail: &[u8; 32] = tail[1..]
-        .try_into()
-        .map_err(|_| E::Packet("wrong fingerprint tail length"))?;
-    if path.is_empty() {
-        return Err(E::Packet("empty map path"));
-    }
+    let parsed = decode_map_check(family, id, body)?;
     if selected.protocol_path.is_empty() || selected.protocol_path.contains(&0) {
         return Err(E::Selection("empty or terminated protocol path"));
     }
-    if path != selected.protocol_path {
+    if parsed.protocol_path != selected.protocol_path {
         return Err(E::PathMismatch);
     }
     identity(selected.map)?;
@@ -199,13 +325,7 @@ fn bind<'a>(
     if selected.map.bytes.len() > budget.archive.max_archive_bytes {
         return Err(E::Selection("map bytes exceed archive budget"));
     }
-    let word = |at| u32::from_le_bytes(tail[at..at + 4].try_into().expect("checked tail"));
-    let expected = Fingerprints {
-        size: word(0),
-        crc32: word(4),
-        xoro: word(8),
-        sha1: tail[12..].try_into().expect("checked tail"),
-    };
+    let expected = parsed.fingerprints;
     let size = u32::try_from(selected.map.bytes.len())
         .map_err(|_| E::Selection("map size exceeds protocol word"))?;
     if size != expected.size {
@@ -296,7 +416,7 @@ fn bind<'a>(
     Ok(MapMatch {
         map: selected.map,
         protocol_path: selected.protocol_path,
-        prefix: *prefix,
+        prefix: parsed.prefix,
         fingerprints: Fingerprints {
             size,
             crc32,

@@ -288,6 +288,43 @@ fn every_map_member_contributes_in_pinned_order() {
     assert_eq!(matched.prefix(), [7, 8, 9, 10]);
 }
 
+#[test]
+fn map_check_and_map_size_codecs_round_trip_and_refuse_invalid() {
+    let map = fixture(&[("war3map.j", b"C")]);
+    let fp = Fingerprints {
+        size: u32::try_from(map.len()).unwrap(),
+        crc32: crc(&map),
+        xoro: 0xFC4D_C740,
+        sha1: [
+            0x5a, 0x73, 0xb2, 0x53, 0x2c, 0xae, 0x50, 0xf1, 0x5e, 0x75, 0xb9, 0x8c, 0x13, 0x96,
+            0xbc, 0xf1, 0x99, 0x7b, 0x48, 0x3b,
+        ],
+    };
+    let wire = encode_map_check([1, 2, 3, 4], b"Maps\\fixture.w3m", fp, 128).unwrap();
+    let frame = decode_one(&wire, wire.len()).unwrap();
+    let view = frame.map_check().unwrap();
+    assert_eq!(view.prefix, [1, 2, 3, 4]);
+    assert_eq!(view.protocol_path, b"Maps\\fixture.w3m");
+    assert_eq!(view.fingerprints, fp);
+    assert!(
+        frame
+            .bind_selected_map(selected(&map), budget(map.len()))
+            .is_ok()
+    );
+
+    assert!(encode_map_check([0; 4], b"", fp, 128).is_err());
+    assert!(encode_map_check([0; 4], b"bad\0path", fp, 128).is_err());
+    assert!(encode_map_check([0; 4], b"Maps\\fixture.w3m", fp, wire.len() - 1).is_err());
+
+    let size_frame = encode_map_size([9, 8, 7, 6], 1, fp.size).unwrap();
+    let decoded = decode_one(&size_frame, size_frame.len()).unwrap();
+    let report = decoded.map_size_report().unwrap();
+    assert_eq!(report.prefix, [9, 8, 7, 6]);
+    assert_eq!(report.size_flag, 1);
+    assert_eq!(report.map_size, fp.size);
+    assert!(encode_map_size([0; 4], 2, fp.size).is_err());
+}
+
 fn encrypt(bytes: &mut [u8], mut key: u32) {
     let mut seed = 0xEEEE_EEEEu32;
     for word in bytes.as_chunks_mut::<4>().0 {

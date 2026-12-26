@@ -235,7 +235,7 @@ pub fn encode_stat_string(raw: &[u8]) -> Vec<u8> {
     for group in raw.chunks(7) {
         let mut mask = 1u8;
         for (i, b) in group.iter().enumerate() {
-            if b & 1 == 0 {
+            if b & 1 != 0 {
                 mask |= 1 << (i + 1);
             }
         }
@@ -470,10 +470,14 @@ pub fn encode_playerinfo(info: &PlayerInfo<'_>) -> Result<Vec<u8>, LobbyError> {
             "player name exceeds the 15-byte sender profile",
         ));
     }
-    let mut body = Vec::with_capacity(32 + info.name.len());
+    let mut body = Vec::new();
+    let body_len = 4 + 1 + info.name.len() + 1 + 34;
+    body.try_reserve_exact(body_len)
+        .map_err(|_| LobbyError::Frame(FrameError::Allocation))?;
     body.extend_from_slice(&info.join_counter.to_le_bytes());
     body.push(info.pid);
     body.extend_from_slice(info.name);
+    body.push(0);
     body.extend_from_slice(&[1, 0, 2, 0, 0, 0]);
     body.extend_from_slice(&info.external_ip);
     body.extend_from_slice(&[0; 8]);
@@ -504,10 +508,10 @@ pub fn decode_playerinfo(
         ));
     }
     // Reserved words in sender order: 01 00 | 02 00 | port 00 00 |
-    // external 4 | zeros 8 | 02 00 | port 00 00 | internal 4 | zeros 8.
-    if rest.len() != 32 {
+    // external 4 | zeros 8 | 02 00 | port 00 00 | internal 4 | zeros 8 (34 bytes).
+    if rest.len() != 34 {
         return Err(LobbyError::Malformed(
-            "playerinfo tail is not the 32-byte address block",
+            "playerinfo tail is not the 34-byte address block",
         ));
     }
     if rest[0..2] != [1, 0]
@@ -516,7 +520,7 @@ pub fn decode_playerinfo(
         || rest[10..18] != [0; 8]
         || rest[18..20] != [2, 0]
         || rest[20..22] != [0, 0]
-        || rest[26..32] != [0; 6]
+        || rest[26..34] != [0; 8]
     {
         return Err(LobbyError::Malformed(
             "playerinfo reserved words differ from the pinned sender",
@@ -645,17 +649,11 @@ pub struct ChatSend<'a> {
     pub payload: &'a [u8],
 }
 
-/// Builds a `W3GS_CHAT_FROM_HOST` frame.
-pub fn encode_chat_from_host(chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError> {
+fn encode_chat_frame(id: u8, chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError> {
     if chat.to_pids.is_empty() || chat.to_pids.len() > 16 {
         return Err(LobbyError::Fields("chat needs 1..=16 receivers"));
     }
-    let mut body = Vec::with_capacity(3 + chat.to_pids.len() + chat.payload.len() + 4);
-    body.push(chat.to_pids.len() as u8);
-    body.extend_from_slice(chat.to_pids);
-    body.push(chat.from_pid);
-    body.push(chat.flag);
-    match chat.flag {
+    let extra_len = match chat.flag {
         CHAT_FLAG_MESSAGE => {
             if chat.payload.is_empty() || chat.payload.contains(&0) {
                 return Err(LobbyError::Fields("chat message is empty or NUL-bearing"));
@@ -663,7 +661,7 @@ pub fn encode_chat_from_host(chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
             if chat.extra.is_some() {
                 return Err(LobbyError::Fields("flag 16 carries no extra bytes"));
             }
-            body.extend_from_slice(chat.payload);
+            0usize
         }
         CHAT_FLAG_TEAM | CHAT_FLAG_COLOUR | CHAT_FLAG_RACE | CHAT_FLAG_HANDICAP => {
             if chat.payload.len() != 1 {
@@ -674,21 +672,61 @@ pub fn encode_chat_from_host(chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError>
             if chat.extra.is_some() {
                 return Err(LobbyError::Fields("change requests carry no extra bytes"));
             }
-            body.extend_from_slice(chat.payload);
+            0usize
         }
         CHAT_FLAG_EXTRA => {
-            let Some(extra) = chat.extra else {
+            if chat.extra.is_none() {
                 return Err(LobbyError::Fields("flag 32 needs four extra bytes"));
-            };
+            }
             if chat.payload.is_empty() || chat.payload.contains(&0) {
                 return Err(LobbyError::Fields("chat message is empty or NUL-bearing"));
             }
-            body.extend_from_slice(extra);
-            body.extend_from_slice(chat.payload);
+            4usize
         }
         _ => return Err(LobbyError::Fields("chat flag is not 16, 17-20 or 32")),
+    };
+    let body_len = 3usize
+        .checked_add(chat.to_pids.len())
+        .and_then(|n| n.checked_add(extra_len))
+        .and_then(|n| n.checked_add(chat.payload.len()))
+        .ok_or(LobbyError::Frame(FrameError::Oversize {
+            declared: usize::MAX,
+            limit: u16::MAX as usize,
+        }))?;
+    let total = super::HEADER_LEN
+        .checked_add(body_len)
+        .ok_or(LobbyError::Frame(FrameError::Oversize {
+            declared: usize::MAX,
+            limit: u16::MAX as usize,
+        }))?;
+    if total > usize::from(u16::MAX) {
+        return Err(LobbyError::Frame(FrameError::Oversize {
+            declared: total,
+            limit: u16::MAX as usize,
+        }));
     }
-    Ok(encode(W3GS_FAMILY, CHAT_FROM_HOST_ID, &body)?)
+    let mut body = Vec::new();
+    body.try_reserve_exact(body_len)
+        .map_err(|_| LobbyError::Frame(FrameError::Allocation))?;
+    body.push(chat.to_pids.len() as u8);
+    body.extend_from_slice(chat.to_pids);
+    body.push(chat.from_pid);
+    body.push(chat.flag);
+    if let Some(extra) = chat.extra {
+        body.extend_from_slice(extra);
+    }
+    body.extend_from_slice(chat.payload);
+    Ok(encode(W3GS_FAMILY, id, &body)?)
+}
+
+/// Builds a `W3GS_CHAT_FROM_HOST` frame.
+pub fn encode_chat_from_host(chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError> {
+    encode_chat_frame(CHAT_FROM_HOST_ID, chat)
+}
+
+/// Builds a `W3GS_CHAT_TO_HOST` frame.
+pub fn encode_chat_to_host(chat: &ChatSend<'_>) -> Result<Vec<u8>, LobbyError> {
+    encode_chat_frame(CHAT_TO_HOST_ID, chat)
 }
 
 /// One lagging player: id plus milliseconds since the lag began.
@@ -1336,5 +1374,35 @@ mod count_check_tests {
         assert!(encode_refreshgame(7, 5, 4).is_err());
         refresh[4..8].copy_from_slice(&4u32.to_le_bytes());
         assert!(decode_announce(W3GS_FAMILY, REFRESHGAME_ID, &refresh).is_ok());
+    }
+
+    #[test]
+    fn chat_to_host_round_trips_and_refuses_oversize_before_allocating() {
+        let frame = encode_chat_to_host(&ChatSend {
+            to_pids: &[1, 2],
+            from_pid: 2,
+            flag: CHAT_FLAG_MESSAGE,
+            extra: None,
+            payload: b"ready",
+        })
+        .unwrap();
+        let decoded = super::super::decode_one(&frame, frame.len()).unwrap();
+        let msg = decoded.chat_to_host().unwrap();
+        assert_eq!(msg.to_pids, &[1, 2]);
+        assert_eq!(msg.from_pid, 2);
+        assert_eq!(msg.payload, b"ready");
+        assert!(decoded.chat_from_host().is_err());
+
+        let huge = vec![b'a'; usize::from(u16::MAX)];
+        assert!(matches!(
+            encode_chat_to_host(&ChatSend {
+                to_pids: &[1],
+                from_pid: 2,
+                flag: CHAT_FLAG_MESSAGE,
+                extra: None,
+                payload: &huge,
+            }),
+            Err(LobbyError::Frame(FrameError::Oversize { .. }))
+        ));
     }
 }

@@ -342,6 +342,14 @@ fn classify_reject_join(family: u8, id: u8, body: &[u8]) -> Result<RejectJoin, R
     })
 }
 
+/// Encode a `W3GS_REJECTJOIN` refusal frame with the caller's reason word.
+///
+/// Matches pinned GHost++ `SEND_W3GS_REJECTJOIN`: one little-endian `u32`
+/// body. Every reason word is a refusal, never admission.
+pub fn encode_reject_join(reason: u32) -> Result<Vec<u8>, FrameError> {
+    encode(W3GS_FAMILY, W3GS_REJECTJOIN, &reason.to_le_bytes())
+}
+
 /// Streaming decoder.
 ///
 /// The buffer is never resized to an untrusted declared length. Any error
@@ -798,6 +806,24 @@ mod tests {
             Err(RejectJoinError::WrongFamily(BNCS_FAMILY))
         );
         assert_eq!(frames[6].reject_join(), Err(RejectJoinError::WrongId(4)));
+        for reason in [
+            REJECTJOIN_FULL,
+            REJECTJOIN_STARTED,
+            REJECTJOIN_WRONGPASSWORD,
+            42,
+        ] {
+            let encoded = encode_reject_join(reason).unwrap();
+            let decoded = decode_one(&encoded, encoded.len()).unwrap();
+            assert_eq!(
+                decoded.reject_join(),
+                Ok(match reason {
+                    REJECTJOIN_FULL => RejectJoin::Full,
+                    REJECTJOIN_STARTED => RejectJoin::Started,
+                    REJECTJOIN_WRONGPASSWORD => RejectJoin::WrongPassword,
+                    other => RejectJoin::Unknown(other),
+                })
+            );
+        }
         assert_eq!(
             frames[7].reject_join(),
             Err(RejectJoinError::BodyLength { len: 3 })
