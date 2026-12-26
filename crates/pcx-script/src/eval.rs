@@ -95,6 +95,10 @@ pub trait RealOps {
     fn real_to_int(&self, value: f32) -> Result<i32, String> {
         Ok(value.trunc() as i32)
     }
+    /// `S2R` conversion on non-empty NUL-terminated raw C-string bytes.
+    fn string_to_real(&self, _bytes: &[u8]) -> Result<f32, String> {
+        Err("selected runtime has no qualified real string parser".into())
+    }
 }
 
 /// A host native calling back into the same script thread and global state.
@@ -2731,6 +2735,39 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                     format!("I2S takes an integer, got {}", v.type_name()),
                 )),
             },
+            NativeImpl::StringToInt => match &args[0] {
+                Value::Null => Ok(Value::Int(0)),
+                Value::Str(text) => Ok(Value::Int(parse_s2i(crate::text::native_c_bytes(
+                    text.as_bytes(),
+                )))),
+                v => Err(crate::Error::run(
+                    span,
+                    format!("S2I takes a string, got {}", v.type_name()),
+                )),
+            },
+            NativeImpl::StringToReal => {
+                let bytes = match &args[0] {
+                    Value::Null => return Ok(Value::Real(0.0)),
+                    Value::Str(text) => crate::text::native_c_bytes(text.as_bytes()),
+                    v => {
+                        return Err(crate::Error::run(
+                            span,
+                            format!("S2R takes a string, got {}", v.type_name()),
+                        ));
+                    }
+                };
+                if bytes.is_empty() {
+                    return Ok(Value::Real(0.0));
+                }
+                self.host
+                    .real_ops()
+                    .ok_or_else(|| {
+                        crate::Error::run(span, "real string parsing requires a selected runtime")
+                    })?
+                    .string_to_real(bytes)
+                    .map(Value::Real)
+                    .map_err(|why| crate::Error::run(span, why))
+            }
             NativeImpl::RealToString | NativeImpl::RealToStringWidth => {
                 let (value, width_precision) = match args {
                     [Value::Real(value)] if which == NativeImpl::RealToString => (*value, None),
@@ -3037,6 +3074,59 @@ fn declared_real(ret: &TypeRef) -> bool {
 
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
+}
+
+/// Native `S2I` (`Warcraft III.exe` 1.29.2.9231 `0x4a5840` -> `0xa6549f` -> `0xa639d8`):
+/// signed base-10 decimal parse in initial C locale with 32-bit signed saturation.
+fn parse_s2i(bytes: &[u8]) -> i32 {
+    let mut i = 0;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r') {
+        i += 1;
+    }
+    let Some(&first) = bytes.get(i) else {
+        return 0;
+    };
+    let negative = match first {
+        b'-' => {
+            i += 1;
+            true
+        }
+        b'+' => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let mut acc: u32 = 0;
+    let mut saw_digit = false;
+    let mut overflow = false;
+    while let Some(&b) = bytes.get(i) {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        saw_digit = true;
+        let digit = u32::from(b - b'0');
+        if acc > u32::MAX / 10 || (acc == u32::MAX / 10 && digit > u32::MAX % 10) {
+            overflow = true;
+        } else {
+            acc = acc * 10 + digit;
+        }
+        i += 1;
+    }
+    if !saw_digit {
+        return 0;
+    }
+    if negative {
+        if overflow || acc > 0x8000_0000 {
+            i32::MIN
+        } else {
+            acc.wrapping_neg() as i32
+        }
+    } else if overflow || acc > 0x7fff_ffff {
+        i32::MAX
+    } else {
+        acc as i32
+    }
 }
 
 /// Run a script's `main`, initialising globals first. A script whose entry
