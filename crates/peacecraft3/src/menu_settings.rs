@@ -1457,7 +1457,7 @@ fn attach_controls(
         .iter()
         .any(|(_, c)| gameplay::supports(&c.name))
         .then(|| gameplay::defaults(launcher.as_deref()));
-    let unit_sound = controls
+    let sound_defaults = controls
         .iter()
         .any(|(_, c)| sound_preference::supports(&c.name))
         .then(|| {
@@ -1465,12 +1465,12 @@ fn attach_controls(
                 .as_deref()
                 .and_then(crate::launch_gui::selected_install);
             crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
-                sound_preference::unit_default(
+                sound_preference::defaults(
                     image,
                     pcx_play::scripts::AssetIdentity {
                         source: source.into(),
                         edition: "selected menu client".into(),
-                        version: "reviewed Legacy 1.29.2.9231 unit-sound profile".into(),
+                        version: "reviewed Legacy 1.29.2.9231 sound-preference profile".into(),
                     },
                 )
             })
@@ -1495,13 +1495,16 @@ fn attach_controls(
         });
     for (entity, control) in &controls {
         if sound_preference::supports(&control.name) {
-            let result = unit_sound
+            let result = sound_defaults
                 .as_ref()
-                .expect("unit-sound batch")
+                .expect("sound-preference batch")
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|seed| {
-                    sound_preference::attach(&mut commands, entity, control, &mut nav, *seed)
+                .and_then(|seeds| {
+                    let seed = *seeds
+                        .get(&control.name)
+                        .ok_or_else(|| format!("{}: source default missing", control.name))?;
+                    sound_preference::attach(&mut commands, entity, control, &mut nav, seed)
                 });
             if let Err(error) = result {
                 commands.entity(entity).insert(InteractionDisabled);

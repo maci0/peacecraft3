@@ -153,10 +153,32 @@ struct MessageAssets<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     materials: ResMut<'w, Assets<crate::glue_menu::BackdropImage>>,
     nodes: Query<'w, 's, &'static mut Node>,
+    preferences: Option<Res<'w, crate::menu_screens::Navigation>>,
+    launcher: Option<Res<'w, crate::launch_gui::Launcher>>,
 }
 fn set_active(node: &mut Node, active: bool) {
     node.display = if active { Display::Flex } else { Display::None };
 }
+fn resolve_show_subtitles(
+    force_override: Option<bool>,
+    applied: Option<&crate::menu_screens::Settings>,
+    launcher: Option<&crate::launch_gui::Launcher>,
+) -> Result<bool, String> {
+    crate::menu_settings::sound_preference::effective_subtitles(force_override, applied, || {
+        let install = launcher.and_then(crate::launch_gui::selected_install);
+        crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
+            crate::menu_settings::sound_preference::subtitles_default(
+                image,
+                pcx_play::scripts::AssetIdentity {
+                    source: source.into(),
+                    edition: "selected menu client".into(),
+                    version: "reviewed Legacy 1.29.2.9231 subtitles profile".into(),
+                },
+            )
+        })
+    })
+}
+
 fn project(
     mut commands: Commands,
     mut session: ResMut<MapScriptSession<MapStartupHost>>,
@@ -171,6 +193,8 @@ fn project(
         mut images,
         mut materials,
         mut nodes,
+        preferences,
+        launcher,
     } = assets;
     let witness = session.session_witness();
     if !match (&state.session, &witness) {
@@ -285,8 +309,24 @@ fn project(
                 Err(error) => state.last_error = Some(error),
             }
         }
-        if let Some(dialogue) = state.dialogue.as_mut() {
-            match dialogue.paint(&mut commands, scene, &images, &mut materials, true) {
+        if state.dialogue.is_some() {
+            let force_override = session
+                .host()
+                .and_then(|host| host.objects().presentation())
+                .and_then(|presentation| presentation.cinematic_subtitles);
+            let show_text = match resolve_show_subtitles(
+                force_override,
+                preferences.as_deref().map(|nav| &nav.applied),
+                launcher.as_deref(),
+            ) {
+                Ok(show) => show,
+                Err(error) => {
+                    state.last_error = Some(error);
+                    false
+                }
+            };
+            let dialogue = state.dialogue.as_mut().expect("checked dialogue");
+            match dialogue.paint(&mut commands, scene, &images, &mut materials, show_text) {
                 Ok((root, slot)) => state.scene = Some((root, slot, scene.started)),
                 Err(error) => state.last_error = Some(error),
             }
@@ -888,5 +928,35 @@ mod crlf_tests {
                 .all(|p| *p == bevy::text::LineHeight::RelativeToFont(1.0)),
             "{pitches:?}"
         );
+    }
+
+    #[test]
+    fn resolve_show_subtitles_gates_on_force_and_applied_without_inventing_default() {
+        use crate::menu_settings::sound_preference::SUBTITLES_TOGGLE;
+        let mut nav = crate::menu_screens::Navigation::default();
+        // Draft true with applied false must not enable subtitles.
+        nav.applied.toggles.insert(SUBTITLES_TOGGLE.into(), false);
+        nav.draft.toggles.insert(SUBTITLES_TOGGLE.into(), true);
+        assert_eq!(
+            resolve_show_subtitles(None, Some(&nav.applied), None),
+            Ok(false)
+        );
+        assert_eq!(
+            resolve_show_subtitles(Some(false), Some(&nav.applied), None),
+            Ok(false)
+        );
+        // ForceCinematicSubtitles(true) wins over applied false.
+        assert_eq!(
+            resolve_show_subtitles(Some(true), Some(&nav.applied), None),
+            Ok(true)
+        );
+        // Applied true enables subtitles without needing a client image.
+        nav.applied.toggles.insert(SUBTITLES_TOGGLE.into(), true);
+        assert_eq!(
+            resolve_show_subtitles(None, Some(&nav.applied), None),
+            Ok(true)
+        );
+        // Absent applied preference without a client image returns an error instead of a guess.
+        assert!(resolve_show_subtitles(None, None, None).is_err());
     }
 }

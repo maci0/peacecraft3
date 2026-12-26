@@ -139,6 +139,17 @@ impl Chapters {
             ))
         })())
     }
+
+    pub(crate) fn recipe_for(
+        &self,
+        launcher: &crate::launch_gui::Launcher,
+    ) -> Option<&Arc<CampaignRecipe>> {
+        let dir = crate::launch_gui::selected_install(launcher)?;
+        if self.key.as_ref() != Some(&(dir, launcher.mode())) {
+            return None;
+        }
+        self.recipe.as_ref()
+    }
 }
 
 /// Selection state for the real `CampaignMenu` screen.

@@ -455,6 +455,8 @@ pub(crate) fn app_with_plugins(
     crate::campaign_unit_shadows::install(&mut app);
     #[cfg(not(target_arch = "wasm32"))]
     crate::native_campaign::install(&mut app);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::custom_game_screen::install(&mut app);
     peacecraft3::campaign_presentation::install(&mut app);
     app.configure_sets(
         Update,
@@ -2215,7 +2217,7 @@ pub(crate) fn campaign_is_hidden(
 
 /// The imported menu's frame and text sources.
 #[derive(Resource, Default)]
-struct MenuArtCache {
+pub(crate) struct MenuArtCache {
     /// One handle per authored face.
     fonts: std::collections::HashMap<String, Handle<Font>>,
     /// `UI\war3skins.txt`, the face -> file binding's source.
@@ -2224,7 +2226,7 @@ struct MenuArtCache {
     problems: std::collections::HashSet<String>,
     /// The parsed frame definitions. `None` until **both** FDFs have been read
     /// and parsed, so a partially-arrived pair is never cached as complete.
-    fdf: Option<crate::fdf::Fdf>,
+    pub(crate) fdf: Option<crate::fdf::Fdf>,
     /// Fully admitted target; displayed sources remain untouched during Death.
     pending_fdf: Option<(
         crate::menu_screens::Screen,
@@ -4071,6 +4073,8 @@ pub(crate) fn apply_menu_clicks(
                     launcher.mode.addon = next;
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            "PlayGameButton" if navigation.screen == crate::menu_screens::Screen::Skirmish => {}
             other => {
                 if !crate::menu_screens::supported(other) {
                     navigation.notice = format!("{other}: this action is not available yet.");

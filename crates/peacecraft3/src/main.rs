@@ -61,6 +61,8 @@ mod campaign_human_route;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod campaign_mission_objectives;
 mod campaign_workers;
+#[cfg(not(target_arch = "wasm32"))]
+mod custom_game_screen;
 mod glue_menu;
 pub mod hud;
 pub mod hud_assets;
