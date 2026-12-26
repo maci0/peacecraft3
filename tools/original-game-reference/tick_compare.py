@@ -175,15 +175,75 @@ def _extract_entity(field, left_state=None, right_state=None):
     return f'unit[{idx}]'
 
 
+def _is_minor_float_diff(field, left_text, right_text):
+    leaf = field.lower().rsplit('.', 1)[-1]
+    if leaf.endswith('_bits'):
+        return True
+    delta = _numeric_delta(left_text, right_text)
+    if delta is None:
+        return False
+    return isinstance(delta, float) and abs(delta) <= 1e-3
+
+
 def _build_divergence_summary(header_diffs, rows, first_divergence, left_ticks=None, right_ticks=None):
     by_category = {}
+    earliest_by_category = {}
+    first_material = None
     for diff in header_diffs:
         cat = _classify_field(diff['field'])
         by_category[cat] = by_category.get(cat, 0) + 1
+        if cat not in earliest_by_category:
+            earliest_by_category[cat] = {
+                'tick': None,
+                'entity': None,
+                'field': diff['field'],
+                'left': diff['left'],
+                'right': diff['right'],
+                'delta': _numeric_delta(diff['left'], diff['right']),
+            }
+        if first_material is None and not _is_minor_float_diff(diff['field'], diff['left'], diff['right']):
+            first_material = {
+                'tick': None,
+                'category': cat,
+                'entity': None,
+                'field': diff['field'],
+                'left': diff['left'],
+                'right': diff['right'],
+                'delta': _numeric_delta(diff['left'], diff['right']),
+            }
     for row in rows:
+        tick = row['tick']
+        l_state = left_ticks[tick]['state'] if left_ticks is not None and tick in left_ticks else None
+        r_state = right_ticks[tick]['state'] if right_ticks is not None and tick in right_ticks else None
         for diff in row['diffs']:
             cat = _classify_field(diff['field'])
             by_category[cat] = by_category.get(cat, 0) + 1
+            delta = _numeric_delta(diff['left'], diff['right'])
+            minor = _is_minor_float_diff(diff['field'], diff['left'], diff['right'])
+            if cat not in earliest_by_category or (earliest_by_category[cat].get('_minor') and not minor):
+                earliest_by_category[cat] = {
+                    'tick': tick,
+                    'entity': _extract_entity(diff['field'], l_state, r_state),
+                    'field': diff['field'],
+                    'left': diff['left'],
+                    'right': diff['right'],
+                    'delta': delta,
+                    '_minor': minor,
+                }
+            if first_material is None and not minor:
+                first_material = {
+                    'tick': tick,
+                    'category': cat,
+                    'entity': _extract_entity(diff['field'], l_state, r_state),
+                    'field': diff['field'],
+                    'left': diff['left'],
+                    'right': diff['right'],
+                    'delta': delta,
+                }
+    cleaned_earliest = {
+        cat: {k: v for k, v in entry.items() if k != '_minor'}
+        for cat, entry in sorted(earliest_by_category.items())
+    }
     if first_divergence is None:
         return {
             'first_tick': None,
@@ -193,6 +253,8 @@ def _build_divergence_summary(header_diffs, rows, first_divergence, left_ticks=N
             'first_left': None,
             'first_right': None,
             'first_delta': None,
+            'first_material': None,
+            'earliest_by_category': {},
             'by_category': dict(sorted(by_category.items())),
         }
     tick = first_divergence.get('tick')
@@ -206,6 +268,8 @@ def _build_divergence_summary(header_diffs, rows, first_divergence, left_ticks=N
         'first_left': first_divergence['left'],
         'first_right': first_divergence['right'],
         'first_delta': _numeric_delta(first_divergence['left'], first_divergence['right']),
+        'first_material': first_material,
+        'earliest_by_category': cleaned_earliest,
         'by_category': dict(sorted(by_category.items())),
     }
 
@@ -621,6 +685,32 @@ def _render_html(result):
         tick_label = 'header' if div_summary['first_tick'] is None else f'tick {div_summary["first_tick"]}'
         entity_part = f' entity=<code>{e(div_summary["first_entity"])}</code>' if div_summary.get('first_entity') else ''
         delta_part = f' delta=<code>{e(str(div_summary["first_delta"]))}</code>' if div_summary.get('first_delta') is not None else ''
+        mat_html = ''
+        mat = div_summary.get('first_material')
+        if isinstance(mat, dict) and (mat.get('field') != div_summary.get('first_field') or mat.get('tick') != div_summary.get('first_tick')):
+            m_tick = 'header' if mat['tick'] is None else f'tick {mat["tick"]}'
+            m_ent = f' entity=<code>{e(mat["entity"])}</code>' if mat.get('entity') else ''
+            m_delta = f' delta=<code>{e(str(mat["delta"]))}</code>' if mat.get('delta') is not None else ''
+            mat_html = (
+                f'<div><strong>First Material (&gt;1e-3 / discrete, {e(m_tick)})</strong> '
+                f'<span class="badge bad">{e(mat.get("category") or "other")}</span>'
+                f'{m_ent} field=<code>{e(mat["field"])}</code>: '
+                f'<code>{e(str(mat.get("left")))}</code> &ne; <code>{e(str(mat.get("right")))}</code>{m_delta}</div>'
+            )
+        earliest_rows = ''
+        earliest = div_summary.get('earliest_by_category') or {}
+        if earliest:
+            item_list = []
+            for cat, info in earliest.items():
+                when = 'header' if info['tick'] is None else f'tick {info["tick"]}'
+                ent = f' <code>{e(info["entity"])}</code>' if info.get('entity') else ''
+                dlt = f' (&Delta;={e(str(info["delta"]))})' if info.get('delta') is not None else ''
+                item_list.append(
+                    f'<li><span class="badge cat">{e(cat)}</span> {e(when)}{ent} '
+                    f'<code>{e(info["field"])}</code>: <code>{e(str(info["left"]))}</code> &ne; '
+                    f'<code>{e(str(info["right"]))}</code>{dlt}</li>'
+                )
+            earliest_rows = f'<ul>{"".join(item_list)}</ul>'
         div_section = (
             '<section class="callout">'
             f'<strong>First Divergence ({e(tick_label)})</strong> '
@@ -628,7 +718,7 @@ def _render_html(result):
             f'{entity_part} field=<code>{e(div_summary["first_field"])}</code>: '
             f'<code>{e(str(div_summary.get("first_left")))}</code> &ne; '
             f'<code>{e(str(div_summary.get("first_right")))}</code>{delta_part}'
-            f'<div>{cat_badges}</div>'
+            f'{mat_html}<div>{cat_badges}</div>{earliest_rows}'
             '</section>'
         )
     header_section = ''
@@ -754,6 +844,14 @@ def format_text(result):
             f'field={div_summary["first_field"]} left={div_summary["first_left"]} '
             f'right={div_summary["first_right"]}{delta}'
         )
+        mat = div_summary.get('first_material')
+        if isinstance(mat, dict):
+            m_ent = f' entity={mat["entity"]}' if mat.get('entity') else ''
+            m_delta = f' delta={mat["delta"]}' if mat.get('delta') is not None else ''
+            lines.append(
+                f'first_material_divergence: tick={mat["tick"]} category={mat["category"]}{m_ent} '
+                f'field={mat["field"]} left={mat["left"]} right={mat["right"]}{m_delta}'
+            )
     if result['first_diverging_tick'] is not None:
         lines.append(f'first_diverging_tick: {result["first_diverging_tick"]}')
     elif result['first_divergence'] is not None:
