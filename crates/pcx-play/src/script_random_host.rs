@@ -1,5 +1,6 @@
 use super::{Error, Failure, ObjectHost};
 use crate::script_random::{
+    engine_seed::{EngineSeedPolicy, RaceResolutionPolicy, WanderDelayPolicy},
     order::{CallSite, DrawLog, DrawRecord},
     profile::Policy,
     state::{self, PrimaryCheckpoint, State},
@@ -82,6 +83,95 @@ impl ObjectHost {
         Ok(())
     }
 
+    /// Selects the raw engine seed from the source-bound accumulator/Fixed-Random-Seed
+    /// policy and initializes both primary and secondary streams before any draws.
+    pub fn initialize_game_random_from_slots(
+        &mut self,
+        seed_policy: &EngineSeedPolicy,
+        map_flags: u32,
+        slot_words: &[u32],
+    ) -> Result<u32, Error> {
+        let seed = seed_policy.select_seed(map_flags, slot_words);
+        self.initialize_game_random(seed as i32)?;
+        Ok(seed)
+    }
+
+    /// One player-slot race-resolution draw (`0x47ea50`), returning `1..=race_count`
+    /// and recording `CallSite::RaceResolution { slot }`.
+    pub fn draw_random_race_resolution(
+        &mut self,
+        slot: u32,
+        race_count: u32,
+    ) -> Result<u32, Error> {
+        const CALLER: &str = "race resolution";
+        let random = self.random.as_mut().ok_or_else(|| {
+            self.inner
+                .error(CALLER, Failure::RandomSetup("not admitted"))
+        })?;
+        random
+            .order
+            .reserve()
+            .map_err(|error| self.inner.error(CALLER, Failure::RandomState(error)))?;
+        let index = state::primary_die(&random.policy, &mut random.state, race_count)
+            .map_err(|error| self.inner.error(CALLER, Failure::RandomState(error)))?;
+        let primary_word = random.state.as_ref().map(|state| state.primary_word());
+        random.order.push(DrawRecord {
+            site: CallSite::RaceResolution { slot },
+            primary_word,
+            secondary_word: None,
+        });
+        Ok(index + 1)
+    }
+
+    /// Evaluates one player slot through the source-bound race-resolution policy,
+    /// consuming one primary draw (`CallSite::RaceResolution { slot }`) only when
+    /// the slot's effective preference carries the random-race bit.
+    pub fn resolve_player_slot_race(
+        &mut self,
+        slot: u32,
+        race_pref: u32,
+        force_default: bool,
+        race_policy: &RaceResolutionPolicy,
+    ) -> Result<Option<u32>, Error> {
+        race_policy.resolve_slot(race_pref, force_default, |count| {
+            self.draw_random_race_resolution(slot, count)
+                .map(|race| race - 1)
+        })
+    }
+
+    /// One `CAbilityWander` duration draw (`0xbe6cb0` / `0xbe6fb0`) on the primary
+    /// stream, clamped to `wander_policy.min_delay()` and recorded under
+    /// `CallSite::Wander { unit }`.
+    pub fn draw_random_wander(
+        &mut self,
+        unit: u32,
+        wander_policy: &WanderDelayPolicy,
+    ) -> Result<f32, Error> {
+        const CALLER: &str = "CAbilityWander";
+        let random = self.random.as_mut().ok_or_else(|| {
+            self.inner
+                .error(CALLER, Failure::RandomSetup("not admitted"))
+        })?;
+        random
+            .order
+            .reserve()
+            .map_err(|error| self.inner.error(CALLER, Failure::RandomState(error)))?;
+        let drawn = state::primary_range_real(
+            &random.policy,
+            &mut random.state,
+            wander_policy.low(),
+            wander_policy.high(),
+        )
+        .map_err(|error| self.inner.error(CALLER, Failure::RandomState(error)))?;
+        let primary_word = random.state.as_ref().map(|state| state.primary_word());
+        random.order.push(DrawRecord {
+            site: CallSite::Wander { unit },
+            primary_word,
+            secondary_word: None,
+        });
+        Ok(wander_policy.clamp_delay(drawn))
+    }
+
     /// One draw from the shared script RNG, as `GetRandomInt` makes.
     /// Admitted calls are appended to the caller sequence in execution order.
     pub(super) fn draw_random_integer(
@@ -144,7 +234,7 @@ impl ObjectHost {
 
     /// One real in `[0, 1)` from a retained secondary stream, as the gameplay draw at `0x69a030`
     /// makes. It does not touch the primary stream and joins the caller sequence.
-    pub(super) fn draw_random_secondary_real(
+    pub fn draw_random_secondary_real(
         &mut self,
         channel: usize,
         caller: &str,

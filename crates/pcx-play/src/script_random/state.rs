@@ -60,6 +60,8 @@ pub enum StateError {
     Order,
     #[error("random secondary channel or die sides are invalid")]
     SecondaryDie,
+    #[error("random die sides must be positive")]
+    InvalidSides,
     #[error(transparent)]
     Arithmetic(#[from] real::MathError),
 }
@@ -188,6 +190,50 @@ pub fn integer(
     let result = low.wrapping_add(reduced as i32);
     current.primary = next;
     Ok(result)
+}
+
+/// One die in `0..sides` from the primary stream (`((word * sides) >> 32)`),
+/// as the player-slot race-resolution loop (`0x47ea50`) makes. Unlike equal
+/// `GetRandomInt` bounds, a one-sided die still consumes one primary draw.
+pub fn primary_die(
+    policy: &Policy,
+    state: &mut Option<State>,
+    sides: u32,
+) -> Result<u32, StateError> {
+    if sides == 0 {
+        return Err(StateError::InvalidSides);
+    }
+    let current = state.as_mut().ok_or(StateError::Uninitialized)?;
+    current.check(policy)?;
+    let next = current.primary.preview(policy);
+    let result = ((u64::from(next.word) * u64::from(sides)) >> 32) as u32;
+    current.primary = next;
+    Ok(result)
+}
+
+/// One real in `[low, high)` from the primary stream using the unconditional
+/// range helper (`0x991460` + `0x9a01c0`), as `CAbilityWander` (`0xbe6fb0`)
+/// makes. Unlike `GetRandomReal`, this has no near-equal tolerance skip and
+/// always advances the primary stream once.
+pub fn primary_range_real(
+    policy: &Policy,
+    state: &mut Option<State>,
+    low: f32,
+    high: f32,
+) -> Result<f32, StateError> {
+    let left = real::from_f32(low)?;
+    let right = real::from_f32(high)?;
+    let span = real::sub(right, left)?;
+    let current = state.as_mut().ok_or(StateError::Uninitialized)?;
+    current.check(policy)?;
+    let next = current.primary.preview(policy);
+    let fraction = (next.word & policy.real_mask) | policy.real_base;
+    let offset = real::from_i32(policy.real_offset)?;
+    let fraction = real::add(fraction, offset)?;
+    let scaled = real::mul(span, fraction)?;
+    let result = real::add(left, scaled)?;
+    current.primary = next;
+    Ok(f32::from_bits(result))
 }
 
 /// One die from an already seeded gameplay stream. Unlike equal script bounds,

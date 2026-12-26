@@ -1,5 +1,25 @@
 # Script RNG host: seed gate and call-site order
 
+## Engine seed provenance, startup consumers, and secondary channels (2026-12-27)
+
+Bounded native-code analysis of `Warcraft III.exe` `1.29.2.9231` (SHA-256
+`3f2ed0120d80578bf07e4423296dade1adfb959d59a2d20a7584224559570eed`) resolves the
+engine seed accumulator, Fixed Random Seed branch, 24-row race-resolution draw,
+`CAbilityWander` duration draw, and the active secondary-stream channel map
+(see [original-rng-control.md](original-rng-control.md#engine-seed-provenance-and-startup-consumers-2026-12-27)).
+
+`crates/pcx-play/src/script_random/engine_seed.rs` derives every mask, rotation
+count, fixed-seed immediate, fixed-race table entry, and wander delay bound from
+reviewed executable windows (`EngineSeedPolicy`, `RaceResolutionPolicy`,
+`WanderDelayPolicy`) without hard-coded constants. `ObjectHost` exposes
+`initialize_game_random_from_slots`, `draw_random_race_resolution`,
+`resolve_player_slot_race`, `draw_random_wander`, and public
+`draw_random_secondary_real`, recording `CallSite::RaceResolution` and
+`CallSite::Wander` in `DrawLog` alongside full checkpoint persistence.
+`crates/pcx-play/src/script_random/real.rs` also refuses exponent wrap on
+addition underflow and multiplication overflow and refuses zero in `reciprocal`
+while preserving native normal arithmetic and multiplication underflow-to-zero.
+
 ## Explicit new-game input (2026-12-16)
 
 The campaign host now passes the caller's new-game word to

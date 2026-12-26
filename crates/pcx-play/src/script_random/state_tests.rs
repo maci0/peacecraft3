@@ -196,3 +196,36 @@ fn engine_streams_share_raw_seed_but_script_streams_use_first_draw() {
         }
     }
 }
+
+#[test]
+fn primary_die_and_primary_range_real_consume_primary_without_secondary_mutation() {
+    let policy = profile::fixture();
+    let mut state = Some(engine_seeded(&policy, 0x55aa_1234, 3).unwrap());
+    let secondary: Vec<_> = state.as_ref().unwrap().secondary_words().collect();
+    assert_eq!(
+        primary_die(&policy, &mut state, 0),
+        Err(StateError::InvalidSides)
+    );
+    let before = state.clone();
+    // One-sided die still advances the primary stream once.
+    assert_eq!(primary_die(&policy, &mut state, 1), Ok(0));
+    assert_ne!(state, before);
+    let mut control = before;
+    integer(&policy, &mut control, 0, 1).unwrap();
+    assert_eq!(state, control);
+    // primary_range_real draws unconditionally even for equal bounds (no tolerance skip).
+    let before_range = state.clone();
+    let equal = primary_range_real(&policy, &mut state, 5.0, 5.0).unwrap();
+    assert_eq!(equal, 5.0);
+    assert_ne!(state, before_range);
+    let sample = primary_range_real(&policy, &mut state, 5.0, 10.0).unwrap();
+    assert!((5.0..10.0).contains(&sample), "{sample}");
+    assert_eq!(
+        state
+            .as_ref()
+            .unwrap()
+            .secondary_words()
+            .collect::<Vec<_>>(),
+        secondary
+    );
+}

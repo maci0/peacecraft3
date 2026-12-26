@@ -549,3 +549,49 @@ result feeds the XOR/rotation accumulator at `0x51c2a9..0x51c2b8`. The getter's
 copying relationship is visible at `0x5accd4..0x5accfc`; the semantic writer and
 origin of that record payload are not qualified here. Those are the next
 provenance boundary, rather than the primary seed-packing arithmetic.
+
+## Engine seed provenance and startup consumers (2026-12-27)
+
+Fresh native-code analysis of `Warcraft III.exe` `1.29.2.9231` (SHA-256
+`3f2ed0120d80578bf07e4423296dade1adfb959d59a2d20a7584224559570eed`) closes the
+previously open seed-input, startup-consumer, and secondary-channel questions
+(evidence label: `native-code`; runtime end-to-end map parity remains tracked
+separately):
+
+- **Per-slot input producer (`0x58d9bb` / `0x58f138` -> `0x51f450` / `0x51f730`):**
+  Calls `0x796c90` (`KERNEL32.dll!GetTickCount`) and serializes
+  `{ u32 tick_count, u32 race_pref }` via two `CDataStore::Put(u32)` (`0x45d0b0`)
+  calls into the NetPlayer 8-byte extra-data buffer (`+0x29=8`, `+0x2a=bytes`).
+- **Host accumulator (`0x51c10d..0x51c313`):** Initializes `acc = 0u32`; for
+  each active slot `1..=28` with two decoded `u32` words (`0x5acc80` +
+  `0x45c310` x2), updates `acc = (acc ^ word0).rotate_left(3)` (`0x51c2a9..0x51c2b8`).
+- **Fixed Random Seed branch (`0x51c924..0x51c959`):** Tests map/game flag
+  `[map_info+0x38] & 0x8000`; when set, passes the literal `'war3'`
+  (`0x77617233`) to both `0x9892a0` (primary) and `0x6647c0` -> `0x69a0d0`
+  (45 secondary streams `0..44`); otherwise passes `acc` to both without a
+  warmup draw.
+- **24-row player race resolution (`0x47ea50`):** For each slot `0..24`, forces
+  `(pref & 0x40) | 1` when `0x7fb2b0(&player[+0xf0]) != 0`, strips `0x40`
+  (`RACE_PREF_USER_SELECTABLE`), and when `(stripped & 0x20) != 0`
+  (`RACE_PREF_RANDOM`) draws once from `0x480dd0` and sets
+  `resolved_race = ((u64(draw) * 4) >> 32) + 1` (`1..=4`). Fixed preferences
+  map through the 5-entry table at `0xe6e5ac` (`0x1->1`, `0x2->2`, `0x4->4`,
+  `0x8->3`, `0x10->5`) without drawing.
+- **`CAbilityWander` (`0xbe6cb0` / `0xbe6fb0`):** Skips when `CAbilityMove`
+  has flag `(+0x20 >> 9) & 1 != 0`, when `(unit[+0x20] & 0x200) == 0`, or when
+  `(unit[+0x164] & 0x20000000) != 0 && unit[+0x40c] <= 0` (returning
+  `[0x10db058] = 0.01f` without drawing). Otherwise draws unconditionally from
+  primary via `0x991460(&out, &(hi - lo), primary) + lo` (`lo = 5.0f` from
+  `0x41dcb0`, `hi = 10.0f` from `0x41dca0`) and clamps with `max(dur, 0.01f)`.
+- **Secondary RNG 45-channel block (`0x699fd0` die, `0x69a030` real, `ch < 0x2d`):**
+  Direct calls span channels `2` (`CAbilityAttack` initial `0xd01c1` scan on
+  unit add, artillery, miss/evasion/curse/bash/crit), `3` (bash/crit), `4`
+  (Blizzard/RainOfFire), `8` (`CAbilityWander` target offset), `9`
+  (`CAbilityAttack` `ReactionDelay`), `11` (cargo drop/battlestations), `14`
+  (Dark Conversion), `16` (Rejuvenation), `18` (Monsoon/Starfall drain), `20`
+  (Rain of Chaos), `21` (Alarm), `22` (Death and Decay AoE), `23` (Balls of
+  Fire/Death and Decay/Flame Strike), `27` (Locust), `28` (Monsoon), `29`
+  (Stone Skin), `30` (Tornado Wander), `35` (`ChooseRandomItem` die), `36`
+  (`CAbilitySpellEffectBonus` orb), `37` (Creep Sleep), `38` (Phoenix Fire die),
+  `39` (Stampede die+real), `40` (Demolish/War Stomp), `41` (Cluster Rockets),
+  `42` (Volcano die+real), and `43` (Defend/MagicDefense/PassiveDefense).

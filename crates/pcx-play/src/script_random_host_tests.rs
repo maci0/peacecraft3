@@ -449,3 +449,88 @@ fn new_game_seed_precedes_draws_and_script_reseed_replaces_it() {
     );
     assert!(host.script_random_calls().unwrap().is_empty());
 }
+
+#[test]
+fn engine_seed_slots_race_resolution_and_wander_preserve_order_and_checkpoint() {
+    use crate::script_random::{
+        engine_seed::{EngineSeedPolicy, RaceResolutionPolicy, WanderDelayPolicy},
+        order::CallSite,
+    };
+    let policy = Arc::new(profile::fixture());
+    let seed_policy = EngineSeedPolicy::fixture();
+    let race_policy = RaceResolutionPolicy::fixture();
+    let wander_policy = WanderDelayPolicy::fixture();
+
+    let mut host = host(RANDOM, "")
+        .with_script_random(Arc::clone(&policy), 3)
+        .unwrap();
+    let chosen = host
+        .initialize_game_random_from_slots(&seed_policy, 0, &[0x1234_5678, 0x9abc_def0])
+        .unwrap();
+    assert_eq!(
+        chosen,
+        seed_policy.accumulate_slots(&[0x1234_5678, 0x9abc_def0])
+    );
+    assert_eq!(host.script_random_state().unwrap().primary_word(), chosen);
+
+    // Fixed Random Seed flag selects the fixed seed word directly.
+    let mut fixed_host = self::host(RANDOM, "")
+        .with_script_random(Arc::clone(&policy), 3)
+        .unwrap();
+    let fixed = fixed_host
+        .initialize_game_random_from_slots(&seed_policy, seed_policy.fixed_seed_flag(), &[0x42])
+        .unwrap();
+    assert_eq!(fixed, seed_policy.fixed_seed());
+    assert_eq!(
+        fixed_host.script_random_state().unwrap().primary_word(),
+        seed_policy.fixed_seed()
+    );
+
+    // Resolve mixed fixed and random player slots: only random slots draw.
+    let mut expected_sites = Vec::new();
+    for slot in 0u32..6 {
+        let (pref, force) = match slot {
+            0 => (0x01, false), // fixed Human
+            1 => (0x60, true),  // forced Human despite random flag
+            2 => (0x60, false), // random
+            3 => (0x08, false), // fixed Undead
+            4 => (0x20, false), // random
+            _ => (0x44, false), // fixed NightElf
+        };
+        let race = host
+            .resolve_player_slot_race(slot, pref, force, &race_policy)
+            .unwrap()
+            .unwrap();
+        match slot {
+            0 | 1 => assert_eq!(race, 1),
+            3 => assert_eq!(race, 3),
+            5 => assert_eq!(race, 4),
+            _ => {
+                assert!((1..=4).contains(&race));
+                expected_sites.push(CallSite::RaceResolution { slot });
+            }
+        }
+    }
+    // Wander draws record CallSite::Wander and stay inside [low, high).
+    for unit in 0u32..3 {
+        let delay = host.draw_random_wander(unit, &wander_policy).unwrap();
+        assert!((wander_policy.low()..wander_policy.high()).contains(&delay));
+        expected_sites.push(CallSite::Wander { unit });
+    }
+    let sites: Vec<_> = host
+        .script_random_calls()
+        .unwrap()
+        .iter()
+        .map(|r| r.site.clone())
+        .collect();
+    assert_eq!(sites, expected_sites);
+
+    // Checkpoint round-trip retains both startup CallSite variants and exact generator state.
+    let bytes = random_section(&host);
+    let mut restored = self::host(RANDOM, "")
+        .with_script_random(Arc::clone(&policy), 3)
+        .unwrap();
+    restore_random_section(&mut restored, &bytes).unwrap();
+    assert_eq!(restored.script_random_state(), host.script_random_state());
+    assert_eq!(restored.script_random_calls(), host.script_random_calls());
+}
