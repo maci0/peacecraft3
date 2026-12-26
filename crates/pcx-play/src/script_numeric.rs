@@ -534,6 +534,97 @@ impl RealOps for NumericPolicy {
     fn real_to_int(&self, value: f32) -> Result<i32, String> {
         real::truncate(value.to_bits()).map_err(|why| self.runtime_error(why))
     }
+    /// Native `S2R` (`Warcraft III.exe` 1.29.2.9231 `0x4a5870` -> `0x9a1760`):
+    /// optional sign without leading whitespace skipping, up to 9 significant
+    /// decimal digits, terminator on space/semicolon/tab/second dot/non-digit,
+    /// scaled by binary-exponentiated `10.0` (`0x9a1ca0`) and software division
+    /// or multiplication.
+    fn string_to_real(&self, bytes: &[u8]) -> Result<f32, String> {
+        let mut i = 0;
+        let sign: i32 = match bytes.get(i).copied() {
+            Some(b'-') => {
+                i += 1;
+                -1
+            }
+            Some(b'+') => {
+                i += 1;
+                1
+            }
+            _ => 1,
+        };
+        let mut mantissa: i32 = 0;
+        let mut sig_digits: i32 = 0;
+        let mut started_sig = false;
+        let mut scale_exp: i32 = 0;
+        let mut seen_dot = false;
+        let mut step: i32 = 0;
+
+        while let Some(&b) = bytes.get(i) {
+            i += 1;
+            if matches!(b, b' ' | b';' | b'\t') {
+                break;
+            }
+            if b.is_ascii_digit() {
+                let inc = if !started_sig && b == b'0' { 0 } else { 1 };
+                started_sig = inc != 0;
+                sig_digits = sig_digits.saturating_add(inc);
+                if sig_digits <= 9 {
+                    scale_exp = scale_exp
+                        .checked_add(step)
+                        .ok_or_else(|| self.runtime_error("S2R exponent overflow"))?;
+                    mantissa = mantissa * 10 + i32::from(b - b'0');
+                } else {
+                    if sig_digits == 10 {
+                        step -= 1;
+                    }
+                    scale_exp = scale_exp
+                        .checked_add(step)
+                        .ok_or_else(|| self.runtime_error("S2R exponent overflow"))?;
+                }
+            } else if b == b'.' && !seen_dot {
+                seen_dot = true;
+                step += 1;
+            } else {
+                break;
+            }
+        }
+
+        let signed = mantissa.wrapping_mul(sign);
+        let base = if signed == 0 {
+            0u32
+        } else {
+            real::from_i32(signed).map_err(|why| self.runtime_error(why))?
+        };
+        let pow10 = |exp: i32| -> Result<u32, real::MathError> {
+            let mut factor = 10.0f32.to_bits();
+            let mut acc = 1.0f32.to_bits();
+            let mut n = exp;
+            while n != 0 {
+                if (n & 1) != 0 {
+                    acc = real::mul(acc, factor)?;
+                }
+                n >>= 1;
+                if n != 0 {
+                    factor = real::mul(factor, factor)?;
+                }
+            }
+            Ok(acc)
+        };
+        let result = (|| -> Result<u32, real::MathError> {
+            if scale_exp >= 0 {
+                let divisor = pow10(scale_exp)?;
+                self.division(base, divisor)
+            } else {
+                let neg_exp = scale_exp
+                    .checked_neg()
+                    .ok_or(real::MathError::Unsupported)?;
+                let multiplier = pow10(neg_exp)?;
+                real::mul(base, multiplier)
+            }
+        })()
+        .map_err(|why| self.runtime_error(why))?;
+        Ok(f32::from_bits(result))
+    }
     fn binary(&self, op: BinOp, left: f32, right: f32) -> Result<Value, String> {
         let checked = |value| real::from_f32(value).map_err(|why| self.runtime_error(why));
         let (left_bits, right_bits) = (checked(left)?, checked(right)?);

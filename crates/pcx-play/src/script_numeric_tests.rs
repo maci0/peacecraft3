@@ -354,3 +354,99 @@ fn object_authority_survives_both_localization_wrappers_and_vm_calls() {
         pcx_script::Exec::Finished(Value::Bool(true))
     );
 }
+
+#[test]
+fn s2r_matches_native_decimal_parser_and_runs_through_object_host() {
+    let p = policy();
+    // Exact integers (scale_exp == 0 -> division by 1.0f = identity in this table).
+    assert_eq!(p.string_to_real(b"0").unwrap().to_bits(), 0);
+    assert_eq!(p.string_to_real(b"-0").unwrap().to_bits(), 0);
+    assert_eq!(p.string_to_real(b"-0.0").unwrap().to_bits(), 0);
+    assert_eq!(p.string_to_real(b"42").unwrap(), 42.0);
+    assert_eq!(p.string_to_real(b"-42").unwrap(), -42.0);
+    assert_eq!(p.string_to_real(b"+42").unwrap(), 42.0);
+    // Leading whitespace is NOT skipped (stops immediately at ' ' or '\t').
+    assert_eq!(p.string_to_real(b" 42").unwrap(), 0.0);
+    assert_eq!(p.string_to_real(b"\t42").unwrap(), 0.0);
+    assert_eq!(p.string_to_real(b";42").unwrap(), 0.0);
+    // Terminators: space, tab, semicolon, second dot, exponent letter, non-digit.
+    for sample in [
+        &b"42;99"[..],
+        b"42 99",
+        b"42\t99",
+        b"42abc",
+        b"42e3",
+        b"42..5",
+    ] {
+        assert_eq!(
+            p.string_to_real(sample).unwrap(),
+            42.0,
+            "sample={:?}",
+            std::str::from_utf8(sample)
+        );
+    }
+    // Equal-operand division shortcut: "1.0" -> 10.0 / 10.0 == 1.0.
+    assert_eq!(p.string_to_real(b"1.0").unwrap(), 1.0);
+    // Fractional scaling uses the admitted reciprocal table (1/10 -> 0.125 in this synthetic table).
+    assert_eq!(p.string_to_real(b"0.1").unwrap(), 0.125);
+    assert_eq!(p.string_to_real(b"1.5").unwrap(), 1.875);
+    assert_eq!(p.string_to_real(b"-1.5").unwrap(), -1.875);
+    assert_eq!(p.string_to_real(b"1.5.9").unwrap(), 1.875);
+    // Past 9 significant digits: 10th digit scales exponent instead of overflowing mantissa.
+    assert_eq!(p.string_to_real(b"1000000000").unwrap(), 1_000_000_000.0);
+    assert_eq!(p.string_to_real(b"1234567899.5").unwrap(), 1_234_567_890.0);
+    // Leading zeros do not consume the 9-significant-digit budget.
+    assert_eq!(p.string_to_real(b"000000000000042").unwrap(), 42.0);
+    // Overflowing exponent refuses explicitly instead of producing infinity.
+    let huge = format!("1{}", "0".repeat(50));
+    assert!(p.string_to_real(huge.as_bytes()).is_err());
+
+    // End-to-end VM execution through ObjectHost::with_script_numeric.
+    let source = b"type agent extends handle\ntype timer extends agent\nnative CreateTimer takes nothing returns timer\nnative DestroyTimer takes timer t returns nothing\nnative S2R takes string s returns real\n";
+    let map = b"function run takes string s returns real\nreturn S2R(s)\nendfunction\n";
+    let scripts = Arc::new(
+        MapScripts::compile(
+            AssetIdentity {
+                edition: "synthetic".into(),
+                version: "fixture".into(),
+                source: "fixture:s2r".into(),
+            },
+            ScriptAsset {
+                label: "common",
+                bytes: source,
+            },
+            ScriptAsset {
+                label: "blizzard",
+                bytes: b"// fixture",
+            },
+            ScriptAsset {
+                label: "map",
+                bytes: map,
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    let host = ObjectHost::checked(
+        EnumHost::checked_selected(
+            scripts.shared_program(),
+            "fixture:s2r",
+            &[],
+            Limits {
+                max_handles: 4,
+                admission_steps: 4,
+                expression_depth: 16,
+                expression_work: 32,
+            },
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .with_script_numeric(policy());
+    let mut vm = scripts.vm(host);
+    assert_eq!(
+        vm.call("run", &[Value::Str("1.5".into())]).unwrap(),
+        Value::Real(1.875)
+    );
+    assert_eq!(vm.call("run", &[Value::Null]).unwrap(), Value::Real(0.0));
+}
