@@ -1151,3 +1151,126 @@ endfunction
     assert_eq!(vm.call("recover", &[]).unwrap(), Value::Bool(true));
     assert_eq!(vm.host().retained_trigger_conditions().unwrap(), 0);
 }
+
+#[test]
+fn trigger_counts_reset_wait_on_sleeps_and_execute_func_match_native_semantics() {
+    let common = format!(
+        "{COMMON}{CONDITION_EDIT_COMMON}\
+native TriggerExecute takes trigger t returns nothing
+native ResetTrigger takes trigger t returns nothing
+native TriggerWaitOnSleeps takes trigger t, boolean flag returns nothing
+native IsTriggerWaitOnSleeps takes trigger t returns boolean
+constant native GetTriggerEvalCount takes trigger t returns integer
+constant native GetTriggerExecCount takes trigger t returns integer
+native ExecuteFunc takes string funcName returns nothing
+"
+    );
+    let map = r#"
+globals
+trigger T = null
+integer ran = 0
+integer exec_hits = 0
+boolean wait_default = true
+boolean wait_after_set = false
+integer eval_after_evaluate = -1
+integer exec_after_evaluate = -1
+integer eval_after_execute = -1
+integer exec_after_execute = -1
+integer eval_after_reset = -1
+integer exec_after_reset = -1
+endglobals
+function cond takes nothing returns boolean
+return true
+endfunction
+function act takes nothing returns nothing
+set ran = ran + 1
+endfunction
+function target takes nothing returns nothing
+set exec_hits = exec_hits + 10
+endfunction
+function needs_arg takes integer x returns nothing
+set exec_hits = exec_hits + x
+endfunction
+function drive takes nothing returns nothing
+set T = CreateTrigger()
+call TriggerAddCondition(T, Condition(function cond))
+call TriggerAddAction(T, function act)
+set wait_default = IsTriggerWaitOnSleeps(T)
+call TriggerWaitOnSleeps(T, true)
+set wait_after_set = IsTriggerWaitOnSleeps(T)
+call TriggerEvaluate(T)
+set eval_after_evaluate = GetTriggerEvalCount(T)
+set exec_after_evaluate = GetTriggerExecCount(T)
+call TriggerExecute(T)
+set eval_after_execute = GetTriggerEvalCount(T)
+set exec_after_execute = GetTriggerExecCount(T)
+call ResetTrigger(T)
+set eval_after_reset = GetTriggerEvalCount(T)
+set exec_after_reset = GetTriggerExecCount(T)
+call ExecuteFunc(null)
+call ExecuteFunc("")
+call ExecuteFunc("NoSuchFunction")
+call ExecuteFunc("target")
+endfunction
+function bad_exec takes nothing returns nothing
+call ExecuteFunc("needs_arg")
+endfunction
+"#;
+    let h = host_map(&common, map, 32, 0)
+        .with_conditions(super::ConditionBudget { max_records: 2 })
+        .unwrap()
+        .with_trigger_conditions(2)
+        .unwrap()
+        .with_trigger_runtime(input(0))
+        .unwrap();
+    let program = Arc::clone(&h.inner().program);
+    let mut vm = pcx_script::OwnedVm::new_owned(program, h);
+    vm.init_globals().unwrap();
+    vm.call("drive", &[]).unwrap();
+    // Native CTrigger ctor initializes wait_on_sleeps = false (0x4f9862).
+    assert_eq!(vm.global("wait_default"), Value::Bool(false));
+    assert_eq!(vm.global("wait_after_set"), Value::Bool(true));
+    // TriggerEvaluate does NOT increment eval_count (0x4ad210 -> 0x4fac80 -> 0x4fa710).
+    assert_eq!(vm.global("eval_after_evaluate"), Value::Int(0));
+    assert_eq!(vm.global("exec_after_evaluate"), Value::Int(0));
+    // TriggerExecute increments BOTH eval_count and exec_count (0x4fb240 / 0x4fb248).
+    assert_eq!(vm.global("eval_after_execute"), Value::Int(1));
+    assert_eq!(vm.global("exec_after_execute"), Value::Int(1));
+    assert_eq!(vm.global("ran"), Value::Int(1));
+    // ResetTrigger zeroes both counts (0x4a5590).
+    assert_eq!(vm.global("eval_after_reset"), Value::Int(0));
+    assert_eq!(vm.global("exec_after_reset"), Value::Int(0));
+    // ExecuteFunc ignores null/empty/unknown and runs loaded zero-arg target.
+    assert_eq!(vm.global("exec_hits"), Value::Int(10));
+    // Null trigger queries return 0 / false and setters are no-ops.
+    assert_eq!(
+        vm.host()
+            .native("GetTriggerEvalCount", &[Value::Null])
+            .unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        vm.host()
+            .native("GetTriggerExecCount", &[Value::Null])
+            .unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        vm.host()
+            .native("IsTriggerWaitOnSleeps", &[Value::Null])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        vm.host().native("ResetTrigger", &[Value::Null]).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        vm.host()
+            .native("TriggerWaitOnSleeps", &[Value::Null, Value::Bool(true)])
+            .unwrap(),
+        Value::Null
+    );
+    // ExecuteFunc refuses a function that takes parameters.
+    assert!(vm.call("bad_exec", &[]).is_err());
+}

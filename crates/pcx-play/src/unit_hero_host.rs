@@ -1505,6 +1505,7 @@ impl ObjectHost {
                 Entry::DeadTrigger
                 | Entry::Trigger {
                     enabled: Some(false),
+                    ..
                 } => continue,
                 Entry::Trigger { .. } => {}
                 _ => return Err(self.inner.error(name, Failure::WrongFamily)),

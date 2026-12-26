@@ -132,20 +132,13 @@ impl ObjectHost {
                 return Err(fail(Failure::Source));
             }
         }
-        for (native, result) in [
-            ("TriggerEvaluate", "boolean"),
-            ("TriggerExecute", "nothing"),
+        for (native, params, result) in [
+            ("TriggerEvaluate", &["trigger"][..], "boolean"),
+            ("TriggerExecute", &["trigger"][..], "nothing"),
+            ("ExecuteFunc", &["string"][..], "nothing"),
         ] {
             if self.inner.program.natives().get(native).is_some() {
-                Self::contract_in(
-                    &self.inner,
-                    native,
-                    &["trigger"],
-                    result,
-                    false,
-                    None,
-                    false,
-                )?;
+                Self::contract_in(&self.inner, native, params, result, false, None, false)?;
                 if self
                     .inner
                     .program
@@ -383,6 +376,8 @@ impl ObjectHost {
         }
         state.active = Some(record.trigger);
         state.event_context = Some(state.event);
+        let trigger = record.trigger;
+        self.record_trigger_eval(trigger);
         Ok(true)
     }
 
@@ -398,6 +393,46 @@ impl ObjectHost {
         name: &str,
         args: &[Value],
     ) -> Result<Option<pcx_script::ScriptCall>, Error> {
+        if name == "ExecuteFunc" && self.trigger_runtime.is_some() {
+            if self.inner.program.natives().get(name).is_none() {
+                return Ok(None);
+            }
+            let [arg] = args else {
+                return Err(self
+                    .inner
+                    .error(name, Failure::TriggerState("expected one function name")));
+            };
+            // Matches `Warcraft III.exe` 1.29.2.9231 `0x490140`: raw C-string lookup
+            // via `0x469010` without trigger-table expansion; null, empty, or unknown
+            // function names are a no-op; loaded functions run on a new thread.
+            let bytes = match arg {
+                Value::Null => return Ok(Some(pcx_script::ScriptCall::Return(Value::Null))),
+                Value::Str(text) => pcx_script::text::native_c_bytes(text.as_bytes()),
+                _ => {
+                    return Err(self
+                        .inner
+                        .error(name, Failure::TriggerState("expected one function name")));
+                }
+            };
+            if bytes.is_empty() {
+                return Ok(Some(pcx_script::ScriptCall::Return(Value::Null)));
+            }
+            let Ok(callee) = std::str::from_utf8(bytes) else {
+                return Ok(Some(pcx_script::ScriptCall::Return(Value::Null)));
+            };
+            let Some(id) = self.inner.program.function_id(callee) else {
+                return Ok(Some(pcx_script::ScriptCall::Return(Value::Null)));
+            };
+            let function = &self.inner.program.functions()[id.index()];
+            if !function.params.is_empty() {
+                return Err(self.inner.error(
+                    name,
+                    Failure::TriggerState("ExecuteFunc target must take nothing"),
+                ));
+            }
+            self.enter_spawned_thread();
+            return Ok(Some(pcx_script::ScriptCall::Spawn(vec![id])));
+        }
         if !matches!(name, "TriggerEvaluate" | "TriggerExecute") || self.trigger_runtime.is_none() {
             return Ok(None);
         }
@@ -412,6 +447,10 @@ impl ObjectHost {
         // Explicit calls validate identity but do not depend on automatic-event enablement.
         self.trigger_enabled(*trigger)?;
         if name == "TriggerExecute" {
+            // Native `CTrigger::Execute` (`0x4fb240`/`0x4fb248`) increments both counters
+            // before running the action list.
+            self.record_trigger_eval(*trigger);
+            self.record_trigger_exec(*trigger);
             let callbacks = self.trigger_actions(*trigger, name)?;
             if callbacks.is_empty() {
                 return Ok(Some(pcx_script::ScriptCall::Return(Value::Null)));

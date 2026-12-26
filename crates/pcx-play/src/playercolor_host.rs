@@ -343,6 +343,9 @@ enum Entry {
     /// Trigger identity, with no enabled default unless a runtime input supplies it.
     Trigger {
         enabled: Option<bool>,
+        eval_count: i32,
+        exec_count: i32,
+        wait_on_sleeps: bool,
     },
     DeadTrigger,
     DeadBoolExpr,
