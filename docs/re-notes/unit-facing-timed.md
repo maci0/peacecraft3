@@ -431,8 +431,17 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   - Once facing enters `AttackHalfAngle`, `0xb1db6e` calls `0x68ae00`
     (`0x8023e` `EVENT_UNIT_ATTACKED`) and `0xb1dba6` calls `0xb23750` to arm
     the cooldown (`0xd01b0`) and damage-point (`0xd01b1`) timers.
-- `CAbilityAttack` acquisition cadence and reaction delay (`0xb191e0` initial
-  `0xd01c1` `0.5 * SecondaryReal(ch=2)`, `0xb1c4f0` fixed `0.5s`/`1.0s`
-  reschedule, `0xd0163` -> `0xb25220` `Misc/ReactionDelay * SecondaryReal(ch=9)`
-  -> `0xd01af` -> `0xb226f0`) remain wired in the follow-up slice once the
-  shared `AttackTimingRules` and secondary-RNG host APIs land on `main`.
+- `CAbilityAttack` acquisition cadence, reaction delay, range motion buffer,
+  and acquire-range floor are now decoded from the reviewed image in
+  `attack_timing_rules.rs` (zero hard-coded constants):
+  - `0x4166c6` -> `0x11b4c70` (`0.5s` idle `0xd01c1` scan period),
+  - `0x416700` -> `0x11b4c80` (`1.0s` engaged `0xd01c1` scan period),
+  - `0xb235d6` / `0xb22c54` -> `0x10db058` (`0.01s` idle rearm delay),
+  - `0x416710` / `0xb1d8e7` -> `0x11b4c68` (`100.0` mid-swing range buffer),
+  - `0x401640` / `0x69c950` -> `0x112d80c` (`50.0` `SetUnitAcquireRange` lower bound),
+  - `0xb192a7` -> secondary RNG channel `2` (`0x69a030`) for initial `0xd01c1` jitter,
+  - `0xb2524f` -> secondary RNG channel `9` (`0x69a030`) for `0xd0163` -> `0xd01af` `Misc/ReactionDelay`,
+  - `0xb20dc0..0xb20e15` -> `0xb204e0` / `0x67eca0`: effective acquire range uses
+    `current_acquire` (`[atk+0x248]`), clamped down to `weapon.range` whenever
+    `!CanMove(1, 0)` (immobile units/towers).
+  Explicit `IssueTargetOrder("attack")` skips `0xd0163` / `ReactionDelay`.
