@@ -4,8 +4,8 @@
 //!
 //! Matching unit: owned by the researching player, with the upgrade in its type's `UnitBalance`
 //! `upgrades` list (`0x694230`). Pools are written only after every unit projected.
+use super::super::unit_activity::balance_real;
 use super::current_research::definition_upgrade_codes;
-use super::unit_activity::balance_real;
 use super::{Entry, Error, Failure, ObjectHost};
 use crate::playercolor_host::{ExecutedUnit, Vitals};
 use crate::upgrade_effects::{
