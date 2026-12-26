@@ -372,6 +372,48 @@ impl HeroVitals {
     }
 }
 
+/// Attack facing half-angle and auto-acquisition reaction delay
+/// (`Misc/AttackHalfAngle`, `Misc/ReactionDelay`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttackTimingRules {
+    pub attack_half_angle: f32,
+    pub reaction_delay: f32,
+}
+
+impl AttackTimingRules {
+    pub fn read(profiles: &[(&str, &[u8])], max_bytes: usize) -> Result<Self, String> {
+        let (attack_half_angle, reaction_delay) = attack_timing_scalars(profiles, max_bytes)?;
+        let non_negative = |value: Option<f32>, key: &str| {
+            value
+                .filter(|v| *v >= 0.0)
+                .ok_or_else(|| format!("missing or negative Misc/{key}"))
+        };
+        Ok(Self {
+            attack_half_angle: non_negative(attack_half_angle, "AttackHalfAngle")?,
+            reaction_delay: non_negative(reaction_delay, "ReactionDelay")?,
+        })
+    }
+}
+
+/// Optional `[Misc]` attack-timing scalars (`AttackHalfAngle`, `ReactionDelay`).
+/// Absent keys remain `None`; present values must be finite and non-negative.
+pub fn attack_timing_scalars(
+    profiles: &[(&str, &[u8])],
+    max_bytes: usize,
+) -> Result<(Option<f32>, Option<f32>), String> {
+    let ([half_angle, reaction_delay], _) =
+        misc_scalars(profiles, ["AttackHalfAngle", "ReactionDelay"], max_bytes)?;
+    for (value, key) in [
+        (half_angle, "AttackHalfAngle"),
+        (reaction_delay, "ReactionDelay"),
+    ] {
+        if value.is_some_and(|v| v < 0.0) {
+            return Err(format!("Misc/{key} is negative"));
+        }
+    }
+    Ok((half_angle, reaction_delay))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,5 +555,33 @@ mod tests {
         assert!(HeroVitals::read(&[("bad", b"[Misc]\nIntManaBonus=1\n")], 256).is_err());
         let no_regen = b"[Misc]\nStrHitPointBonus=7\nIntManaBonus=3.5\n";
         assert!(HeroVitals::read(&[("stock", no_regen)], 256).is_err());
+    }
+
+    #[test]
+    fn attack_timing_rules_read_and_override_optional_and_required_scalars() {
+        let base = b"[Misc]\nAttackHalfAngle=0.5\nReactionDelay=0.25\n";
+        let map = b"[Misc]\nReactionDelay=0.125\n";
+        let rules = AttackTimingRules::read(&[("stock", base), ("map", map)], 256).unwrap();
+        assert_eq!(
+            (rules.attack_half_angle, rules.reaction_delay),
+            (0.5, 0.125)
+        );
+        assert_eq!(
+            attack_timing_scalars(&[("only", b"[Misc]\nAttackHalfAngle=0\n")], 256).unwrap(),
+            (Some(0.0), None)
+        );
+        assert_eq!(
+            attack_timing_scalars(&[("empty", b"[Misc]\n")], 256).unwrap(),
+            (None, None)
+        );
+        for invalid in [
+            "[Misc]\nAttackHalfAngle=-0.1\nReactionDelay=0.25\n",
+            "[Misc]\nAttackHalfAngle=0.5\nReactionDelay=-0.25\n",
+            "[Misc]\nAttackHalfAngle=NaN\nReactionDelay=0.25\n",
+            "[Misc]\nAttackHalfAngle=0.5\n",
+            "[Misc]\nReactionDelay=0.25\n",
+        ] {
+            assert!(AttackTimingRules::read(&[("bad", invalid.as_bytes())], 256).is_err());
+        }
     }
 }
