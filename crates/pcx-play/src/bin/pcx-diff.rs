@@ -19,9 +19,13 @@ fn run() {
         .is_some_and(|arg| matches!(arg.as_str(), "-h" | "--help" | "help"))
     {
         println!(
-            "usage: pcx-diff <left.trace> <right.trace> | pcx-diff minimize <left.rpl> <right.rpl> <original-seed> <max-oracles> <max-inspections> [candidate-seed ...]"
+            "usage: pcx-diff <left.trace> <right.trace> | pcx-diff side-by-side <left.trace> <right.trace> [--format text|json] [--max-ticks <N>] [--only-diffs] | pcx-diff minimize <left.rpl> <right.rpl> <original-seed> <max-oracles> <max-inspections> [candidate-seed ...]"
         );
         return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "side-by-side") {
+        let code = run_side_by_side(&args[2..]);
+        std::process::exit(code);
     }
     if args.get(1).is_some_and(|arg| arg == "minimize") {
         match minimize(&args[2..]) {
@@ -58,6 +62,117 @@ fn run() {
             std::process::exit(1);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_side_by_side_args(
+    args: &[String],
+) -> Result<(String, String, OutputFormat, pcx_play::SideBySideOptions), String> {
+    const USAGE: &str = "usage: pcx-diff side-by-side <left.trace> <right.trace> [--format text|json] [--max-ticks <N>] [--only-diffs]";
+    let mut format = OutputFormat::Text;
+    let mut options = pcx_play::SideBySideOptions::default();
+    let mut positionals: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--only-diffs" {
+            options.only_diffs = true;
+            i += 1;
+        } else if arg == "--format" {
+            let value = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for --format\n{USAGE}"))?;
+            format = parse_format(value)?;
+            i += 2;
+        } else if let Some(value) = arg.strip_prefix("--format=") {
+            format = parse_format(value)?;
+            i += 1;
+        } else if arg == "--max-ticks" {
+            let value = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for --max-ticks\n{USAGE}"))?;
+            options.max_ticks = parse_max_ticks(value)?;
+            i += 2;
+        } else if let Some(value) = arg.strip_prefix("--max-ticks=") {
+            options.max_ticks = parse_max_ticks(value)?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option {arg:?}\n{USAGE}"));
+        } else {
+            positionals.push(arg.to_string());
+            i += 1;
+        }
+    }
+    if positionals.len() != 2 {
+        return Err(USAGE.to_string());
+    }
+    let right = positionals.pop().expect("len == 2");
+    let left = positionals.pop().expect("len == 2");
+    Ok((left, right, format, options))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_format(value: &str) -> Result<OutputFormat, String> {
+    match value {
+        "text" => Ok(OutputFormat::Text),
+        "json" => Ok(OutputFormat::Json),
+        _ => Err(format!(
+            "unsupported --format {value:?} (expected text or json)"
+        )),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_max_ticks(value: &str) -> Result<usize, String> {
+    let parsed = value
+        .parse::<usize>()
+        .map_err(|_| format!("invalid --max-ticks {value:?}"))?;
+    if parsed == 0 || parsed > pcx_play::HARD_MAX_TICKS {
+        return Err(format!(
+            "--max-ticks must be between 1 and {} (got {parsed})",
+            pcx_play::HARD_MAX_TICKS
+        ));
+    }
+    Ok(parsed)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_side_by_side(args: &[String]) -> i32 {
+    let (left_path, right_path, format, options) = match parse_side_by_side_args(args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("pcx-diff: {error}");
+            return 2;
+        }
+    };
+    let left = load(&left_path);
+    let right = load(&right_path);
+    let report = match (&left, &right) {
+        (Loaded::Units(left), Loaded::Units(right)) => pcx_play::side_by_side(left, right, options),
+        (Loaded::Script(left), Loaded::Script(right)) => {
+            pcx_play::script_trace::side_by_side_script(left, right, options)
+        }
+        _ => {
+            eprintln!("pcx-diff: cannot compare unit-state and script-execution trace schemas");
+            return 2;
+        }
+    };
+    match format {
+        OutputFormat::Text => print!("{}", report.to_text()),
+        OutputFormat::Json => {
+            let rendered = serde_json::to_string_pretty(&report.to_json())
+                .expect("side-by-side report serializes");
+            println!("{rendered}");
+        }
+    }
+    if report.identical { 0 } else { 1 }
 }
 
 /// Bound on one input file; traces and scenarios are far below it.

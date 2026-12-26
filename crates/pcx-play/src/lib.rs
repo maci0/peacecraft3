@@ -168,7 +168,10 @@ pub mod upgrade_effects;
 pub mod upgrade_research;
 pub use map_scripts_import::{MapScriptBudget, MapScriptImportError, import_map_scripts};
 
-pub use diff::{Divergence, first_divergence};
+pub use diff::{
+    DEFAULT_MAX_TICKS, Divergence, FieldDiff, HARD_MAX_TICKS, SideBySideOptions, SideBySideReport,
+    SideBySideRow, TickStatus, first_divergence, side_by_side,
+};
 pub use runner::{RunError, run};
 pub use scenario::{
     RunConfig, Scenario, ScheduledAction, ScriptedAction, SpawnSpec, smoke, smoke_config,

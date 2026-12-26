@@ -246,3 +246,167 @@ fn minimize_cli_preserves_oracle_errors_and_rejects_bad_budgets() {
         assert!(output.stdout.is_empty());
     }
 }
+
+fn side_by_side_cmd(args: &[&str]) -> (String, String, i32) {
+    let output = Command::new(env!("CARGO_BIN_EXE_pcx-diff"))
+        .arg("side-by-side")
+        .args(args)
+        .output()
+        .expect("pcx-diff side-by-side must run");
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code().expect("pcx-diff must exit"),
+    )
+}
+
+#[test]
+fn side_by_side_cli_covers_json_text_diffs_unequal_lengths_and_limits() {
+    let base = run(&smoke(), &smoke_config()).unwrap();
+    let mut diverged = base.clone();
+    diverged.ticks[1].units[0].x += 7;
+    diverged.ticks.pop();
+    diverged.header.tick_count = diverged.ticks.len() as u64;
+
+    let mut header_only = base.clone();
+    header_only.header.asset_mode = AssetMode::Hd;
+
+    let base_path = write_trace("sbs-base.trace", &base.encode());
+    let div_path = write_trace("sbs-div.trace", &diverged.encode());
+    let hdr_path = write_trace("sbs-hdr.trace", &header_only.encode());
+    let b_s = base_path.to_str().unwrap();
+    let d_s = div_path.to_str().unwrap();
+    let h_s = hdr_path.to_str().unwrap();
+
+    // Help goes to stdout with exit 0 and empty stderr.
+    let help = Command::new(env!("CARGO_BIN_EXE_pcx-diff"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(help.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("side-by-side"));
+
+    // Identical unit-state JSON (exit 0).
+    let (stdout, stderr, code) = side_by_side_cmd(&[b_s, b_s, "--format", "json"]);
+    assert_eq!(code, 0);
+    assert_eq!(stderr, "");
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["schema"], "unit-state");
+    assert_eq!(json["identical"], true);
+    assert_eq!(json["header_diffs"], serde_json::json!([]));
+    assert!(json["first_divergence"].is_null());
+    assert_eq!(json["total_ticks"], base.ticks.len() as u64);
+    assert_eq!(json["compared_ticks"], base.ticks.len() as u64);
+    assert_eq!(json["matching_ticks"], base.ticks.len() as u64);
+    assert_eq!(json["diverging_ticks"], 0);
+    assert_eq!(json["truncated"], false);
+    assert_eq!(json["rows"].as_array().unwrap().len(), base.ticks.len());
+
+    // Header-only divergence (exit 1, first_divergence.tick == null).
+    let (stdout, stderr, code) = side_by_side_cmd(&[b_s, h_s, "--format=json", "--only-diffs"]);
+    assert_eq!(code, 1);
+    assert_eq!(stderr, "");
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["identical"], false);
+    assert_eq!(json["header_diffs"][0]["field"], "asset-mode");
+    assert!(json["first_divergence"]["tick"].is_null());
+    assert_eq!(json["rows"], serde_json::json!([]));
+
+    // Diverging + unequal length + text format (exit 1).
+    let (stdout, stderr, code) = side_by_side_cmd(&[b_s, d_s, "--only-diffs"]);
+    assert_eq!(code, 1);
+    assert_eq!(stderr, "");
+    assert!(stdout.contains("status=diverged"), "{stdout}");
+    assert!(stdout.contains("left_only"), "{stdout}");
+    assert!(stdout.contains("unit[0].x"), "{stdout}");
+
+    // Right-longer (`right_only`) + `--max-ticks` truncation (exit 1).
+    let (stdout, stderr, code) = side_by_side_cmd(&[
+        d_s,
+        b_s,
+        "--format",
+        "json",
+        "--only-diffs",
+        "--max-ticks",
+        "1",
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(stderr, "");
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["truncated"], true);
+    assert_eq!(json["total_ticks"], base.ticks.len() as u64);
+    assert_eq!(json["diverging_ticks"], 2);
+    assert_eq!(json["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(json["rows"][0]["tick"], 1);
+    assert_eq!(json["rows"][0]["status"], "diverge");
+
+    // Full right-longer JSON includes `right_only`.
+    let (stdout, stderr, code) = side_by_side_cmd(&[d_s, b_s, "--format", "json"]);
+    assert_eq!(code, 1);
+    assert_eq!(stderr, "");
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        json["rows"].as_array().unwrap().last().unwrap()["status"],
+        "right_only"
+    );
+    assert!(json["rows"].as_array().unwrap().last().unwrap()["left"].is_null());
+
+    // Script-execution traces (exit 0 and exit 1) + incompatible schema (exit 2).
+    use pcx_play::campaign::{ChapterTrace, NativeRecord};
+    use pcx_play::scripts::AssetIdentity;
+    use pcx_script::Value;
+    let script_a = ChapterTrace {
+        chapter: "synthetic".into(),
+        identity: AssetIdentity {
+            edition: "synthetic".into(),
+            version: "fixture".into(),
+            source: "memory".into(),
+        },
+        sources: Vec::new(),
+        ticks: 2,
+        calls: Vec::new(),
+        natives: vec![NativeRecord {
+            sequence: 0,
+            tick: Some(1),
+            name: "Probe".into(),
+            args: Vec::new(),
+            result: Value::Int(1),
+        }],
+        gates: Vec::new(),
+    };
+    let mut script_b = script_a.clone();
+    script_b.natives[0].result = Value::Int(2);
+    let sa_path = write_trace("sbs-script-a.trace", &script_a.encode());
+    let sb_path = write_trace("sbs-script-b.trace", &script_b.encode());
+    let sa = sa_path.to_str().unwrap();
+    let sb = sb_path.to_str().unwrap();
+
+    let (stdout, stderr, code) = side_by_side_cmd(&[sa, sb, "--format", "json"]);
+    assert_eq!(code, 1);
+    assert_eq!(stderr, "");
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["schema"], "script-execution");
+    assert_eq!(json["first_divergence"]["tick"], 1);
+    assert_eq!(json["rows"][0]["status"], "match");
+    assert_eq!(json["rows"][1]["status"], "diverge");
+
+    let (stdout, stderr, code) = side_by_side_cmd(&[sa, b_s, "--format", "json"]);
+    assert_eq!(code, 2);
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("trace schemas"));
+
+    // Invalid flags / limits refuse with exit 2 and empty stdout.
+    for bad in [
+        vec![b_s, b_s, "--max-ticks", "0"],
+        vec![b_s, b_s, "--max-ticks", "100001"],
+        vec![b_s, b_s, "--format", "xml"],
+        vec![b_s, b_s, "--unknown-flag"],
+        vec![b_s],
+    ] {
+        let (stdout, stderr, code) = side_by_side_cmd(&bad);
+        assert_eq!(code, 2, "args={bad:?}");
+        assert!(stdout.is_empty(), "args={bad:?}");
+        assert!(!stderr.is_empty(), "args={bad:?}");
+    }
+}
