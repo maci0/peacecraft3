@@ -35,7 +35,10 @@ pub enum Charges {
 pub struct Cooldown {
     pub group: String,
     pub seconds: f64,
-    /// `ignoreCD`: the item is not refused while its group is cooling down.
+    /// `ignoreCD`: native `0x6c5cd0` replaces the item's own cooldown duration with `0.0` at
+    /// `0xb2d244`/`0xb4aa22`, so using it does not start a cooldown on itself or its `cooldownID`
+    /// group. Another non-`ignoreCD` item in the same group still starts a cooldown on all held
+    /// items sharing `cooldownID` (`0xb47070` -> `0x6c6ba0`).
     pub ignores_wait: bool,
 }
 
