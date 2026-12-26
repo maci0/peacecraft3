@@ -222,6 +222,7 @@ enum Entry {
     },
     Force {
         members: Vec<HandleId>,
+        live: bool,
     },
     Symbolic {
         kind: String,
@@ -876,7 +877,7 @@ impl EnumHost {
             | Entry::RegisteredVariableEvent { .. } => "event",
             Entry::TriggerAction { .. } | Entry::DeadTriggerAction => "triggeraction",
             Entry::TriggerCondition(_) | Entry::DeadTriggerCondition => "triggercondition",
-            Entry::Force { .. } => self
+            Entry::Force { live: true, .. } => self
                 .program
                 .natives()
                 .get("CreateForce")
@@ -884,6 +885,7 @@ impl EnumHost {
                 .ret
                 .kind
                 .name(),
+            Entry::Force { live: false, .. } => return Err(self.error("arena", Failure::Identity)),
             Entry::Filter { .. } => self
                 .program
                 .natives()

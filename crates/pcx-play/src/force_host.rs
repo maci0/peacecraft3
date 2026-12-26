@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 const FOR_FORCE: &str = "ForForce";
 const ENUM_PLAYER: &str = "GetEnumPlayer";
+const REMOVE_PLAYER: &str = "ForceRemovePlayer";
+const CLEAR: &str = "ForceClear";
+const DESTROY: &str = "DestroyForce";
 /// Caller limits independent of the shared identity cap.
 #[derive(Clone, Copy, Debug)]
 pub struct ForceBudget {
@@ -80,6 +83,15 @@ impl ObjectHost {
                 Some("force"),
             ),
             (ENUM_PLAYER, &[][..], "player", true, None),
+            (
+                REMOVE_PLAYER,
+                &["force", "player"][..],
+                "nothing",
+                false,
+                Some("force"),
+            ),
+            (CLEAR, &["force"][..], "nothing", false, Some("force")),
+            (DESTROY, &["force"][..], "nothing", false, Some("force")),
         ] {
             if self.inner.program.natives().get(name).is_none() {
                 continue;
@@ -267,7 +279,13 @@ impl ObjectHost {
             .entry(id)
             .map_err(|e| self.inner.error("CreateForce", e.failure))?
         {
-            Entry::Force { members } => Ok(members),
+            Entry::Force {
+                members,
+                live: true,
+            } => Ok(members),
+            Entry::Force { live: false, .. } => {
+                Err(self.inner.error("CreateForce", Failure::Identity))
+            }
             _ => Err(self.inner.error("CreateForce", Failure::WrongFamily)),
         }
     }
@@ -280,6 +298,15 @@ impl ObjectHost {
         match name {
             "CreateForce" => Some(self.create_force(args)),
             "ForceAddPlayer" => Some(self.force_add_player(args)),
+            REMOVE_PLAYER if self.inner.program.natives().get(name).is_some() => {
+                Some(self.force_remove_player(args))
+            }
+            CLEAR if self.inner.program.natives().get(name).is_some() => {
+                Some(self.force_clear(args))
+            }
+            DESTROY if self.inner.program.natives().get(name).is_some() => {
+                Some(self.destroy_force(args))
+            }
             "IsPlayerInForce" if self.inner.program.natives().get(name).is_some() => {
                 Some(self.is_player_in_force(args))
             }
@@ -422,7 +449,11 @@ impl ObjectHost {
             .ok_or_else(|| self.inner.error(name, Failure::Budget("force memberships")))?;
         let at = usize::try_from(force.token() - 1)
             .map_err(|_| self.inner.error(name, Failure::Identity))?;
-        let Entry::Force { members } = &mut self.inner.arena[at] else {
+        let Entry::Force {
+            members,
+            live: true,
+        } = &mut self.inner.arena[at]
+        else {
             return Err(self.inner.error(name, Failure::WrongFamily));
         };
         if members
@@ -456,6 +487,7 @@ impl ObjectHost {
         let id = self.inner.allocate(
             Entry::Force {
                 members: Vec::new(),
+                live: true,
             },
             name,
         )?;
@@ -488,7 +520,11 @@ impl ObjectHost {
         }
         let at = usize::try_from(force.token() - 1)
             .map_err(|_| self.inner.error(name, Failure::Identity))?;
-        let Entry::Force { members } = &mut self.inner.arena[at] else {
+        let Entry::Force {
+            members,
+            live: true,
+        } = &mut self.inner.arena[at]
+        else {
             return Err(self.inner.error(name, Failure::WrongFamily));
         };
         if members.try_reserve(1).is_err() {
@@ -496,6 +532,136 @@ impl ObjectHost {
         }
         members.push(*player);
         admission.memberships += 1;
+        Ok(Value::Null)
+    }
+    /// `ForceRemovePlayer` (`Warcraft III.exe` 1.29.2.9231 `0x4908f0`):
+    /// null force or null player is a no-op; removes an existing membership
+    /// preserving order and releases its membership budget slot.
+    fn force_remove_player(&mut self, args: &[Value]) -> Result<Value, Error> {
+        let [force, player] = args else {
+            return Err(self.inner.error(
+                REMOVE_PLAYER,
+                Failure::ForceState("expected force and player identities"),
+            ));
+        };
+        let force = match force {
+            Value::Null => match player {
+                Value::Null | Value::Handle(_) => return Ok(Value::Null),
+                _ => {
+                    return Err(self.inner.error(
+                        REMOVE_PLAYER,
+                        Failure::ForceState("expected force and player identities"),
+                    ));
+                }
+            },
+            Value::Handle(id) => *id,
+            _ => {
+                return Err(self.inner.error(
+                    REMOVE_PLAYER,
+                    Failure::ForceState("expected force and player identities"),
+                ));
+            }
+        };
+        self.force_members(force)
+            .map_err(|e| self.inner.error(REMOVE_PLAYER, e.failure))?;
+        let player = match player {
+            Value::Null => return Ok(Value::Null),
+            Value::Handle(id) => *id,
+            _ => {
+                return Err(self.inner.error(
+                    REMOVE_PLAYER,
+                    Failure::ForceState("expected force and player identities"),
+                ));
+            }
+        };
+        self.player_settings(player)
+            .map_err(|e| self.inner.error(REMOVE_PLAYER, e.failure))?;
+        let at = usize::try_from(force.token() - 1)
+            .map_err(|_| self.inner.error(REMOVE_PLAYER, Failure::Identity))?;
+        let Entry::Force {
+            members,
+            live: true,
+        } = &mut self.inner.arena[at]
+        else {
+            return Err(self.inner.error(REMOVE_PLAYER, Failure::WrongFamily));
+        };
+        let before = members.len();
+        members.retain(|member| *member != player);
+        let removed = before - members.len();
+        if removed > 0 {
+            let admission = self.forces.as_mut().expect("checked force admission");
+            admission.memberships -= removed;
+        }
+        Ok(Value::Null)
+    }
+    /// `ForceClear` (`Warcraft III.exe` 1.29.2.9231 `0x4907a0`):
+    /// null is a no-op; clears all explicit memberships and releases their budget slots.
+    fn force_clear(&mut self, args: &[Value]) -> Result<Value, Error> {
+        let [force] = args else {
+            return Err(self
+                .inner
+                .error(CLEAR, Failure::ForceState("expected force identity")));
+        };
+        let force = match force {
+            Value::Null => return Ok(Value::Null),
+            Value::Handle(id) => *id,
+            _ => {
+                return Err(self
+                    .inner
+                    .error(CLEAR, Failure::ForceState("expected force identity")));
+            }
+        };
+        self.force_members(force)
+            .map_err(|e| self.inner.error(CLEAR, e.failure))?;
+        let at = usize::try_from(force.token() - 1)
+            .map_err(|_| self.inner.error(CLEAR, Failure::Identity))?;
+        let Entry::Force {
+            members,
+            live: true,
+        } = &mut self.inner.arena[at]
+        else {
+            return Err(self.inner.error(CLEAR, Failure::WrongFamily));
+        };
+        let removed = members.len();
+        members.clear();
+        if removed > 0 {
+            let admission = self.forces.as_mut().expect("checked force admission");
+            admission.memberships -= removed;
+        }
+        Ok(Value::Null)
+    }
+    /// `DestroyForce` (`Warcraft III.exe` 1.29.2.9231 `0x48f420`):
+    /// null is a no-op; clears memberships, releases membership budget slots,
+    /// and revokes the force identity without recycling its arena handle.
+    fn destroy_force(&mut self, args: &[Value]) -> Result<Value, Error> {
+        let [force] = args else {
+            return Err(self
+                .inner
+                .error(DESTROY, Failure::ForceState("expected force identity")));
+        };
+        let force = match force {
+            Value::Null => return Ok(Value::Null),
+            Value::Handle(id) => *id,
+            _ => {
+                return Err(self
+                    .inner
+                    .error(DESTROY, Failure::ForceState("expected force identity")));
+            }
+        };
+        self.force_members(force)
+            .map_err(|e| self.inner.error(DESTROY, e.failure))?;
+        let at = usize::try_from(force.token() - 1)
+            .map_err(|_| self.inner.error(DESTROY, Failure::Identity))?;
+        let Entry::Force { members, live } = &mut self.inner.arena[at] else {
+            return Err(self.inner.error(DESTROY, Failure::WrongFamily));
+        };
+        let removed = members.len();
+        members.clear();
+        *live = false;
+        if removed > 0 {
+            let admission = self.forces.as_mut().expect("checked force admission");
+            admission.memberships -= removed;
+        }
         Ok(Value::Null)
     }
 }
