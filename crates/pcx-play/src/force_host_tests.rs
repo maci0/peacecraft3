@@ -65,17 +65,12 @@ fn owned_vm_keeps_distinct_forces_and_alias_memberships_without_callbacks() {
     assert_eq!(vm.host().force_members(id(&g)).unwrap(), &[id(&b)]);
     assert_eq!(vm.host().inner().handles(), handles);
     assert_eq!(vm.global("hits"), Value::Int(0));
-    for (name, args) in [
-        ("ForceEnumPlayers", vec![f.clone(), filter]),
-        ("DestroyForce", vec![f.clone()]),
-    ] {
-        assert!(
-            vm.host()
-                .native(name, &args)
-                .unwrap_err()
-                .contains("unsupported")
-        );
-    }
+    assert!(
+        vm.host()
+            .native("ForceEnumPlayers", &[f.clone(), filter])
+            .unwrap_err()
+            .contains("unsupported")
+    );
     assert_eq!(vm.host().force_members(id(&f)).unwrap(), &[id(&a)]);
 }
 #[test]
@@ -233,6 +228,73 @@ fn admission_requires_players_and_loaded_contracts_and_ancestry_sources() {
     for budget in [bound(usize::MAX, 1), bound(1, usize::MAX)] {
         assert!(host(&c, "// map", 8, true).with_forces(budget).is_err());
     }
+}
+
+#[test]
+fn force_remove_clear_and_destroy_release_memberships_and_revoke_identity() {
+    let decls = format!(
+        "{}\nnative ForceRemovePlayer takes force f, player p returns nothing\nnative ForceClear takes force f returns nothing\n",
+        common()
+    );
+    let mut h = host(&decls, "// map", 16, true)
+        .with_forces(bound(2, 2))
+        .unwrap();
+    let p0 = h.native("Player", &[Value::Int(0)]).unwrap();
+    let p1 = h.native("Player", &[Value::Int(1)]).unwrap();
+    let f = h.native("CreateForce", &[]).unwrap();
+    let g = h.native("CreateForce", &[]).unwrap();
+    h.native("ForceAddPlayer", &[f.clone(), p0.clone()])
+        .unwrap();
+    h.native("ForceAddPlayer", &[f.clone(), p1.clone()])
+        .unwrap();
+    assert_eq!(h.force_members(id(&f)).unwrap(), &[id(&p0), id(&p1)]);
+    // Budget is now full (2/2); removing p0 frees a slot and preserves order.
+    assert!(
+        h.native("ForceAddPlayer", &[g.clone(), p0.clone()])
+            .is_err()
+    );
+    h.native("ForceRemovePlayer", &[f.clone(), p0.clone()])
+        .unwrap();
+    assert_eq!(h.force_members(id(&f)).unwrap(), &[id(&p1)]);
+    // Removing an absent player is a no-op; null force or null player is a no-op.
+    h.native("ForceRemovePlayer", &[f.clone(), p0.clone()])
+        .unwrap();
+    h.native("ForceRemovePlayer", &[f.clone(), Value::Null])
+        .unwrap();
+    h.native("ForceRemovePlayer", &[Value::Null, p0.clone()])
+        .unwrap();
+    h.native("ForceClear", &[Value::Null]).unwrap();
+    h.native("DestroyForce", &[Value::Null]).unwrap();
+    // Released slot can be reused by another force.
+    h.native("ForceAddPlayer", &[g.clone(), p0.clone()])
+        .unwrap();
+    assert_eq!(h.force_members(id(&g)).unwrap(), &[id(&p0)]);
+    // ForceClear empties f and releases its slot.
+    h.native("ForceClear", &[f.clone()]).unwrap();
+    assert!(h.force_members(id(&f)).unwrap().is_empty());
+    h.native("ForceAddPlayer", &[g.clone(), p1.clone()])
+        .unwrap();
+    assert_eq!(h.force_members(id(&g)).unwrap(), &[id(&p0), id(&p1)]);
+    // DestroyForce clears g's memberships, releases budget, and revokes g's identity.
+    h.native("DestroyForce", &[g.clone()]).unwrap();
+    assert!(h.force_members(id(&g)).is_err());
+    assert!(h.inner().kind(id(&g)).is_err());
+    assert!(h.native("DestroyForce", &[g.clone()]).is_err());
+    assert!(h.native("ForceClear", &[g.clone()]).is_err());
+    assert!(
+        h.native("ForceRemovePlayer", &[g.clone(), p0.clone()])
+            .is_err()
+    );
+    assert!(
+        h.native("ForceAddPlayer", &[g.clone(), p0.clone()])
+            .is_err()
+    );
+    // Surviving force f can now claim both freed membership slots.
+    h.native("ForceAddPlayer", &[f.clone(), p0.clone()])
+        .unwrap();
+    h.native("ForceAddPlayer", &[f.clone(), p1.clone()])
+        .unwrap();
+    assert_eq!(h.force_members(id(&f)).unwrap(), &[id(&p0), id(&p1)]);
 }
 
 #[path = "force_enumeration_tests.rs"]

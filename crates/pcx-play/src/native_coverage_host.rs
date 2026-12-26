@@ -120,8 +120,11 @@ impl ObjectHost {
             "FogModifierStop",
             // force_host.rs
             "CreateForce",
+            "DestroyForce",
             "ForForce",
             "ForceAddPlayer",
+            "ForceClear",
+            "ForceRemovePlayer",
             "GetEnumPlayer",
             // game_event_host.rs
             "ConvertGameEvent",
