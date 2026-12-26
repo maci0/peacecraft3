@@ -831,11 +831,11 @@ mod tests {
     // ---- exact fields, read by hand from the bytes -----------------------
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn demo_campaign_w3t_fields_are_exact() {
-        let Some(dir) = install_dir() else { return };
-        let Some(bytes) = shipped(&dir, MAP_DEMO, FILE_DEMO_W3T) else {
-            return;
-        };
+        let dir = install_dir().expect("requires local WC3 install");
+        let bytes = shipped(&dir, MAP_DEMO, FILE_DEMO_W3T)
+            .unwrap_or_else(|| panic!("{MAP_DEMO} {FILE_DEMO_W3T} absent from local WC3 install"));
         let f = ObjectFile::parse(FILE_DEMO_W3T, &bytes).unwrap();
         assert_eq!(f.version(), 1);
         assert!(f.base().is_empty());
@@ -870,11 +870,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn bonus_credits_w3u_fields_are_exact() {
-        let Some(dir) = install_dir() else { return };
-        let Some(bytes) = shipped(&dir, MAP_BONUS, FILE_MAP) else {
-            return;
-        };
+        let dir = install_dir().expect("requires local WC3 install");
+        let bytes = shipped(&dir, MAP_BONUS, FILE_MAP)
+            .unwrap_or_else(|| panic!("{MAP_BONUS} {FILE_MAP} absent from local WC3 install"));
         let f = ObjectFile::parse(FILE_MAP, &bytes).unwrap();
         assert_eq!(f.version(), 1);
         assert_eq!(f.base().len(), 13);
@@ -906,11 +906,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn undead05_captain_model_end_word_is_raw() {
-        let Some(dir) = install_dir() else { return };
-        let Some(bytes) = shipped(&dir, MAP_UNDEAD05, FILE_MAP) else {
-            return;
-        };
+        let dir = install_dir().expect("requires local WC3 install");
+        let bytes = shipped(&dir, MAP_UNDEAD05, FILE_MAP)
+            .unwrap_or_else(|| panic!("{MAP_UNDEAD05} {FILE_MAP} absent from local WC3 install"));
         let f = ObjectFile::parse(FILE_MAP, &bytes).unwrap();
         let r = f
             .base()
@@ -927,11 +927,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn demo_campaign_w3u_first_table_repeats_ids() {
-        let Some(dir) = install_dir() else { return };
-        let Some(bytes) = shipped(&dir, MAP_DEMO, FILE_DEMO_W3U) else {
-            return;
-        };
+        let dir = install_dir().expect("requires local WC3 install");
+        let bytes = shipped(&dir, MAP_DEMO, FILE_DEMO_W3U)
+            .unwrap_or_else(|| panic!("{MAP_DEMO} {FILE_DEMO_W3U} absent from local WC3 install"));
         let f = ObjectFile::parse(FILE_DEMO_W3U, &bytes).unwrap();
         assert_eq!(f.base().len(), 6);
         for r in f.base() {
@@ -964,8 +964,10 @@ mod tests {
     // ---- framing and round trip ------------------------------------------
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn framing_and_round_trip_hold_on_named_files() {
-        let Some(dir) = install_dir() else { return };
+        let dir = install_dir().expect("requires local WC3 install");
+        let mut ran = 0usize;
         for (map, name) in [
             (MAP_DEMO, FILE_DEMO_W3T),
             (MAP_DEMO, FILE_DEMO_W3U),
@@ -975,6 +977,7 @@ mod tests {
             let Some(bytes) = shipped(&dir, map, name) else {
                 continue;
             };
+            ran += 1;
             let f = ObjectFile::parse(name, &bytes).unwrap();
             let fr = f.framing();
             assert!(
@@ -990,14 +993,16 @@ mod tests {
             );
             assert_ne!(f.canonical_hash(), 0);
         }
+        assert!(ran > 0, "no named object files found in local WC3 install");
     }
 
     #[test]
+    #[ignore = "requires local WC3 install"]
     fn version_two_shares_the_version_one_layout() {
-        let Some(legacy) = legacy_dir() else { return };
-        let Some(bytes) = shipped(&legacy, MAP_HUMAN06, FILE_MAP) else {
-            return;
-        };
+        let legacy = legacy_dir().expect("requires local WC3 Legacy install");
+        let bytes = shipped(&legacy, MAP_HUMAN06, FILE_MAP).unwrap_or_else(|| {
+            panic!("{MAP_HUMAN06} {FILE_MAP} absent from local WC3 Legacy install")
+        });
         let f = ObjectFile::parse(FILE_MAP, &bytes).unwrap();
         assert_eq!(f.version(), 2, "the one shipped version-2 file");
         let fr = f.framing();
@@ -1007,6 +1012,7 @@ mod tests {
         // Counts are read by hand from both builds' bytes: the two files are
         // the same map's data at the two version words.
         assert_eq!((fr.base_objects, fr.custom_objects, fr.mods), (10, 7, 53));
+        // Optional cross-build comparison when a 1.28c install is also supplied.
         if let Some(dir) = install_dir()
             && let Some(old) = shipped(&dir, MAP_HUMAN06, FILE_MAP)
         {

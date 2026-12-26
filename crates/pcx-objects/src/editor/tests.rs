@@ -91,8 +91,9 @@ const HFOO_DATA: &[(&str, &str)] = &[
 /// The five unit tables are joined on one raw code and every stat is a named
 /// column, not a guess.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn footman_stats_are_the_editor_values() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let u = e.unit("hfoo").expect("hfoo is a shipped unit");
 
@@ -169,8 +170,9 @@ fn footman_stats_are_the_editor_values() {
 /// A unit with no mana really has `-` there, and the crate hands it out as
 /// the marker it is rather than turning it into a zero.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn a_unit_without_mana_reports_the_dash() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let u = e.unit("hfoo").expect("hfoo");
     let v = u.stat(*b"umpm").expect("umpm resolves");
@@ -189,8 +191,9 @@ fn a_unit_without_mana_reports_the_dash() {
 /// `unitUI.name` is the animation set, not the display name: `uarm` and `unam`
 /// come from different places and must not be conflated.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn display_name_comes_from_the_strings_table_not_the_ui_table() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let u = e.unit("Hamg").expect("Hamg");
     // `unitUI.name` = "archmage"; `Name=` in HumanUnitStrings.txt = "Archmage".
@@ -202,8 +205,9 @@ fn display_name_comes_from_the_strings_table_not_the_ui_table() {
 
 /// The `Profile` fields really are read out of the `.txt` layer, not a `.slk`.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn profile_fields_come_from_the_txt_tables() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let u = e.unit("hfoo").expect("hfoo is a shipped unit");
     assert_eq!(
@@ -247,8 +251,9 @@ fn profile_fields_come_from_the_txt_tables() {
 
 /// `Buttonpos` is a comma pair, and two shipped sections write it twice.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn buttonpos_uses_the_index_column() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let u = e.unit("Hamg").expect("Hamg");
     let s = u.profile().expect("Hamg has a profile section");
@@ -266,8 +271,9 @@ fn buttonpos_uses_the_index_column() {
 
 /// Items resolve the same way, from `ItemData.slk` plus `ItemFunc`/`ItemStrings`.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn crown_of_kings_resolves_from_both_layers() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let i: Item<'_> = e.item("ckng").expect("ckng is a shipped item");
     assert_eq!(i.comment(), Some("Crown of Kings +5"));
@@ -290,8 +296,9 @@ fn crown_of_kings_resolves_from_both_layers() {
 
 /// Upgrades and command buttons resolve too.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn upgrades_and_commands_resolve() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let u = e.upgrade("Rhme").expect("Rhme is a shipped upgrade");
     assert_eq!(u.comment(), Some("human melee attack"));
@@ -308,8 +315,9 @@ fn upgrades_and_commands_resolve() {
 
 /// The eight profile fourccs whose base value no shipped table carries.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn eight_profile_fourccs_have_no_shipped_base_value() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     for (fourcc, key) in [
         (*b"urq3", "requires3"),
@@ -345,8 +353,9 @@ fn eight_profile_fourccs_have_no_shipped_base_value() {
 
 /// The whole fourcc schema, measured rather than remembered.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn every_unit_metadata_row_resolves_to_a_shipped_column() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let meta = e.table(SlkId::UnitMetaData).unwrap();
     let rows = e
@@ -399,8 +408,9 @@ fn every_unit_metadata_row_resolves_to_a_shipped_column() {
 
 /// `uhot` is the one field whose declared type disagrees with its wire word.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn uhot_is_the_one_type_wire_mismatch() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let def = e.field(*b"uhot").expect("uhot is defined");
     assert_eq!(def.declared, "char");
@@ -437,8 +447,9 @@ fn uhot_is_the_one_type_wire_mismatch() {
 /// The measured wire rule: the declared type predicts the value word of every
 /// shipped modification except `uhot`.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn the_declared_type_predicts_the_wire_word() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let mut set = pcx_mpq::MpqSet::open_wc3(&dir).unwrap();
     let maps = crate::shipped_maps(&mut set).unwrap();
@@ -475,8 +486,9 @@ fn the_declared_type_predicts_the_wire_word() {
 
 /// The whole editor file inventory of one build, as measured counts.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn the_inventory_is_measured_not_remembered() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let c = e.census();
     assert_eq!(c.slk_files, 59, "1.28c union listfile .slk");
@@ -511,8 +523,9 @@ fn the_inventory_is_measured_not_remembered() {
 /// 1.29b differs from 1.28c in the listfile count and the table sizes, and
 /// answers for the same rawcodes.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn legacy_build_measures_differently_and_agrees_on_units() {
-    let Some(dir) = legacy() else { return };
+    let dir = legacy().expect("requires local WC3 Legacy install");
     let e = open(&dir);
     let c = e.census();
     assert_eq!(c.slk_files, 65, "1.29b union listfile .slk");
@@ -543,10 +556,10 @@ fn legacy_build_measures_differently_and_agrees_on_units() {
 
 /// The two builds really are different directories.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn the_two_builds_are_distinct() {
-    let (Some(a), Some(b)) = (install(), legacy()) else {
-        return;
-    };
+    let a = install().expect("requires local WC3 install");
+    let b = legacy().expect("requires local WC3 Legacy install");
     if a == b {
         return;
     }
@@ -556,8 +569,9 @@ fn the_two_builds_are_distinct() {
 
 /// A rawcode that names nothing is refused, not invented.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn an_unknown_rawcode_is_refused() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     assert!(e.unit("zzzz").is_none());
     assert!(e.item("zzzz").is_none());
@@ -570,8 +584,9 @@ fn an_unknown_rawcode_is_refused() {
 /// a Murloc: the base table lands on a real object and every field of it
 /// resolves.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn demo_campaign_overrides_the_stock_shadowcaster() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let mut set = pcx_mpq::MpqSet::open_wc3(&dir).unwrap();
     let bytes =
@@ -616,8 +631,9 @@ fn demo_campaign_overrides_the_stock_shadowcaster() {
 /// A first-table record whose original names nothing is reported, and a
 /// second-table record whose new rawcode collides with a shipped object is too.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn unresolved_records_are_typed_and_reported() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let mut set = pcx_mpq::MpqSet::open_wc3(&dir).unwrap();
     let maps = crate::shipped_maps(&mut set).unwrap();
@@ -937,8 +953,9 @@ fn every_shipped_map_resolves_every_rawcode() {
 
 /// The overlay's typed report, over one object file.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn the_overlay_report_is_typed_and_complete() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let mut set = pcx_mpq::MpqSet::open_wc3(&dir).unwrap();
     let bytes =
@@ -985,8 +1002,9 @@ fn the_overlay_report_is_typed_and_complete() {
 
 /// The sweep's coverage type reports the same numbers the sweep prints.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn coverage_reports_the_measured_numbers() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let installs: Vec<&std::path::Path> = vec![&dir];
     let coverage = super::report::Applied::sweep(&installs).expect("sweep");
     assert_eq!(coverage.builds.len(), 1);
@@ -1020,8 +1038,9 @@ fn coverage_reports_the_measured_numbers() {
 
 /// The item overlay, which the `.w3t` side of the gate needs.
 #[test]
+#[ignore = "requires local WC3 install"]
 fn an_item_override_wins_over_the_stock_cell() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     let mut set = pcx_mpq::MpqSet::open_wc3(&dir).unwrap();
     let bytes =
@@ -1066,8 +1085,9 @@ fn a_table_that_is_not_sylk_is_refused() {
 }
 
 #[test]
+#[ignore = "requires local WC3 install"]
 fn fields_from_matches_filtered_fields() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     for from in [
         SlkId::UnitMetaData,
@@ -1088,8 +1108,9 @@ fn fields_from_matches_filtered_fields() {
 }
 
 #[test]
+#[ignore = "requires local WC3 install"]
 fn lowercase_fast_path_agrees_with_full_fold() {
-    let Some(dir) = install() else { return };
+    let dir = install().expect("requires local WC3 install");
     let e = open(&dir);
     for rc in ["hfoo", "HFOO", "Hfoo", "Nman", "nman", "zzzz"] {
         let lower = rc.to_lowercase();
