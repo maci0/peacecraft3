@@ -10,8 +10,9 @@ use crate::scripts::{AssetIdentity, MapScripts, ScriptAsset};
 use pcx_map::{Map, MapMemberError, Regions};
 use pcx_mpq::checked::ReadBudget;
 use pcx_trig::catalog::Catalog;
-use pcx_trig::lower::{LowerError, lower};
-use pcx_trig::{Wct, Wtg};
+use pcx_trig::lower::{LowerError, lower, lower_v7};
+use pcx_trig::wtg_v7::{WTG_V7_VERSION, WtgV7};
+use pcx_trig::{WTG_MAGIC, WTG_VERSION, Wct, Wtg};
 
 /// Label of the lowered source, retained in diagnostics and provenance.
 pub const LOWERED_LABEL: &str = "lowered war3map.wtg";
@@ -107,12 +108,39 @@ pub fn compile_editor_triggers_with_objects_and_wts(
     catalog: &Catalog,
     records: MapRecords<'_>,
 ) -> Result<MapScripts, EditorTriggerError> {
+    if wtg.len() < 8 {
+        return Err(EditorTriggerError::Wtg(
+            "truncated header (expected 4-byte magic and 4-byte version)".into(),
+        ));
+    }
+    let magic: [u8; 4] = wtg[..4].try_into().expect("checked length");
+    if magic != WTG_MAGIC {
+        return Err(EditorTriggerError::Wtg(format!(
+            "bad magic {magic:?} (expected {WTG_MAGIC:?})"
+        )));
+    }
+    let version = u32::from_le_bytes(wtg[4..8].try_into().expect("checked length"));
     let arity = catalog
         .arity()
         .map_err(|e| EditorTriggerError::Wtg(e.to_string()))?;
-    let wtg = Wtg::parse(wtg, &arity).map_err(|e| EditorTriggerError::Wtg(e.to_string()))?;
     let wct = Wct::parse(wct).map_err(|e| EditorTriggerError::Wct(e.to_string()))?;
-    let jass = lower(&wtg, &wct, catalog)?;
+    let jass = match version {
+        WTG_VERSION => {
+            let wtg =
+                Wtg::parse(wtg, &arity).map_err(|e| EditorTriggerError::Wtg(e.to_string()))?;
+            lower(&wtg, &wct, catalog)?
+        }
+        WTG_V7_VERSION => {
+            let wtg =
+                WtgV7::parse(wtg, &arity).map_err(|e| EditorTriggerError::Wtg(e.to_string()))?;
+            lower_v7(&wtg, &wct, catalog)?
+        }
+        other => {
+            return Err(EditorTriggerError::Wtg(format!(
+                "unsupported war3map.wtg version {other} (supported: {WTG_VERSION}, {WTG_V7_VERSION})"
+            )));
+        }
+    };
     let bindings = editor_object_globals::bind(&jass, &records)?;
     for binding in &bindings.declarations {
         if binding.keyword != "rect" {

@@ -1186,3 +1186,64 @@ endfunction
             .is_empty()
     );
 }
+
+#[test]
+fn is_unit_in_range_rejects_foreign_source_declarations() {
+    let base = script_common_with("widget", true, "");
+    for (name, args, decl) in [
+        (
+            "IsUnitInRange",
+            vec![Value::Null, Value::Null, Value::Real(0.0)],
+            "native IsUnitInRange takes unit u, unit other, real d returns boolean\n",
+        ),
+        (
+            "IsUnitInRangeXY",
+            vec![
+                Value::Null,
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+            "native IsUnitInRangeXY takes unit u, real x, real y, real d returns boolean\n",
+        ),
+        (
+            "IsUnitInRangeLoc",
+            vec![Value::Null, Value::Null, Value::Real(0.0)],
+            "type location extends agent\nnative IsUnitInRangeLoc takes unit u, location loc, real d returns boolean\n",
+        ),
+    ] {
+        let map = pcx_script::parse_script("").unwrap();
+        let primary = pcx_script::parse_script(&base).unwrap();
+        let other = pcx_script::parse_script(decl).unwrap();
+        let program = Arc::new(
+            pcx_script::resolve_with(
+                &map,
+                &[
+                    pcx_script::Prelude::new("synthetic/common.j", &primary),
+                    pcx_script::Prelude::new("synthetic/other.j", &other),
+                ],
+            )
+            .unwrap(),
+        );
+        let inner = crate::playercolor_host::EnumHost::checked_selected(
+            program,
+            "range-split-source",
+            &["ConvertPlayerColor"],
+            crate::playercolor_host::Limits {
+                max_handles: 4,
+                admission_steps: 100,
+                expression_depth: 16,
+                expression_work: 100,
+            },
+        )
+        .unwrap();
+        let (catalog, _, _) = counting();
+        let shared: Arc<dyn ObjectCatalog + Send + Sync> = catalog;
+        let mut h = ObjectHost::checked(inner)
+            .unwrap()
+            .with_unit_catalog(shared, source(), limits(1))
+            .unwrap();
+        let error = h.native(name, &args).unwrap_err();
+        assert!(error.contains("source"), "{name}: {error}");
+    }
+}

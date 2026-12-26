@@ -101,9 +101,7 @@ impl ObjectHost {
             Some(depot) => Some(depot),
             None => self.select_depot(unit, owner, mine_position, &setup.rules, true)?,
         }
-        .ok_or_else(|| {
-            self.harvest_error("no gold-accepting depot within Ahar Area of the worker or the mine")
-        })?;
+        .ok_or_else(|| self.harvest_error("no gold-accepting depot for the worker"))?;
         let state = self.harvest.as_ref().expect("harvest admitted");
         let existing = state.workers.iter().find(|worker| worker.unit == unit);
         let cargo = state.cargo.get(&unit);
@@ -347,12 +345,17 @@ impl ObjectHost {
                 .position
                 .ok_or_else(|| self.harvest_error("accepted exit position required"))?;
             let depot = match worker.depot {
-                Some(depot) if self.usable_retained_depot(depot, worker.owner, true)? => Some(depot),
+                Some(depot) if self.usable_retained_depot(depot, worker.owner, true)? => {
+                    Some(depot)
+                }
                 _ => self.select_depot(worker.unit, worker.owner, from, &worker.rules, true)?,
-            }.ok_or_else(|| self.harvest_error(format!(
-                "no gold-accepting depot at mine exit: worker {:?}, exit {:?}, acquisition radius {}, previous depot {:?}",
-                worker.unit, from, worker.rules.search_radius, worker.depot,
-            )))?;
+            }
+            .ok_or_else(|| {
+                self.harvest_error(format!(
+                "no gold-accepting depot at mine exit: worker {:?}, exit {:?}, previous depot {:?}",
+                worker.unit, from, worker.depot,
+            ))
+            })?;
             let target = self.unit_position(depot)?;
             let reach = self.depot_reach(depot, &worker.rules)?;
             let route = self

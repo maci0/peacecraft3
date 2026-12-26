@@ -446,3 +446,536 @@ fn the_branch_and_loop_forms_desugar_to_the_editor_script_and_run_the_same() {
         ]
     );
 }
+
+// ----- version 7 multi-action and compound-condition forms ----------------
+
+const V7_TRIGGER_DATA: &str = "\
+[TriggerTypes]
+boolean=0,1,1,WESTRING_boolean
+integer=0,1,1,WESTRING_integer
+string=0,1,1,WESTRING_string
+group=0,1,1,WESTRING_group
+unit=0,1,1,WESTRING_unit
+[TriggerTypeDefaults]
+boolean=false,WESTRING_FALSE
+integer=0
+group=null
+[TriggerParams]
+RealHalf=0,real,0.5,WESTRING_HALF
+Num1=0,integer,1,WESTRING_ONE
+PlayerOne=0,player,Player(0),WESTRING_P1
+OperatorAdd=0,ArithmeticOperator,\"+\",WESTRING_ADD
+OperatorEqual=0,ComparisonOperator,\"==\",WESTRING_EQ
+[TriggerEvents]
+TriggerRegisterTimerEventSingle=0,real
+[TriggerConditions]
+OperatorCompareInteger=0,integer,ComparisonOperator,integer
+AndMultiple=1,nothing
+OrMultiple=1,nothing
+[TriggerActions]
+DisplayTextToPlayer=0,player,string
+SetVariable=0,AnyGlobal,Null
+IfThenElseMultiple=1,nothing
+ForLoopAMultiple=1,integer,integer
+ForGroup=0,group,code
+_ForGroup_ScriptName=ForGroupBJ
+ForGroupMultiple=1,group
+KillUnit=0,unit
+[TriggerCalls]
+OperatorInt=0,1,integer,integer,ArithmeticOperator,integer
+GetEnumUnit=0,0,unit
+";
+
+const V7_PRELUDE: &str = "type trigger extends handle
+type triggeraction extends handle
+type triggercondition extends handle
+type event extends handle
+type player extends handle
+type unit extends handle
+type group extends handle
+type boolexpr extends handle
+type conditionfunc extends boolexpr
+native CreateTrigger takes nothing returns trigger
+native TriggerAddAction takes trigger t, code c returns triggeraction
+native TriggerAddCondition takes trigger t, boolexpr c returns triggercondition
+native Condition takes code c returns conditionfunc
+native TriggerRegisterTimerEventSingle takes trigger t, real r returns event
+native DisplayTextToPlayer takes player p, string s returns nothing
+native Player takes integer n returns player
+native KillUnit takes unit u returns nothing
+native GetEnumUnit takes nothing returns unit
+native ForGroupBJ takes group g, code callback returns nothing
+";
+
+const V7_BLIZZARD: &[u8] = b"globals
+integer bj_forLoopAIndex
+integer bj_forLoopAIndexEnd
+endglobals
+";
+
+fn param_v7(kind: u32, value: &str, sub: Option<Vec<u8>>) -> Vec<u8> {
+    let mut v = Vec::new();
+    u(&mut v, kind);
+    s(&mut v, value);
+    u(&mut v, sub.is_some() as u32);
+    if let Some(sub) = sub {
+        v.extend_from_slice(&sub);
+    }
+    u(&mut v, 0);
+    v
+}
+
+fn var_v7(name: &str, ty: &str, initial: Option<&str>) -> Vec<u8> {
+    let mut v = Vec::new();
+    s(&mut v, name);
+    s(&mut v, ty);
+    u(&mut v, 1);
+    u(&mut v, 0);
+    u(&mut v, 1);
+    u(&mut v, initial.is_some() as u32);
+    s(&mut v, initial.unwrap_or(""));
+    v
+}
+
+fn eca_v7(
+    kind: u32,
+    group: Option<u32>,
+    name: &str,
+    params: Vec<Vec<u8>>,
+    children: Vec<Vec<u8>>,
+) -> Vec<u8> {
+    let mut v = Vec::new();
+    u(&mut v, kind);
+    if let Some(g) = group {
+        u(&mut v, g);
+    }
+    s(&mut v, name);
+    u(&mut v, 1);
+    for p in params {
+        v.extend_from_slice(&p);
+    }
+    u(&mut v, 0);
+    u(&mut v, children.len() as u32);
+    for c in children {
+        v.extend_from_slice(&c);
+    }
+    v
+}
+
+fn cmp_v7(var_name: &str, rhs: &str) -> Vec<Vec<u8>> {
+    vec![
+        param_v7(1, var_name, None),
+        param_v7(0, "OperatorEqual", None),
+        param_v7(3, rhs, None),
+    ]
+}
+
+fn say_v7(msg: &str) -> Vec<Vec<u8>> {
+    vec![param_v7(0, "PlayerOne", None), param_v7(3, msg, None)]
+}
+
+fn v7_multiple_wtg() -> Vec<u8> {
+    let ecas = vec![
+        eca_v7(
+            0,
+            None,
+            "TriggerRegisterTimerEventSingle",
+            vec![param_v7(0, "RealHalf", None)],
+            vec![],
+        ),
+        // Top-level AndMultiple containing an OrMultiple (exercises compound conditions).
+        eca_v7(
+            1,
+            None,
+            "AndMultiple",
+            vec![],
+            vec![
+                eca_v7(
+                    1,
+                    Some(0),
+                    "OperatorCompareInteger",
+                    cmp_v7("Count", "5"),
+                    vec![],
+                ),
+                eca_v7(
+                    1,
+                    Some(0),
+                    "OrMultiple",
+                    vec![],
+                    vec![
+                        eca_v7(
+                            1,
+                            Some(0),
+                            "OperatorCompareInteger",
+                            cmp_v7("Flag", "0"),
+                            vec![],
+                        ),
+                        eca_v7(
+                            1,
+                            Some(0),
+                            "OperatorCompareInteger",
+                            cmp_v7("Flag", "1"),
+                            vec![],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        // IfThenElseMultiple checking Flag == 1 (else branch runs when Flag == 0).
+        eca_v7(
+            2,
+            None,
+            "IfThenElseMultiple",
+            vec![],
+            vec![
+                eca_v7(
+                    1,
+                    Some(0),
+                    "OperatorCompareInteger",
+                    cmp_v7("Flag", "1"),
+                    vec![],
+                ),
+                eca_v7(2, Some(1), "DisplayTextToPlayer", say_v7("then"), vec![]),
+                eca_v7(2, Some(2), "DisplayTextToPlayer", say_v7("else"), vec![]),
+            ],
+        ),
+        // ForLoopAMultiple incrementing Count 3 times (5 -> 8).
+        eca_v7(
+            2,
+            None,
+            "ForLoopAMultiple",
+            vec![param_v7(3, "1", None), param_v7(3, "3", None)],
+            vec![eca_v7(
+                2,
+                Some(0),
+                "SetVariable",
+                vec![
+                    param_v7(1, "Count", None),
+                    nested(
+                        "OperatorInt",
+                        vec![
+                            param_v7(1, "Count", None),
+                            param_v7(0, "OperatorAdd", None),
+                            param_v7(0, "Num1", None),
+                        ],
+                    ),
+                ],
+                vec![],
+            )],
+        ),
+        // ForGroupMultiple emitting callback wrapper before ForGroupBJ call.
+        eca_v7(
+            2,
+            None,
+            "ForGroupMultiple",
+            vec![param_v7(1, "Targets", None)],
+            vec![eca_v7(
+                2,
+                Some(0),
+                "KillUnit",
+                vec![nested("GetEnumUnit", vec![])],
+                vec![],
+            )],
+        ),
+    ];
+
+    let vars = [
+        var_v7("Count", "integer", Some("5")),
+        var_v7("Flag", "integer", Some("0")),
+        var_v7("Targets", "group", None),
+    ];
+    let mut v = Vec::new();
+    v.extend_from_slice(b"WTG!");
+    u(&mut v, 7);
+    u(&mut v, 1); // category count
+    u(&mut v, 1); // category id
+    s(&mut v, "Cat");
+    u(&mut v, 0); // is_comment
+    u(&mut v, 1); // is_expandable
+    u(&mut v, 0); // parent_id
+    u(&mut v, 1); // unknown_root
+    u(&mut v, vars.len() as u32);
+    for var in &vars {
+        v.extend_from_slice(var);
+    }
+    u(&mut v, 1); // trigger count
+    s(&mut v, "Multi");
+    s(&mut v, "");
+    u(&mut v, 0); // is_comment
+    u(&mut v, 0); // id
+    u(&mut v, 1); // enabled
+    u(&mut v, 0); // custom
+    u(&mut v, 0); // initially_off
+    u(&mut v, 0); // run_on_init
+    u(&mut v, 1); // parent_id
+    u(&mut v, ecas.len() as u32);
+    for e in &ecas {
+        v.extend_from_slice(e);
+    }
+    v
+}
+
+const V7_HAND_WRITTEN: &str = "globals
+    integer udg_Count
+    integer udg_Flag
+    group udg_Targets
+    trigger gg_trg_Multi
+endglobals
+
+function InitGlobals takes nothing returns nothing
+    set udg_Count = 5
+    set udg_Flag = 0
+    set udg_Targets = null
+endfunction
+
+function Trig_Multi_Func001002C takes nothing returns boolean
+    if ((udg_Flag == 0)) then
+        return true
+    endif
+    if ((udg_Flag == 1)) then
+        return true
+    endif
+    return false
+endfunction
+
+function Trig_Multi_Func001C takes nothing returns boolean
+    if (not (udg_Count == 5)) then
+        return false
+    endif
+    if (not Trig_Multi_Func001002C()) then
+        return false
+    endif
+    return true
+endfunction
+
+function Trig_Multi_Conditions takes nothing returns boolean
+    if (not Trig_Multi_Func001C()) then
+        return false
+    endif
+    return true
+endfunction
+
+function Trig_Multi_Func002C takes nothing returns boolean
+    if (not (udg_Flag == 1)) then
+        return false
+    endif
+    return true
+endfunction
+
+function Trig_Multi_Func002A takes nothing returns nothing
+    call KillUnit(GetEnumUnit())
+endfunction
+
+function Trig_Multi_Actions takes nothing returns nothing
+    if (Trig_Multi_Func002C()) then
+        call DisplayTextToPlayer(Player(0), \"then\")
+    else
+        call DisplayTextToPlayer(Player(0), \"else\")
+    endif
+    set bj_forLoopAIndex = 1
+    set bj_forLoopAIndexEnd = 3
+    loop
+        exitwhen bj_forLoopAIndex > bj_forLoopAIndexEnd
+        set udg_Count = (udg_Count + 1)
+        set bj_forLoopAIndex = bj_forLoopAIndex + 1
+    endloop
+    call ForGroupBJ(udg_Targets, function Trig_Multi_Func002A)
+endfunction
+
+function InitTrig_Multi takes nothing returns nothing
+    set gg_trg_Multi = CreateTrigger()
+    call TriggerRegisterTimerEventSingle(gg_trg_Multi, 0.5)
+    call TriggerAddCondition(gg_trg_Multi, Condition(function Trig_Multi_Conditions))
+    call TriggerAddAction(gg_trg_Multi, function Trig_Multi_Actions)
+endfunction
+
+function InitCustomTriggers takes nothing returns nothing
+    call InitTrig_Multi()
+endfunction
+
+function RunInitializationTriggers takes nothing returns nothing
+endfunction
+";
+
+#[test]
+fn lowered_v7_multiple_constructs_match_hand_written_script_in_vm() {
+    let catalog = Catalog::parse(
+        "synthetic-TriggerData.txt",
+        "synthetic",
+        "fixture",
+        V7_TRIGGER_DATA,
+    )
+    .unwrap();
+    let wtg_bytes = v7_multiple_wtg();
+    let wct_bytes = empty_wct(1);
+
+    let lowered = compile_editor_triggers(
+        identity(),
+        ScriptAsset {
+            label: "common.j",
+            bytes: V7_PRELUDE.as_bytes(),
+        },
+        ScriptAsset {
+            label: "Blizzard.j",
+            bytes: V7_BLIZZARD,
+        },
+        &wtg_bytes,
+        &wct_bytes,
+        &catalog,
+    )
+    .unwrap();
+    let hand = MapScripts::compile(
+        identity(),
+        ScriptAsset {
+            label: "common.j",
+            bytes: V7_PRELUDE.as_bytes(),
+        },
+        ScriptAsset {
+            label: "Blizzard.j",
+            bytes: V7_BLIZZARD,
+        },
+        ScriptAsset {
+            label: "war3map.j",
+            bytes: V7_HAND_WRITTEN.as_bytes(),
+        },
+        None,
+    )
+    .unwrap();
+
+    let globals = [
+        "udg_Count",
+        "udg_Flag",
+        "bj_forLoopAIndex",
+        "bj_forLoopAIndexEnd",
+    ];
+    let (lowered_trace, lowered_globals) = run(&lowered, "Trig_Multi_Actions", &globals);
+    let (hand_trace, hand_globals) = run(&hand, "Trig_Multi_Actions", &globals);
+    assert_eq!(lowered_trace, hand_trace);
+    assert_eq!(lowered_globals, hand_globals);
+    assert_eq!(
+        lowered_globals,
+        vec![
+            ("udg_Count".to_string(), Value::Int(8)),
+            ("udg_Flag".to_string(), Value::Int(0)),
+            ("bj_forLoopAIndex".to_string(), Value::Int(4)),
+            ("bj_forLoopAIndexEnd".to_string(), Value::Int(3)),
+        ]
+    );
+    assert!(
+        lowered_trace
+            .iter()
+            .any(|line| line.contains("ForGroupBJ(null, code Trig_Multi_Func002A)")),
+        "{lowered_trace:?}"
+    );
+    assert!(
+        lowered_trace
+            .iter()
+            .any(|line| line == "DisplayTextToPlayer(null, \"else\")"),
+        "{lowered_trace:?}"
+    );
+
+    // Also run the lowered compound condition function and the ForGroup callback directly.
+    let (cond_lowered, _) = run(&lowered, "Trig_Multi_Conditions", &globals);
+    let (cond_hand, _) = run(&hand, "Trig_Multi_Conditions", &globals);
+    assert_eq!(cond_lowered, cond_hand);
+    let mut vm_lowered = lowered.vm(Recorder {
+        names: lowered
+            .program()
+            .functions()
+            .iter()
+            .map(|f| f.name.clone())
+            .collect(),
+        trace: Vec::new(),
+        next_handle: 0,
+    });
+    vm_lowered.init_globals().unwrap();
+    vm_lowered.call("InitGlobals", &[]).unwrap();
+    assert_eq!(
+        vm_lowered.call("Trig_Multi_Conditions", &[]).unwrap(),
+        Value::Bool(true)
+    );
+    vm_lowered.call("Trig_Multi_Func002A", &[]).unwrap();
+    assert_eq!(
+        vm_lowered.host().inner.trace,
+        vec!["GetEnumUnit()", "KillUnit(null)"]
+    );
+
+    // Compile through `compile_editor_map_scripts`; invalid `war3map.j` proves it is never read.
+    let map_bytes = editor_fixture::build_synthetic_map(
+        "synthetic-v7",
+        &[
+            ("war3map.wtg", &wtg_bytes),
+            ("war3map.wct", &wct_bytes),
+            ("war3map.j", b"this is not jass (("),
+        ],
+    );
+    let map = pcx_map::Map::parse(&map_bytes).unwrap();
+    let from_map = pcx_play::editor_triggers::compile_editor_map_scripts(
+        &map,
+        "synthetic-v7.w3x",
+        identity(),
+        ScriptAsset {
+            label: "common.j",
+            bytes: V7_PRELUDE.as_bytes(),
+        },
+        ScriptAsset {
+            label: "Blizzard.j",
+            bytes: V7_BLIZZARD,
+        },
+        &catalog,
+        pcx_mpq::checked::ReadBudget {
+            max_archive_bytes: 1 << 20,
+            max_archive_table_bytes: 1 << 16,
+            max_raw_packed_bytes: 1 << 16,
+            max_decoded_bytes: 1 << 16,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        run(&from_map, "Trig_Multi_Actions", &globals),
+        (lowered_trace, lowered_globals)
+    );
+}
+
+#[test]
+fn compile_editor_triggers_refuses_truncated_bad_magic_and_unsupported_wtg_versions() {
+    let catalog = Catalog::parse(
+        "synthetic-TriggerData.txt",
+        "synthetic",
+        "fixture",
+        V7_TRIGGER_DATA,
+    )
+    .unwrap();
+    let wct_bytes = empty_wct(0);
+    for (bytes, expected) in [
+        (b"WTG!".as_slice(), "truncated header"),
+        (b"BAD!\x04\x00\x00\x00".as_slice(), "bad magic"),
+        (
+            b"WTG!\x06\x00\x00\x00".as_slice(),
+            "unsupported war3map.wtg version 6",
+        ),
+        (
+            b"WTG!\x08\x00\x00\x00".as_slice(),
+            "unsupported war3map.wtg version 8",
+        ),
+    ] {
+        let err = compile_editor_triggers(
+            identity(),
+            ScriptAsset {
+                label: "common.j",
+                bytes: V7_PRELUDE.as_bytes(),
+            },
+            ScriptAsset {
+                label: "Blizzard.j",
+                bytes: V7_BLIZZARD,
+            },
+            bytes,
+            &wct_bytes,
+            &catalog,
+        )
+        .err()
+        .expect("expected refusal")
+        .to_string();
+        assert!(err.contains(expected), "got: {err}");
+    }
+}
