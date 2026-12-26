@@ -230,9 +230,7 @@ pub(crate) fn source_bottom(top: f32, height: f32) -> f32 {
 }
 impl SourceTextBox {
     pub(crate) fn origin(&self, physical: Vec2, text: Vec2) -> Vec2 {
-        let width = self
-            .width
-            .unwrap_or_else(|| text.x / physical.x * self.viewport.x);
+        let width = self.width.unwrap_or(text.x / physical.x * self.viewport.x);
         let weight = |value| match value {
             menu_text::JustifyH::Left => 0.,
             menu_text::JustifyH::Center => 0.5,
@@ -1360,6 +1358,42 @@ fn align_items(value: JustifyH) -> AlignItems {
         JustifyH::Left => AlignItems::FlexStart,
         JustifyH::Center => AlignItems::Center,
         JustifyH::Right => AlignItems::FlexEnd,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SourceTextAnchor {
+    pub(crate) right: bool,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+pub(crate) struct SourceTextFrame {
+    // Normalized viewport coordinates preserve the source frame before layout rounding.
+    pub(crate) anchor: SourceTextAnchor,
+    pub(crate) width: Option<f32>,
+    pub(crate) height: f32,
+    pub(crate) justify_h: crate::menu_text::JustifyH,
+    pub(crate) justify_v: crate::menu_text::JustifyV,
+}
+
+impl SourceTextFrame {
+    pub(crate) fn text_origin(&self, viewport: Vec2, text: Vec2) -> Vec2 {
+        let h = match self.justify_h {
+            crate::menu_text::JustifyH::Left => 0.,
+            crate::menu_text::JustifyH::Center => 0.5,
+            crate::menu_text::JustifyH::Right => 1.,
+        };
+        let v = match self.justify_v {
+            crate::menu_text::JustifyV::Top => 0.,
+            crate::menu_text::JustifyV::Middle => 0.5,
+            crate::menu_text::JustifyV::Bottom => 1.,
+        };
+        let frame_width = self.width.map_or(text.x, |width| width * viewport.x);
+        let x = self.anchor.x * viewport.x
+            + (h - if self.anchor.right { 1. } else { 0. }) * frame_width;
+        let y = (1. - self.anchor.y) * viewport.y - v * (self.height * viewport.y - text.y);
+        Vec2::new(x.round() + (-h * text.x).round(), viewport.y - y.round())
     }
 }
 
@@ -2755,41 +2789,5 @@ mod tests {
         }
         map.extend_from_slice(&mpq);
         map
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SourceTextAnchor {
-    pub(crate) right: bool,
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-}
-
-pub(crate) struct SourceTextFrame {
-    // Normalized viewport coordinates preserve the source frame before layout rounding.
-    pub(crate) anchor: SourceTextAnchor,
-    pub(crate) width: Option<f32>,
-    pub(crate) height: f32,
-    pub(crate) justify_h: crate::menu_text::JustifyH,
-    pub(crate) justify_v: crate::menu_text::JustifyV,
-}
-
-impl SourceTextFrame {
-    pub(crate) fn text_origin(&self, viewport: Vec2, text: Vec2) -> Vec2 {
-        let h = match self.justify_h {
-            crate::menu_text::JustifyH::Left => 0.,
-            crate::menu_text::JustifyH::Center => 0.5,
-            crate::menu_text::JustifyH::Right => 1.,
-        };
-        let v = match self.justify_v {
-            crate::menu_text::JustifyV::Top => 0.,
-            crate::menu_text::JustifyV::Middle => 0.5,
-            crate::menu_text::JustifyV::Bottom => 1.,
-        };
-        let frame_width = self.width.map_or(text.x, |width| width * viewport.x);
-        let x = self.anchor.x * viewport.x
-            + (h - if self.anchor.right { 1. } else { 0. }) * frame_width;
-        let y = (1. - self.anchor.y) * viewport.y - v * (self.height * viewport.y - text.y);
-        Vec2::new(x.round() + (-h * text.x).round(), viewport.y - y.round())
     }
 }

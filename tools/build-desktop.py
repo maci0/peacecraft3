@@ -48,7 +48,7 @@ SHIPPED_TARGET_CPU = "generic"
 # PCX_RUST_TOOLCHAIN. The environment may name the same toolchain for a
 # local build; a different one is refused so a shipped binary is never
 # silently built by an ambient `stable` that drifted.
-SHIPPED_RUST_TOOLCHAIN = "1.99.0"
+SHIPPED_RUST_TOOLCHAIN = "1.101.0"
 
 # Archive timestamps honour SOURCE_DATE_EPOCH (reproducible-builds.org):
 # CI sets it from the commit time; unset, the ZIP epoch floor applies, so

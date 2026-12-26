@@ -99,14 +99,12 @@ fn clip(centre: [f64; 2], half: [f64; 2], dimensions: [u32; 2]) -> Option<[f32; 
         (centre[1] - half[1]).max(0.),
         (centre[1] + half[1]).min(height),
     );
-    (x1 > x0 && y1 > y0).then(|| {
-        [
-            (x0 / width) as f32,
-            (y0 / height) as f32,
-            ((x1 - x0) / width) as f32,
-            ((y1 - y0) / height) as f32,
-        ]
-    })
+    (x1 > x0 && y1 > y0).then_some([
+        (x0 / width) as f32,
+        (y0 / height) as f32,
+        ((x1 - x0) / width) as f32,
+        ((y1 - y0) / height) as f32,
+    ])
 }
 
 pub(super) fn update(

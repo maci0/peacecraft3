@@ -132,7 +132,7 @@ impl ErrorLineRules {
             return Some(1.0);
         }
         let remaining = self.hold_seconds + self.fade_seconds - elapsed;
-        (remaining > 0.0).then(|| remaining / self.fade_seconds)
+        (remaining > 0.0).then_some(remaining / self.fade_seconds)
     }
 
     pub(crate) fn decode(

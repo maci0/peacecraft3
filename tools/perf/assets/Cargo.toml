@@ -2,7 +2,7 @@
 name = "peacecraft-assets-perf"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101"
 publish = false
 
 # Own workspace and lockfile: the game workspace and tools/perf stay untouched.

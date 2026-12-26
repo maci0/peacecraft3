@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "pcx-blp"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "jpeg-decoder",
  "pcx-mpq",
@@ -101,26 +101,28 @@ dependencies = [
 
 [[package]]
 name = "pcx-map"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-blp",
  "pcx-mpq",
  "pcx-tga",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "pcx-mpq"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "flate2",
  "implode",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "pcx-objects"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-mpq",
  "pcx-slq",
@@ -129,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "pcx-sim"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-map",
  "pcx-objects",
@@ -138,14 +140,14 @@ dependencies = [
 
 [[package]]
 name = "pcx-slq"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "pcx-tga"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "thiserror",
 ]
@@ -159,9 +161,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "34611df00ec4384840ce3db3961b9140195898b223594a99760834a95c39a2b0"
 dependencies = [
  "unicode-ident",
 ]
@@ -214,23 +216,29 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "unicode-ident"
@@ -239,7 +247,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "zlib-rs"
-version = "0.6.9"
+name = "unicode-normalization"
+version = "0.1.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"

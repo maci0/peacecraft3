@@ -13,72 +13,6 @@ fn bytes(d: &[u8], at: usize, n: usize) -> Result<&[u8], NeutralError> {
     d.get(at..at.checked_add(n).ok_or_else(|| bad(RuleProblem::Range))?)
         .ok_or_else(|| bad(RuleProblem::Range))
 }
-
-#[cfg(test)]
-mod section_storage_tests {
-    use super::*;
-
-    fn image(count: u16) -> Vec<u8> {
-        let mut data = vec![0; 0x1000 + usize::from(count) * 16];
-        data[..2].copy_from_slice(b"MZ");
-        data[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-        data[0x80..0x84].copy_from_slice(b"PE\0\0");
-        data[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
-        data[0x86..0x88].copy_from_slice(&count.to_le_bytes());
-        data[0x94..0x96].copy_from_slice(&0x60u16.to_le_bytes());
-        data[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
-        data[0xb4..0xb8].copy_from_slice(&0x300000u32.to_le_bytes());
-        data[0xd0..0xd4].copy_from_slice(&0x40000u32.to_le_bytes());
-        for i in 0..usize::from(count) {
-            let header = 0xf8 + i * 40;
-            let rva = u32::from(count) - i as u32;
-            let raw = 0x1000 + i * 16;
-            data[header + 8..header + 12].copy_from_slice(&16u32.to_le_bytes());
-            data[header + 12..header + 16].copy_from_slice(&(rva * 0x1000).to_le_bytes());
-            data[header + 16..header + 20].copy_from_slice(&16u32.to_le_bytes());
-            data[header + 20..header + 24].copy_from_slice(&(raw as u32).to_le_bytes());
-            data[header + 36..header + 40].copy_from_slice(&0x60000060u32.to_le_bytes());
-            data[raw] = i as u8;
-        }
-        data
-    }
-
-    #[test]
-    fn section_storage_preserves_order_and_validation_above_inline_capacity() {
-        let budget = RuleInputBudget {
-            image_bytes: 1 << 20,
-            profile_bytes: 1 << 10,
-            sections: 32,
-        };
-        for count in [16, 17] {
-            let data = image(count);
-            let pe = Pe::parse(&data, budget).unwrap();
-            assert_eq!(pe.code_ranges().count(), usize::from(count));
-            assert_eq!(pe.read_from(0x301000, true).unwrap()[0], (count - 1) as u8);
-            let mut overlap = data;
-            let first = overlap[0xf8 + 12..0xf8 + 16].to_vec();
-            overlap[0xf8 + 40 + 12..0xf8 + 40 + 16].copy_from_slice(&first);
-            assert!(Pe::parse(&overlap, budget).is_err());
-        }
-    }
-
-    #[test]
-    fn zero_filled_range_must_fit_in_a_readable_virtual_tail() {
-        let mut data = image(1);
-        data[0xf8 + 8..0xf8 + 12].copy_from_slice(&32_u32.to_le_bytes());
-        let budget = RuleInputBudget {
-            image_bytes: 1 << 20,
-            profile_bytes: 1 << 10,
-            sections: 32,
-        };
-        let pe = Pe::parse(&data, budget).unwrap();
-        assert!(pe.zero_filled(0x301010, 16));
-        assert!(!pe.zero_filled(0x30100f, 2));
-        assert!(!pe.zero_filled(0x30101f, 2));
-        assert!(!pe.zero_filled(0x301010, 0));
-        assert!(!pe.zero_filled(u32::MAX, 2));
-    }
-}
 fn word(d: &[u8], at: usize) -> Result<u16, NeutralError> {
     Ok(u16::from_le_bytes(bytes(d, at, 2)?.try_into().unwrap()))
 }
@@ -504,4 +438,70 @@ pub(super) fn decode_header(d: &[u8]) -> Result<(u32, u32), NeutralError> {
         }
     }
     found.ok_or_else(|| bad(RuleProblem::HeaderShape))
+}
+
+#[cfg(test)]
+mod section_storage_tests {
+    use super::*;
+
+    fn image(count: u16) -> Vec<u8> {
+        let mut data = vec![0; 0x1000 + usize::from(count) * 16];
+        data[..2].copy_from_slice(b"MZ");
+        data[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        data[0x80..0x84].copy_from_slice(b"PE\0\0");
+        data[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        data[0x86..0x88].copy_from_slice(&count.to_le_bytes());
+        data[0x94..0x96].copy_from_slice(&0x60u16.to_le_bytes());
+        data[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        data[0xb4..0xb8].copy_from_slice(&0x300000u32.to_le_bytes());
+        data[0xd0..0xd4].copy_from_slice(&0x40000u32.to_le_bytes());
+        for i in 0..usize::from(count) {
+            let header = 0xf8 + i * 40;
+            let rva = u32::from(count) - i as u32;
+            let raw = 0x1000 + i * 16;
+            data[header + 8..header + 12].copy_from_slice(&16u32.to_le_bytes());
+            data[header + 12..header + 16].copy_from_slice(&(rva * 0x1000).to_le_bytes());
+            data[header + 16..header + 20].copy_from_slice(&16u32.to_le_bytes());
+            data[header + 20..header + 24].copy_from_slice(&(raw as u32).to_le_bytes());
+            data[header + 36..header + 40].copy_from_slice(&0x60000060u32.to_le_bytes());
+            data[raw] = i as u8;
+        }
+        data
+    }
+
+    #[test]
+    fn section_storage_preserves_order_and_validation_above_inline_capacity() {
+        let budget = RuleInputBudget {
+            image_bytes: 1 << 20,
+            profile_bytes: 1 << 10,
+            sections: 32,
+        };
+        for count in [16, 17] {
+            let data = image(count);
+            let pe = Pe::parse(&data, budget).unwrap();
+            assert_eq!(pe.code_ranges().count(), usize::from(count));
+            assert_eq!(pe.read_from(0x301000, true).unwrap()[0], (count - 1) as u8);
+            let mut overlap = data;
+            let first = overlap[0xf8 + 12..0xf8 + 16].to_vec();
+            overlap[0xf8 + 40 + 12..0xf8 + 40 + 16].copy_from_slice(&first);
+            assert!(Pe::parse(&overlap, budget).is_err());
+        }
+    }
+
+    #[test]
+    fn zero_filled_range_must_fit_in_a_readable_virtual_tail() {
+        let mut data = image(1);
+        data[0xf8 + 8..0xf8 + 12].copy_from_slice(&32_u32.to_le_bytes());
+        let budget = RuleInputBudget {
+            image_bytes: 1 << 20,
+            profile_bytes: 1 << 10,
+            sections: 32,
+        };
+        let pe = Pe::parse(&data, budget).unwrap();
+        assert!(pe.zero_filled(0x301010, 16));
+        assert!(!pe.zero_filled(0x30100f, 2));
+        assert!(!pe.zero_filled(0x30101f, 2));
+        assert!(!pe.zero_filled(0x301010, 0));
+        assert!(!pe.zero_filled(u32::MAX, 2));
+    }
 }

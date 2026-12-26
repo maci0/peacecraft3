@@ -70,8 +70,8 @@ in progress.
 
 Requirements (machine-readable where the ecosystem has a file for it):
 
-- **Rust**: edition 2024, `rust-version = 1.99` (`Cargo.toml`).
-  [`rust-toolchain.toml`](rust-toolchain.toml) pins Rust `1.99.0`
+- **Rust**: edition 2024, `rust-version = "1.101"` (`Cargo.toml`).
+  [`rust-toolchain.toml`](rust-toolchain.toml) pins Rust `1.101.0`
   with `rustfmt` + `clippy` and the `wasm32-unknown-unknown` /
   `wasm32-wasip1` targets, so `rustup` selects them on a fresh clone
   instead of failing with `feature edition2024 is required` on an older

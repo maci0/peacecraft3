@@ -110,18 +110,19 @@ dependencies = [
 
 [[package]]
 name = "pcx-assets"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-casc",
  "pcx-mpq",
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "pcx-blp"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "jpeg-decoder",
  "pcx-mpq",
@@ -130,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "pcx-casc"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "flate2",
  "md5",
@@ -139,17 +140,18 @@ dependencies = [
 
 [[package]]
 name = "pcx-map"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-blp",
  "pcx-mpq",
  "pcx-tga",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "pcx-mdl"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-mpq",
  "thiserror",
@@ -157,16 +159,17 @@ dependencies = [
 
 [[package]]
 name = "pcx-mpq"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "flate2",
  "implode",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "pcx-objects"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-mpq",
  "pcx-slq",
@@ -175,14 +178,14 @@ dependencies = [
 
 [[package]]
 name = "pcx-slq"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "pcx-tera"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "pcx-map",
  "pcx-slq",
@@ -191,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "pcx-tga"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "thiserror",
 ]
@@ -212,9 +215,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "34611df00ec4384840ce3db3961b9140195898b223594a99760834a95c39a2b0"
 dependencies = [
  "unicode-ident",
 ]
@@ -250,9 +253,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -260,18 +263,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -310,23 +313,29 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "unicode-ident"
@@ -335,10 +344,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "zlib-rs"
-version = "0.6.9"
+name = "unicode-normalization"
+version = "0.1.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

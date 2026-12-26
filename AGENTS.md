@@ -94,8 +94,8 @@ debt, not permission to copy incompatible behavior.
 ## Rust and build policy
 
 Toolchain is pinned, not floating `stable`: `rust-toolchain.toml` pins Rust
-`1.99.0` (rustfmt + clippy, wasm32 targets), matching workspace
-`rust-version = "1.99"` / `edition = "2024"` in `Cargo.toml` and
+`1.101.0` (rustfmt + clippy, wasm32 targets), matching workspace
+`rust-version = "1.101"` / `edition = "2024"` in `Cargo.toml` and
 `PCX_RUST_TOOLCHAIN` in `.github/workflows/desktop-builds.yml` and
 `SHIPPED_RUST_TOOLCHAIN` in `tools/build-desktop.py` — bump the three pins together.
 Keep direct dependencies at their latest stable releases and refresh compatible

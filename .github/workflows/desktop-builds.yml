@@ -47,7 +47,7 @@ env:
   CARGO_BUILD_JOBS: 2
   # Pinned compiler for every matrix job (Cargo.toml rust-version).
   # tools/build-desktop.py reads the same variable; bump both together.
-  PCX_RUST_TOOLCHAIN: '1.99.0'
+  PCX_RUST_TOOLCHAIN: '1.101.0'
   # Reproducible archives: SDE is set from the commit time in a step
   # below (build-desktop.py clamps it to the ZIP range); C/UTC pin the
   # locale and timezone the build runs under.
