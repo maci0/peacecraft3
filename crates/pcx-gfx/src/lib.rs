@@ -453,33 +453,66 @@ pub fn pose_from_poses(
     }
 }
 
+/// Compute the blended 4x4 skinning matrix for each `MTGC` matrix group.
+///
+/// Classic MDX v800 groups carry 1..=4 bone node IDs in `MATS` with equal
+/// weights (`1 / k` across the `k` resolved bones in the group). Single-bone
+/// groups return that bone's matrix verbatim. Groups with no resolved bones
+/// yield `None` so callers keep the vertex's rest position.
+pub fn group_matrices(mesh: &LoadedMesh, skeleton: &Skeleton) -> Vec<Option<[f32; 16]>> {
+    let mut groups = Vec::with_capacity(mesh.group_counts.len());
+    let mut at = 0usize;
+    for &c in &mesh.group_counts {
+        let n = c as usize;
+        let end = at.saturating_add(n).min(mesh.bone_indices.len());
+        let slice = mesh.bone_indices.get(at..end).unwrap_or(&[]);
+        let mut sum = [0.0f32; 16];
+        let mut count = 0u32;
+        let mut first: Option<[f32; 16]> = None;
+        for id in slice {
+            if let Some(matrix) = skeleton
+                .ids
+                .iter()
+                .position(|found| found == id)
+                .and_then(|index| skeleton.matrices.get(index))
+            {
+                if count == 0 {
+                    first = Some(*matrix);
+                }
+                for (acc, &val) in sum.iter_mut().zip(matrix.iter()) {
+                    *acc += val;
+                }
+                count += 1;
+            }
+        }
+        let blended = match count {
+            0 => None,
+            1 => first,
+            k => {
+                let inv = 1.0 / (k as f32);
+                for acc in &mut sum {
+                    *acc *= inv;
+                }
+                Some(sum)
+            }
+        };
+        groups.push(blended);
+        at = at.saturating_add(n);
+    }
+    groups
+}
+
 /// Skins a mesh's vertices by a posed skeleton.
 ///
-/// Each `GNDX` group selects a node-ID span from `MATS`. Use the first
-/// node ID for the pose matrix. A vertex without a matrix stays in its
-/// rest position.
+/// Each `GNDX` group selects a node-ID span from `MATS`, averaging all
+/// resolved bone matrices in that group with equal weights. A vertex without
+/// a resolved matrix stays in its rest position.
 #[cfg_attr(
     feature = "profile-cpu",
     tracing::instrument(skip_all, target = "pcx_cpu", name = "animation.skin_mesh")
 )]
 pub fn skin_mesh(mesh: &LoadedMesh, skeleton: &Skeleton) -> Vec<[f32; 3]> {
-    // Flatten the group counts into a per-group bone index, exactly as the
-    // decoder's invariant says they nest.
-    let mut group_matrix = Vec::with_capacity(mesh.group_counts.len());
-    let mut at = 0usize;
-    for &c in &mesh.group_counts {
-        let n = c as usize;
-        // The first bone of a group is the one that carries the whole group,
-        // which is what a single-matrix skin needs.
-        // Resolve sparse node ids once per group, rather than per vertex.
-        let matrix = mesh
-            .bone_indices
-            .get(at)
-            .and_then(|id| skeleton.ids.iter().position(|found| found == id))
-            .and_then(|index| skeleton.matrices.get(index));
-        group_matrix.push(matrix);
-        at += n;
-    }
+    let group_matrix = group_matrices(mesh, skeleton);
 
     mesh.positions
         .iter()
@@ -488,7 +521,7 @@ pub fn skin_mesh(mesh: &LoadedMesh, skeleton: &Skeleton) -> Vec<[f32; 3]> {
             let bone = mesh
                 .vertex_groups
                 .get(i)
-                .and_then(|&g| group_matrix.get(g as usize).copied().flatten());
+                .and_then(|&g| group_matrix.get(g as usize).and_then(Option::as_ref));
             match bone {
                 Some(m) => pcx_mdl::transform_point(m, *p),
                 None => *p,
@@ -1414,5 +1447,43 @@ mod sparse_id_tests {
             "expected node 9's matrix, got x={}",
             out[0][0]
         );
+    }
+
+    #[test]
+    fn multi_bone_matrix_groups_average_all_resolved_bones_equally() {
+        let translate = |dx: f32, dy: f32, dz: f32| {
+            let mut m = pcx_mdl::identity();
+            m[12] = dx;
+            m[13] = dy;
+            m[14] = dz;
+            m
+        };
+        let skeleton = Skeleton {
+            matrices: vec![
+                translate(2.0, 0.0, 0.0),
+                translate(6.0, 4.0, 0.0),
+                translate(10.0, 8.0, 12.0),
+            ],
+            ids: vec![3, 7, 11],
+            names: vec!["a".into(), "b".into(), "c".into()],
+        };
+        let mesh = LoadedMesh {
+            positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 2.0, 3.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            tex_coords: vec![[0.0, 0.0]; 3],
+            indices: vec![0, 1, 2],
+            vertex_groups: vec![0, 1, 2],
+            // Group 0: 2 bones (ids 3, 7) -> avg (4, 2, 0)
+            // Group 1: 3 bones (ids 3, 7, 11) -> avg (6, 4, 4)
+            // Group 2: 2 bones where one id (99) is unresolved -> falls back to resolved bone 11
+            bone_indices: vec![3, 7, 3, 7, 11, 99, 11],
+            group_counts: vec![2, 3, 2],
+            geoset: 0,
+            material_id: 0,
+        };
+        let out = skin_mesh(&mesh, &skeleton);
+        assert_eq!(out[0], [4.0, 2.0, 0.0]);
+        assert_eq!(out[1], [6.0, 4.0, 4.0]);
+        assert_eq!(out[2], [11.0, 10.0, 15.0]);
     }
 }

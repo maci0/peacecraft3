@@ -39,6 +39,7 @@ fn draw(
             now: source.now,
             sun: None,
             view: None,
+            camera_rotation: None,
         },
         std::iter::once(&source.row),
     );

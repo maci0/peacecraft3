@@ -408,7 +408,7 @@ fn show(
             assets,
             (&mut queries.visibility, &mut queries.transforms),
             input.terrain,
-            (sun.as_ref().map(|sun| (sun, input.parameters)), None),
+            (sun.as_ref().map(|sun| (sun, input.parameters)), None, None),
         )
     {
         state.last_error = Some(format!("sky: {error}"));

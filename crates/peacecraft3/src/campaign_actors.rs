@@ -75,6 +75,8 @@ struct Actor {
     hidden: Vec<bool>,
     /// Reused vertex colour buffer for sun lighting.
     colours: Vec<[f32; 4]>,
+    /// Camera-facing pose plan for actors that carry full billboarded joints (`0x8`).
+    billboard: Option<pcx_gfx::mdx_billboard::CameraPosePlan>,
     /// A full update has run, so culling may skip later ones.
     posed: bool,
 }
@@ -1396,6 +1398,16 @@ impl Actor {
                 (material.base.alpha_mode, material.extension.clone())
             })
             .collect();
+        let billboard = runtime
+            .joints
+            .joints()
+            .iter()
+            .any(|joint| joint.flags & 0x8 != 0)
+            .then(|| {
+                pcx_gfx::mdx_billboard::CameraPosePlan::checked(&runtime.joints, Quat::IDENTITY)
+                    .ok()
+            })
+            .flatten();
         Ok((
             Self {
                 root,
@@ -1427,6 +1439,7 @@ impl Actor {
                 tints: Vec::new(),
                 hidden: Vec::new(),
                 colours: Vec::new(),
+                billboard,
                 posed: false,
             },
             available_images - remaining,
@@ -1451,12 +1464,13 @@ impl Actor {
         assets: &mut DrawAssets,
         (visibility, transforms): (&mut Query<&mut Visibility>, &mut ActorTransforms<'_, '_>),
         terrain: &pcx_map::Terrain,
-        (light, view): (
+        (light, view, camera_rotation): (
             Option<(
                 &pcx_play::day_night::Sun,
                 &pcx_play::menu_lighting::Parameters,
             )>,
             Option<&Frustum>,
+            Option<Quat>,
         ),
     ) -> Result<(), String> {
         let animation = visual.animation()?;
@@ -1539,6 +1553,11 @@ impl Actor {
                         parameters,
                     )
                 });
+        let billboard_camera = self
+            .billboard
+            .as_ref()
+            .and(camera_rotation)
+            .map(|rotation| (self.world_transform.rotation.inverse() * rotation).normalize());
         // Every output below is a pure function of this key, so an unchanged key leaves the
         // meshes and materials exactly as the previous update wrote them.
         let previous = self.update_key.take();
@@ -1551,6 +1570,7 @@ impl Actor {
             lighting
                 .as_ref()
                 .map(|(direction, sun, _)| (*direction, **sun)),
+            billboard_camera,
         );
         if blend.is_none() && previous.as_ref() == Some(&key) {
             self.key_scratch = key;
@@ -1623,6 +1643,9 @@ impl Actor {
                 *visible = wanted;
             }
         }
+        if let (Some(plan), Some(local_camera)) = (self.billboard.as_mut(), billboard_camera) {
+            plan.set_camera(local_camera).map_err(str::to_owned)?;
+        }
         // The first pose poses every geoset, because Bevy takes each mesh's culling bounds from
         // the vertices it holds when the entity first appears.
         let skippable: &[bool] = if self.posed { &self.hidden } else { &[] };
@@ -1634,7 +1657,7 @@ impl Actor {
                 bones: self.runtime.joints.joints(),
                 pivots: self.runtime.joints.pivots(),
                 global_durations: &self.runtime.global_sequences,
-                camera_pose: None,
+                camera_pose: billboard_camera.and(self.billboard.as_ref()),
                 look_at: look_at.map(|(bone, target)| {
                     (
                         bone,
@@ -1728,6 +1751,8 @@ struct UpdateKey {
     look_at: Option<[u32; 13]>,
     /// Sun direction in model space and the sun, present only for lit geosets.
     light: Option<([u32; 3], pcx_play::day_night::Sun)>,
+    /// Model-space camera rotation bits, present only for billboarded actors.
+    billboard_camera: Option<[u32; 4]>,
 }
 
 impl UpdateKey {
@@ -1738,6 +1763,7 @@ impl UpdateKey {
         tint: [f32; 4],
         look_at: Option<(Vec3, &Transform)>,
         light: Option<(Vec3, pcx_play::day_night::Sun)>,
+        billboard_camera: Option<Quat>,
     ) {
         self.interval = sample.interval;
         self.frame = sample.frame;
@@ -1758,6 +1784,8 @@ impl UpdateKey {
             [x, y, z, tx, ty, tz, rx, ry, rz, rw, sx, sy, sz].map(f32::to_bits)
         });
         self.light = light.map(|(direction, sun)| (direction.to_array().map(f32::to_bits), sun));
+        self.billboard_camera =
+            billboard_camera.map(|rotation| rotation.to_array().map(f32::to_bits));
     }
 }
 
@@ -2049,13 +2077,13 @@ fn project(
     };
     let (channel_scale, cutout) = (parameters.channel_scale, parameters.cutout_reference);
     // The camera was placed earlier this frame; the frustum component still holds the last one.
-    let view = queries
-        .scene
-        .single()
-        .ok()
-        .map(|(_, transform, projection, ..)| {
-            projection.compute_frustum(&GlobalTransform::from(*transform))
-        });
+    let (view, camera_rotation) = match queries.scene.single().ok() {
+        Some((_, transform, projection, ..)) => (
+            Some(projection.compute_frustum(&GlobalTransform::from(*transform))),
+            Some(transform.rotation),
+        ),
+        None => (None, None),
+    };
     let sight = if objects.executed_units().next().is_none() {
         None
     } else {
@@ -2189,7 +2217,11 @@ fn project(
                 &mut assets,
                 (&mut queries.visibility, &mut queries.transforms),
                 &context.terrain,
-                (sun.as_ref().map(|s| (s, &*parameters)), view.as_ref()),
+                (
+                    sun.as_ref().map(|s| (s, &*parameters)),
+                    view.as_ref(),
+                    camera_rotation,
+                ),
             )
         {
             state.last_error = Some(format!("unit {id:?}: {e}"));
@@ -2203,6 +2235,7 @@ fn project(
         now,
         sun: sun.as_ref(),
         view: view.as_ref(),
+        camera_rotation,
     };
     project_ground_items(
         &mut commands,
@@ -2428,7 +2461,11 @@ fn project_ground_items<'a>(
                 assets,
                 (&mut queries.visibility, &mut queries.transforms),
                 draw.terrain,
-                (draw.sun.map(|sun| (sun, draw.parameters)), draw.view),
+                (
+                    draw.sun.map(|sun| (sun, draw.parameters)),
+                    draw.view,
+                    draw.camera_rotation,
+                ),
             )
         {
             state.last_error = Some(format!("item {id:?}: {error}"));
@@ -2483,7 +2520,7 @@ mod tests {
         };
         let key = |sample: &pcx_play::unit_model::Sample, tint: [f32; 4]| {
             let mut key = UpdateKey::default();
-            key.fill(sample, &[400, 0], tint, None, None);
+            key.fill(sample, &[400, 0], tint, None, None, None);
             key
         };
         let base = key(&sample(10, 5000), [1.0; 4]);
@@ -2501,8 +2538,19 @@ mod tests {
             [1.0; 4],
             Some((Vec3::X, &Transform::IDENTITY)),
             None,
+            None,
         );
         assert_ne!(base, moved);
+        let mut rotated = UpdateKey::default();
+        rotated.fill(
+            &sample(10, 5000),
+            &[400, 0],
+            [1.0; 4],
+            None,
+            None,
+            Some(Quat::from_rotation_y(0.5)),
+        );
+        assert_ne!(base, rotated);
     }
 
     #[test]

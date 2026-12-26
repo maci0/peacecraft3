@@ -40,6 +40,8 @@ pub(super) struct Input<'a> {
     pub sun: Option<&'a pcx_play::day_night::Sun>,
     /// Camera frustum; actors outside it skip pose and material updates.
     pub view: Option<&'a bevy::camera::primitives::Frustum>,
+    /// Scene camera rotation in world space, used to orient billboarded joints.
+    pub camera_rotation: Option<Quat>,
 }
 
 pub(super) fn project<'a>(
@@ -108,7 +110,11 @@ pub(super) fn project<'a>(
                 assets,
                 (&mut queries.visibility, &mut queries.transforms),
                 input.terrain,
-                (input.sun.map(|sun| (sun, input.parameters)), input.view),
+                (
+                    input.sun.map(|sun| (sun, input.parameters)),
+                    input.view,
+                    input.camera_rotation,
+                ),
             ) {
                 state.last_error = Some(format!("doodad {id}: {error}"));
             }

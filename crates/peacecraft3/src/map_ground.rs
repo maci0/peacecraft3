@@ -672,6 +672,9 @@ fn prepare_water(
         .map_err(|_| MapGroundError::Allocation)?;
     receipts.push(receipt(&table_asset));
     for (loaded, asset) in frames {
+        use bevy::image::{
+            ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor,
+        };
         let mut water_image = Image::new(
             Extent3d {
                 width: loaded.width,
@@ -680,16 +683,29 @@ fn prepare_water(
             },
             TextureDimension::D2,
             loaded.rgba,
-            TextureFormat::Rgba8UnormSrgb,
+            // Campaign scene cameras composite in numeric sRGB working channels
+            // (`CompositingSpace::Srgb`), so keep water texels numeric.
+            TextureFormat::Rgba8Unorm,
             RenderAssetUsages::default(),
         );
-        water_image.sampler = bevy::image::ImageSampler::linear();
+        // Water mesh UVs span tile coordinates `[cx, cy]`, so the sampler must
+        // repeat across tiles rather than clamping to the border texel.
+        water_image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            address_mode_w: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            ..default()
+        });
         frame_handles.push(images.add(water_image));
         receipts.push(receipt(&asset));
     }
     let material = materials.add(StandardMaterial {
         base_color_texture: frame_handles.first().cloned(),
-        base_color: Color::WHITE,
+        base_color: Color::linear_rgba(1.0, 1.0, 1.0, 1.0),
+        unlit: true,
         alpha_mode: AlphaMode::Blend,
         double_sided: true,
         cull_mode: None,
@@ -1273,9 +1289,24 @@ mod tests {
         assert_eq!(frames.len(), 3);
         assert_eq!(images.len(), 3);
         assert_eq!(receipts.len(), 4);
+        let mat = materials.get(&material).unwrap();
+        assert_eq!(mat.base_color_texture, Some(frames[0].clone()));
+        assert!(mat.unlit);
+        let first = images.get(&frames[0]).unwrap();
         assert_eq!(
-            materials.get(&material).unwrap().base_color_texture,
-            Some(frames[0].clone())
+            first.texture_descriptor.format,
+            bevy::render::render_resource::TextureFormat::Rgba8Unorm
+        );
+        let bevy::image::ImageSampler::Descriptor(sampler) = &first.sampler else {
+            panic!("water sampler must configure Repeat address mode");
+        };
+        assert_eq!(
+            sampler.address_mode_u,
+            bevy::image::ImageAddressMode::Repeat
+        );
+        assert_eq!(
+            sampler.address_mode_v,
+            bevy::image::ImageAddressMode::Repeat
         );
     }
 
