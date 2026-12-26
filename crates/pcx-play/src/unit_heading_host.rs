@@ -1,5 +1,4 @@
 //! Canonical logical/visual heading state on the source physics request.
-use super::super::combat::{MissileSpeed, attack_class, weapon_slot};
 use super::*;
 use crate::{native_game_clock::Point, script_random::real, unit_activity::heading};
 
@@ -15,6 +14,7 @@ pub(crate) struct Heading {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Target {
     Unit(HandleId),
+    Attack(HandleId),
     Static(heading::timed::Target),
 }
 
@@ -255,15 +255,8 @@ impl ObjectHost {
         let activity = record.activity.as_ref().expect("timed activity");
         let mut reasons = Vec::new();
         if let Some(weapon) = record.combat.as_ref().and_then(|c| c.weapon) {
-            let slot = weapon_slot(&record.definition, &weapon)
-                .ok_or_else(|| self.heading_error("timed facing weapon slot is unresolved"))?;
-            let class = attack_class(&record.definition, slot, &weapon)
-                .map_err(|reason| self.heading_error(reason))?;
             if record.acquire_range.is_some() {
                 reasons.push("acquire_range_override");
-            }
-            if !class.melee {
-                reasons.push("non_melee_weapon");
             }
             if !weapon.acquire.is_finite() || weapon.acquire <= 0.0 {
                 reasons.push("invalid_weapon_acquire");
@@ -271,20 +264,8 @@ impl ObjectHost {
             if !weapon.range.is_finite() || weapon.range <= 0.0 {
                 reasons.push("invalid_weapon_range");
             }
-            if weapon.missile_speed != MissileSpeed::Instant {
-                reasons.push("non_instant_missile");
-            }
-            if weapon.damage_point.is_none() {
-                reasons.push("missing_damage_point");
-            }
-            if weapon.min_range != 0.0 {
-                reasons.push("nonzero_min_range");
-            }
-            if weapon.splash.is_some() {
-                reasons.push("splash_weapon");
-            }
         }
-        // shortcut: nondefault weapons, moving requests and paused relations require further qualification.
+        // shortcut: acquire overrides, moving requests and paused relations require further qualification.
         if !record.shown {
             reasons.push("hidden");
         }
@@ -622,6 +603,84 @@ impl ObjectHost {
         Ok(Some((heading, ready)))
     }
 
+    /// Native `CAbilityAttack` facing gate (`0xb1d929` -> `0x7ff310` -> `0x8bbaa0` / `0xb21a20`).
+    /// Tests logical facing against `half_angle` (`Misc/AttackHalfAngle`); if outside the cone,
+    /// schedules stationary turning (`Target::Attack`) without snapping logical facing.
+    pub(crate) fn prepare_native_attack_facing(
+        &self,
+        unit: HandleId,
+        target: HandleId,
+        half_angle: f32,
+    ) -> Result<Option<(Heading, bool)>, Error> {
+        if !self.native_clock_driving() {
+            return Ok(None);
+        }
+        self.require_no_static_heading(unit, "attack facing")?;
+        let record = self.executed_unit(unit)?;
+        let Some(mut heading) = record.activity.as_ref().and_then(|a| a.heading) else {
+            return Ok(None);
+        };
+        if record.activity.as_ref().is_some_and(|a| a.turn.is_some()) {
+            return Err(
+                self.heading_error("attack facing during a script timed turn is not qualified")
+            );
+        }
+        let from = record
+            .position
+            .ok_or_else(|| self.heading_error("heading source position missing"))?;
+        let to = self
+            .executed_unit(target)?
+            .position
+            .ok_or_else(|| self.heading_error("heading target position missing"))?;
+        let rules = self
+            .unit_activity
+            .as_ref()
+            .and_then(|s| s.rules.heading_rules())
+            .ok_or_else(|| self.heading_error("heading rules missing"))?;
+        let profile = rules
+            .profile
+            .as_ref()
+            .ok_or_else(|| self.heading_error("heading profile missing"))?;
+        let numeric = self
+            .numeric
+            .as_ref()
+            .ok_or_else(|| self.heading_error("heading numeric source missing"))?;
+        let vector = [
+            f32::from_bits(
+                real::sub(to[0].to_bits(), from[0].to_bits())
+                    .map_err(|e| self.heading_error(e.to_string()))?,
+            ),
+            f32::from_bits(
+                real::sub(to[1].to_bits(), from[1].to_bits())
+                    .map_err(|e| self.heading_error(e.to_string()))?,
+            ),
+        ];
+        let ready = if profile
+            .direction
+            .coincident(vector)
+            .map_err(|e| self.heading_error(e))?
+        {
+            true
+        } else {
+            let goal = profile
+                .direction
+                .angle(numeric, vector, rules.full_turn, profile.zero)
+                .map_err(|e| self.heading_error(e))?;
+            rules
+                .facing_within(heading.state.logical, goal, half_angle)
+                .map_err(|e| self.heading_error(e.to_string()))?
+        };
+        heading.target = if ready {
+            match heading.target {
+                Some(Target::Attack(_)) => None,
+                other => other,
+            }
+        } else {
+            Some(Target::Attack(target))
+        };
+        Ok(Some((heading, ready)))
+    }
+
     pub(crate) fn commit_native_heading_target(&mut self, unit: HandleId, prepared: Heading) {
         let Entry::Unit { record } = self.inner.entry_mut(unit).expect("prepared heading unit")
         else {
@@ -864,6 +923,11 @@ impl ObjectHost {
                         heading.speed,
                         true,
                     ),
+                    Target::Attack(target) => (
+                        self.executed_unit(target).ok().and_then(|t| t.position),
+                        heading.speed,
+                        false,
+                    ),
                     Target::Static(target) => (Some(target.point), target.speed, false),
                 };
                 let Some(to) = target_position else {
@@ -871,7 +935,7 @@ impl ObjectHost {
                     updates
                         .try_reserve(1)
                         .map_err(|_| self.heading_error("physics logical storage"))?;
-                    updates.push((unit, heading, true));
+                    updates.push((unit, heading, spell));
                     continue;
                 };
                 let from = record
@@ -1036,7 +1100,7 @@ impl ObjectHost {
 fn timed_facing_refusal_message(unit: HandleId, rawcode: [u8; 4], reasons: &[&str]) -> String {
     let rawcode = String::from_utf8_lossy(&rawcode);
     format!(
-        "timed facing requires a qualified stationary unit with a supported default melee weapon or no weapon and no active order (unit {unit:?}, rawcode {rawcode}, failing: {})",
+        "timed facing requires a qualified stationary unit with a supported default weapon or no weapon and no active order (unit {unit:?}, rawcode {rawcode}, failing: {})",
         reasons.join(", ")
     )
 }
@@ -1111,7 +1175,7 @@ mod tests {
         let message =
             timed_facing_refusal_message(unit, *b"ugho", &["acquire_range_override", "paused"]);
         assert!(message.starts_with(
-            "timed facing requires a qualified stationary unit with a supported default melee weapon or no weapon and no active order"
+            "timed facing requires a qualified stationary unit with a supported default weapon or no weapon and no active order"
         ));
         assert!(message.contains(&format!("unit {unit:?}")), "{message}");
         assert!(message.contains("rawcode ugho"), "{message}");

@@ -201,6 +201,8 @@ impl Combat {
 
 pub(super) struct Rules {
     rules: CombatRules,
+    /// `Misc/AttackHalfAngle` (radians), when admitted from profile data (`0xb1d929` -> `0x7ff310`).
+    attack_half_angle: Option<f32>,
     attack_order: i32,
     /// The registered `attackground` order, when the selected registry has one.
     pub(super) ground_order: Option<i32>,
@@ -799,6 +801,7 @@ impl ObjectHost {
         let death_event = self.optional_widget_death_event(&death_event_source)?;
         self.combat = Some(Rules {
             rules,
+            attack_half_angle: None,
             attack_order,
             ground_order: self
                 .order_registry
@@ -817,6 +820,34 @@ impl ObjectHost {
             missiles: Vec::new(),
             ground_missiles: Vec::new(),
         });
+        Ok(())
+    }
+
+    /// Reads `Misc/AttackHalfAngle` (radians) from profile data (`0xb1d929` -> `0x430620`).
+    pub fn read_attack_half_angle(
+        profiles: &[(&str, &[u8])],
+        max_bytes: usize,
+    ) -> Result<f32, String> {
+        let ([half_angle], _) =
+            pcx_objects::editor::misc::misc_scalars(profiles, ["AttackHalfAngle"], max_bytes)?;
+        half_angle
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or_else(|| "missing or invalid Misc/AttackHalfAngle".into())
+    }
+
+    /// Admits the `Misc/AttackHalfAngle` (radians) gate for native-clock attack swings.
+    pub fn admit_attack_half_angle(&mut self, half_angle: f32) -> Result<(), Error> {
+        if !half_angle.is_finite() || half_angle < 0.0 {
+            return Err(self.inner.error(
+                ORDER,
+                Failure::UnitActivity("AttackHalfAngle must be finite and non-negative".into()),
+            ));
+        }
+        let rules = self.combat.as_mut().ok_or_else(|| {
+            self.inner
+                .error(ORDER, Failure::UnitState("combat must be admitted first"))
+        })?;
+        rules.attack_half_angle = Some(half_angle);
         Ok(())
     }
 
@@ -2362,11 +2393,29 @@ impl ObjectHost {
                 .live(target)
                 .and_then(|t| t.position)
                 .expect("live target");
-            let reach = weapon.range
-                + self.unit_collision_radius(unit, name)?
-                + self.unit_collision_radius(target, name)?;
+            let own_radius = self.unit_collision_radius(unit, name)?;
+            let target_radius = self.unit_collision_radius(target, name)?;
+            let reach = weapon.range + own_radius + target_radius;
             let gap = distance(position, target_position);
-            if gap > reach {
+            // Native CAbilityAttack (`0xb1d90d`) tests weapon reach via `0x7ff5d0` (IsUnitInRange).
+            let in_reach = if self.native_clock_driving()
+                && let Some(placement) = self.unit_placement.as_ref()
+                && let Ok(range_rules) = placement.rules().group_range()
+            {
+                range_rules
+                    .unit_in_range_unit(
+                        position,
+                        own_radius,
+                        target_position,
+                        target_radius,
+                        weapon.range,
+                        placement.world_bounds()[0],
+                    )
+                    .map_err(|e| self.inner.error(name, Failure::UnitActivity(e)))?
+            } else {
+                gap <= reach
+            };
+            if !in_reach {
                 if held {
                     // Hold Position neither chases nor keeps a target that left its reach.
                     self.clear_combat_target(unit);
@@ -2400,6 +2449,21 @@ impl ObjectHost {
             };
             match swing {
                 None if now >= ready_at => {
+                    let attack_half_angle = self.combat.as_ref().expect("combat").attack_half_angle;
+                    let heading = if let Some(half_angle) = attack_half_angle {
+                        match self.prepare_native_attack_facing(unit, target, half_angle)? {
+                            Some((prepared, false)) => {
+                                self.commit_native_heading_target(unit, prepared);
+                                continue;
+                            }
+                            Some((prepared, true)) => Some(prepared),
+                            None => {
+                                self.prepare_native_unit_look_at(unit, position, target_position)?
+                            }
+                        }
+                    } else {
+                        self.prepare_native_unit_look_at(unit, position, target_position)?
+                    };
                     let speed =
                         self.hero_combat_bonuses(unit)?.speed - self.attack_speed_penalty(unit);
                     if !speed.is_finite() || speed <= 0.0 {
@@ -2415,8 +2479,6 @@ impl ObjectHost {
                             .inner
                             .error(name, Failure::UnitActivity(ABSENT_DAMAGE_POINT.into())));
                     };
-                    let heading =
-                        self.prepare_native_unit_look_at(unit, position, target_position)?;
                     self.orb_swing_start(unit, weapon.range, target)?;
                     if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
                         Self::commit_native_unit_facing(record, facing, heading);

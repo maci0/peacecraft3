@@ -402,3 +402,37 @@ native/WASM Clippy and both library builds pass. Private final-v3 source,
 artifact and one-test receipts remain in
 `/tmp/pc3-continue-acquire-validation/`; earlier failed fixture attempts remain
 separate. No application or original-client replay is included in this cohort.
+
+## Native attack facing (`AttackHalfAngle`) and wider weapon admission (2026-12-27)
+
+Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
+`3f2ed0120d80578bf07e4423296dade1adfb959d59a2d20a7584224559570eed` (native-code).
+
+- `SetUnitFacingTimed` (`0x4ab440` -> `0x800140`) submits the static facing
+  cluster relation directly on the unit's physics wrapper (`[unit+0x26c]`) and
+  does not branch on weapon type (`weapTp1`), missile speed, splash area,
+  minimum range, or damage point. Stationary timed-facing admission in
+  `prepare_native_timed_facing` now admits ordinary stationary armed units
+  regardless of melee/ranged/missile/splash/min-range weapon class; active
+  acquire-range overrides, non-positive acquire/range, paused/moving/order and
+  captain/harvest/training/curse exclusions remain guarded.
+- In `CAbilityAttack` (`0xb1d8db..0xb1dbb2`):
+  - Weapon reach (`0xb1d90d`) calls `0x7ff5d0` (the same normalized 1/32-grid
+    predicate as `IsUnitInRange`, with `[0x10db0a4]` floor and `[0x10db054]`
+    squared tolerance).
+  - Before starting a swing or firing `EVENT_UNIT_ATTACKED`, `0xb1d929` reads
+    `[Misc]/AttackHalfAngle` (radians) via `0x430620` and tests logical facing
+    through `0x7ff310` -> `0x8bbaa0` (using the same `direction::angle`,
+    shortest-arc `0x8a19b0`, and `[0x10db124]` tolerance as `cast_ready`).
+  - When outside `AttackHalfAngle`, `0xb1d959` calls `0xb21a20` -> `0xb67fb0`
+    (`CAbilityMove`) to turn toward the target across native physics frames
+    without snapping logical facing, starting a swing, or queueing
+    `EVENT_UNIT_ATTACKED`.
+  - Once facing enters `AttackHalfAngle`, `0xb1db6e` calls `0x68ae00`
+    (`0x8023e` `EVENT_UNIT_ATTACKED`) and `0xb1dba6` calls `0xb23750` to arm
+    the cooldown (`0xd01b0`) and damage-point (`0xd01b1`) timers.
+- `CAbilityAttack` acquisition cadence and reaction delay (`0xb191e0` initial
+  `0xd01c1` `0.5 * SecondaryReal(ch=2)`, `0xb1c4f0` fixed `0.5s`/`1.0s`
+  reschedule, `0xd0163` -> `0xb25220` `Misc/ReactionDelay * SecondaryReal(ch=9)`
+  -> `0xd01af` -> `0xb226f0`) remain wired in the follow-up slice once the
+  shared `AttackTimingRules` and secondary-RNG host APIs land on `main`.
