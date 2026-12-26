@@ -78,13 +78,16 @@ fn owned_vm_retains_distinct_condition_wrappers_without_evaluating_them() {
             .failure
             == Failure::WrongFamily
     );
-    assert!(
+    assert_eq!(
         vm.host()
             .native("DestroyCondition", std::slice::from_ref(&a))
-            .unwrap_err()
-            .contains("unsupported")
+            .unwrap(),
+        Value::Null
     );
-    assert!(vm.host().condition_callback(id(&a)).is_ok());
+    assert_eq!(
+        vm.host().condition_callback(id(&a)).unwrap_err().failure,
+        Failure::Identity
+    );
     assert_eq!(vm.global("hits"), Value::Int(11));
 }
 #[test]

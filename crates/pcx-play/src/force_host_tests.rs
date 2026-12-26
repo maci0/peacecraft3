@@ -270,17 +270,17 @@ fn force_remove_clear_and_destroy_release_memberships_and_revoke_identity() {
         .unwrap();
     assert_eq!(h.force_members(id(&g)).unwrap(), &[id(&p0)]);
     // ForceClear empties f and releases its slot.
-    h.native("ForceClear", &[f.clone()]).unwrap();
+    h.native("ForceClear", std::slice::from_ref(&f)).unwrap();
     assert!(h.force_members(id(&f)).unwrap().is_empty());
     h.native("ForceAddPlayer", &[g.clone(), p1.clone()])
         .unwrap();
     assert_eq!(h.force_members(id(&g)).unwrap(), &[id(&p0), id(&p1)]);
     // DestroyForce clears g's memberships, releases budget, and revokes g's identity.
-    h.native("DestroyForce", &[g.clone()]).unwrap();
+    h.native("DestroyForce", std::slice::from_ref(&g)).unwrap();
     assert!(h.force_members(id(&g)).is_err());
     assert!(h.inner().kind(id(&g)).is_err());
-    assert!(h.native("DestroyForce", &[g.clone()]).is_err());
-    assert!(h.native("ForceClear", &[g.clone()]).is_err());
+    assert!(h.native("DestroyForce", std::slice::from_ref(&g)).is_err());
+    assert!(h.native("ForceClear", std::slice::from_ref(&g)).is_err());
     assert!(
         h.native("ForceRemovePlayer", &[g.clone(), p0.clone()])
             .is_err()

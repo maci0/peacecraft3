@@ -394,7 +394,12 @@ fn s2r_matches_native_decimal_parser_and_runs_through_object_host() {
     assert_eq!(p.string_to_real(b"1.5.9").unwrap(), 1.875);
     // Past 9 significant digits: 10th digit scales exponent instead of overflowing mantissa.
     assert_eq!(p.string_to_real(b"1000000000").unwrap(), 1_000_000_000.0);
-    assert_eq!(p.string_to_real(b"1234567899.5").unwrap(), 1_234_567_890.0);
+    let expected_9dig_scaled =
+        f32::from_bits(real::mul(real::from_i32(123_456_789).unwrap(), 10.0f32.to_bits()).unwrap());
+    assert_eq!(
+        p.string_to_real(b"1234567899.5").unwrap().to_bits(),
+        expected_9dig_scaled.to_bits()
+    );
     // Leading zeros do not consume the 9-significant-digit budget.
     assert_eq!(p.string_to_real(b"000000000000042").unwrap(), 42.0);
     // Overflowing exponent refuses explicitly instead of producing infinity.

@@ -758,7 +758,6 @@ impl ObjectHost {
     /// `IsTriggerWaitOnSleeps` (`0x499930`), `GetTriggerEvalCount` (`0x496d60`),
     /// `GetTriggerExecCount` (`0x496de0`) from `Warcraft III.exe` 1.29.2.9231.
     fn trigger_lifecycle_native(&mut self, name: &str, args: &[Value]) -> Result<Value, Error> {
-        let fail = |why| self.inner.error(name, why);
         match (name, args) {
             (RESET, [Value::Null]) => Ok(Value::Null),
             (RESET, [Value::Handle(id)]) => match self.inner.entry_mut(*id)? {
@@ -771,8 +770,8 @@ impl ObjectHost {
                     *exec_count = 0;
                     Ok(Value::Null)
                 }
-                Entry::DeadTrigger => Err(fail(Failure::Identity)),
-                _ => Err(fail(Failure::WrongFamily)),
+                Entry::DeadTrigger => Err(self.inner.error(name, Failure::Identity)),
+                _ => Err(self.inner.error(name, Failure::WrongFamily)),
             },
             (WAIT_ON_SLEEPS, [Value::Null, Value::Bool(_)]) => Ok(Value::Null),
             (WAIT_ON_SLEEPS, [Value::Handle(id), Value::Bool(flag)]) => {
@@ -781,8 +780,8 @@ impl ObjectHost {
                         *wait_on_sleeps = *flag;
                         Ok(Value::Null)
                     }
-                    Entry::DeadTrigger => Err(fail(Failure::Identity)),
-                    _ => Err(fail(Failure::WrongFamily)),
+                    Entry::DeadTrigger => Err(self.inner.error(name, Failure::Identity)),
+                    _ => Err(self.inner.error(name, Failure::WrongFamily)),
                 }
             }
             (IS_WAIT_ON_SLEEPS, [Value::Null]) => Ok(Value::Bool(false)),
@@ -793,9 +792,10 @@ impl ObjectHost {
             (EVAL_COUNT, [Value::Handle(id)]) => self.trigger_eval_count(*id).map(Value::Int),
             (EXEC_COUNT, [Value::Null]) => Ok(Value::Int(0)),
             (EXEC_COUNT, [Value::Handle(id)]) => self.trigger_exec_count(*id).map(Value::Int),
-            _ => Err(fail(Failure::TriggerState(
-                "arguments do not match the trigger native declaration",
-            ))),
+            _ => Err(self.inner.error(
+                name,
+                Failure::TriggerState("arguments do not match the trigger native declaration"),
+            )),
         }
     }
 }

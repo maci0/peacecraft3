@@ -596,6 +596,10 @@ impl RealOps for NumericPolicy {
             real::from_i32(signed).map_err(|why| self.runtime_error(why))?
         };
         let pow10 = |exp: i32| -> Result<u32, real::MathError> {
+            // `10^39 > f32::MAX` always overflows binary32.
+            if exp > 38 {
+                return Err(real::MathError::Unsupported);
+            }
             let mut factor = 10.0f32.to_bits();
             let mut acc = 1.0f32.to_bits();
             let mut n = exp;
