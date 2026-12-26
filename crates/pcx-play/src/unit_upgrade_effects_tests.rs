@@ -761,3 +761,144 @@ fn rtma_refuses_when_the_new_records_exceed_the_tech_limit_budget() {
             .is_empty()
     );
 }
+
+#[test]
+fn rhpo_and_rman_scale_owner_base_life_and_mana_across_levels_and_creation() {
+    let table = Table::synthetic(
+        &[*b"rhpo", *b"rman"],
+        vec![(
+            code(b"Qpct"),
+            vec![slot(1, b"rhpo", 0.25, 0.15), slot(2, b"rman", 0.5, 0.25)],
+        )],
+    );
+    let (mut vm, a, _) = open_with(table, "Qpct");
+    let player = owner(&mut vm, a);
+    // Damage life to half (50/100); mana starts at 50/200.
+    vm.host().inner.set_test_life(a, 50.0);
+    // Level 1: rhpo +25% of 100 = +25 (max 125, life 63 half-up from 62.5);
+    // rman +50% of 200 = +100 (max 300, mana 75).
+    research(&mut vm, player, b"Qpct", 1).unwrap();
+    assert_eq!(pools(&mut vm, a), [63.0, 125.0, 75.0, 300.0]);
+    assert!(vm.host().inner.unapplied_upgrade_effects().is_empty());
+    // Level 2: rhpo +15% of 100 = +15 (max 140, life 71 from 63/125*140=70.56);
+    // rman +25% of 200 = +50 (max 350, mana 88 from 75/300*350=87.5).
+    research(&mut vm, player, b"Qpct", 2).unwrap();
+    assert_eq!(pools(&mut vm, a), [71.0, 140.0, 88.0, 350.0]);
+    // Unit created while level 2 is researched gets delta(0, 2) = +40% HP (+40) and +75% mana (+150).
+    let Value::Handle(created) = vm
+        .host()
+        .native(
+            "CreateUnit",
+            &[
+                Value::Handle(player),
+                Value::Int(code(b"u001")),
+                Value::Real(80.0),
+                Value::Real(16.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap()
+    else {
+        panic!("created unit");
+    };
+    assert_eq!(pools(&mut vm, created), [140.0, 140.0, 88.0, 350.0]);
+    // Reverting to level 0 returns the created unit to base maxima.
+    research(&mut vm, player, b"Qpct", 0).unwrap();
+    assert_eq!(pools(&mut vm, created)[1], 100.0);
+    assert_eq!(pools(&mut vm, created)[3], 200.0);
+}
+
+#[test]
+fn rhpr_applies_to_existing_and_new_units_and_refuses_negative_rate() {
+    let table = Table::synthetic(
+        &[*b"rhpr"],
+        vec![
+            (code(b"Qreg"), vec![slot(1, b"rhpr", 1.5, 0.5)]),
+            (code(b"Qbdr"), vec![slot(1, b"rhpr", -1000.0, 0.0)]),
+        ],
+    );
+    let (mut vm, unit, _) = open_with(table, "Qreg,Qbdr");
+    let player = owner(&mut vm, unit);
+    let base = vm
+        .host()
+        .inner
+        .unit_vitals(unit)
+        .unwrap()
+        .unwrap()
+        .regen
+        .life_per_second;
+    vm.host().inner.set_test_life(unit, 20.0);
+    research(&mut vm, player, b"Qreg", 2).unwrap();
+    let upgraded = vm.host().inner.unit_vitals(unit).unwrap().unwrap();
+    assert!((upgraded.regen.life_per_second - base - 2.0).abs() < 0.00001);
+    assert!(vm.host().inner.unapplied_upgrade_effects().is_empty());
+    vm.host().inner.next_timer_expiry(3.0, &mut 1000).unwrap();
+    vm.host()
+        .inner
+        .advance_unit_activity(3.0, &mut 65536)
+        .unwrap();
+    let after = vm.host().inner.unit_vitals(unit).unwrap().unwrap();
+    assert!((after.life - upgraded.life - 3.0 * upgraded.regen.life_per_second).abs() < 0.0001);
+    let Value::Handle(created) = vm
+        .host()
+        .native(
+            "CreateUnit",
+            &[
+                Value::Handle(player),
+                Value::Int(code(b"u001")),
+                Value::Real(80.0),
+                Value::Real(16.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap()
+    else {
+        panic!("created unit");
+    };
+    let created_rate = vm
+        .host()
+        .inner
+        .unit_vitals(created)
+        .unwrap()
+        .unwrap()
+        .regen
+        .life_per_second;
+    assert!((created_rate - base - 2.0).abs() < 0.00001);
+    // Negative resulting rate refuses atomically without changing research level or regen rate.
+    let err = research(&mut vm, player, b"Qbdr", 1).unwrap_err();
+    assert!(err.contains("life regeneration"), "{err}");
+    assert!(
+        (vm.host()
+            .inner
+            .unit_vitals(unit)
+            .unwrap()
+            .unwrap()
+            .regen
+            .life_per_second
+            - base
+            - 2.0)
+            .abs()
+            < 0.00001
+    );
+    assert!(
+        vm.host()
+            .inner
+            .player_settings(player)
+            .unwrap()
+            .research_levels
+            .iter()
+            .all(|(id, _)| *id != code(b"Qbdr"))
+    );
+    research(&mut vm, player, b"Qreg", 0).unwrap();
+    for u in [unit, created] {
+        let rate = vm
+            .host()
+            .inner
+            .unit_vitals(u)
+            .unwrap()
+            .unwrap()
+            .regen
+            .life_per_second;
+        assert!((rate - base).abs() < 0.00001);
+    }
+}
