@@ -100,10 +100,10 @@ fn load_texture(
         }
     }
     let texels = [texture.width, texture.height];
-    let image = images.add(pcx_gfx::viewer::rgba_image(&texture));
+    let image = images.add(crate::menu_composition::image(&texture));
     Ok(Loaded {
         material: materials.add(StandardMaterial {
-            base_color: Color::srgba_u8(r, g, b, a),
+            base_color: crate::menu_composition::colour_u8(r, g, b, a),
             base_color_texture: Some(image),
             unlit: true,
             alpha_mode: AlphaMode::Blend,
@@ -174,10 +174,45 @@ fn draw(
     let Some(host) = session.host() else {
         return;
     };
+    let objects = host.objects();
     let state = &mut *state;
+    let sight = if objects.executed_units().next().is_none() {
+        None
+    } else {
+        match crate::campaign_actors::unit_publication_sight(objects) {
+            Ok(sight) => sight,
+            Err(reason) => {
+                state.last_error = Some(reason);
+                return;
+            }
+        }
+    };
     let mut wanted = Vec::new();
-    for (unit_id, unit) in host.objects().executed_units() {
+    for (unit_id, unit) in objects.executed_units() {
         if !unit.shown || unit.combat.as_ref().is_some_and(|c| c.dead) {
+            continue;
+        }
+        let publish = match sight {
+            Some(viewer) => crate::campaign_actors::shown_unit_is_published(
+                unit.shown,
+                unit.position,
+                true,
+                |position| {
+                    objects
+                        .vision_presented(viewer.identity, position, viewer.fog, viewer.mask)
+                        .map_err(|error| error.to_string())
+                },
+            ),
+            None => Ok(true),
+        };
+        let publish = match publish {
+            Ok(publish) => publish,
+            Err(error) => {
+                state.last_error = Some(error);
+                return;
+            }
+        };
+        if !publish {
             continue;
         }
         let shadows = match state.shadows.get(&unit_id) {
@@ -204,7 +239,7 @@ fn draw(
     }
     state
         .shadows
-        .retain(|unit, _| host.objects().executed_unit(*unit).is_ok());
+        .retain(|unit, _| objects.executed_unit(*unit).is_ok());
     let mut placed: BTreeMap<(HandleId, Layer), Placement> = BTreeMap::new();
     if !wanted.is_empty() {
         let Some(reader) = reader.as_ref() else {

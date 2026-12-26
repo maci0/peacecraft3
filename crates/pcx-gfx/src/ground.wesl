@@ -1,5 +1,5 @@
 import bevy_pbr::render::mesh_functions;
-import bevy_pbr::render::view_transformations::position_world_to_clip;
+import bevy_pbr::render::view_transformations::{position_world_to_clip, position_world_to_view};
 
 struct GroundUniform {
     layer_base: array<vec4<u32>, 4>,
@@ -35,6 +35,7 @@ struct VertexOut {
     @location(1) @interpolate(flat) selectors: vec4<u32>,
     @location(2) world_xy: vec2<f32>,
     @location(3) light: vec3<f32>,
+    @location(4) view_depth: f32,
 }
 
 @vertex
@@ -47,6 +48,7 @@ fn vertex(vertex: VertexIn) -> VertexOut {
     );
     out.position = position_world_to_clip(world_position.xyz);
     out.world_xy = vec2<f32>(world_position.x, -world_position.z);
+    out.view_depth = abs(position_world_to_view(world_position.xyz).z);
     out.light = vec3<f32>(1.0);
     if ground.light_direction.w != 0.0 {
         let normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex.instance_index);
@@ -104,5 +106,31 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let coverage = textureSample(boundary_texture, boundary_sampler, uv).r;
         color = vec4<f32>(mix(color.rgb, ground.boundary_color.rgb, coverage * ground.boundary_color.a), 1.0);
     }
-    return vec4<f32>(color.rgb, 1.0);
+    var out_color = vec4<f32>(color.rgb, 1.0);
+@if(DISTANCE_FOG) {
+    let fog_params = bevy_pbr::render::mesh_view_bindings::fog;
+    if fog_params.mode == bevy_pbr::render::mesh_view_types::FOG_MODE_LINEAR {
+        out_color = bevy_pbr::render::fog::linear_fog(
+            fog_params,
+            out_color,
+            in.view_depth,
+            vec3<f32>(0.0),
+        );
+    } else if fog_params.mode == bevy_pbr::render::mesh_view_types::FOG_MODE_EXPONENTIAL {
+        out_color = bevy_pbr::render::fog::exponential_fog(
+            fog_params,
+            out_color,
+            in.view_depth,
+            vec3<f32>(0.0),
+        );
+    } else if fog_params.mode == bevy_pbr::render::mesh_view_types::FOG_MODE_EXPONENTIAL_SQUARED {
+        out_color = bevy_pbr::render::fog::exponential_squared_fog(
+            fog_params,
+            out_color,
+            in.view_depth,
+            vec3<f32>(0.0),
+        );
+    }
+}
+    return vec4<f32>(out_color.rgb, 1.0);
 }

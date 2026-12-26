@@ -1894,10 +1894,10 @@ fn advance_doodad_particles(
 }
 
 #[derive(Clone, Copy)]
-struct LocalViewer {
-    identity: HandleId,
-    fog: bool,
-    mask: bool,
+pub(crate) struct LocalViewer {
+    pub(crate) identity: HandleId,
+    pub(crate) fog: bool,
+    pub(crate) mask: bool,
 }
 
 fn unit_publication_sight_gate(
@@ -1911,7 +1911,7 @@ fn unit_publication_sight_gate(
     }
 }
 
-fn unit_publication_sight(
+pub(crate) fn unit_publication_sight(
     objects: &pcx_play::playercolor_host::ObjectHost,
 ) -> Result<Option<LocalViewer>, String> {
     if !unit_publication_sight_gate(objects.vision_readiness(), objects.shared_vision_admitted())? {
@@ -1930,7 +1930,7 @@ fn unit_publication_sight(
     }))
 }
 
-fn shown_unit_is_published(
+pub(crate) fn shown_unit_is_published(
     shown: bool,
     position: Option<[f32; 2]>,
     filter: bool,

@@ -680,9 +680,11 @@ fn decode_image(
                 .map_err(|_| GroundError::Allocation)?,
         },
         TextureDimension::D2,
-        // Terrain BLP texels are stored sRGB bytes and the shader lights/blends
-        // them as linear; the Srgb view decodes on sample.
-        TextureFormat::Rgba8UnormSrgb,
+        // Campaign scene cameras composite in numeric sRGB working channels
+        // (`CompositingSpace::Srgb`, `Tonemapping::None`), matching D3D9
+        // fixed-function terrain sampling. `Rgba8UnormSrgb` would decode sRGB
+        // on fetch without a matching encode on write, double-darkening ground.
+        TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     );
     image.data = Some(data);
@@ -974,7 +976,7 @@ mod tests {
         assert_eq!(decoded.image.texture_descriptor.mip_level_count, 2);
         assert_eq!(
             decoded.image.texture_descriptor.format,
-            TextureFormat::Rgba8UnormSrgb
+            TextureFormat::Rgba8Unorm
         );
         let data = decoded.image.data.unwrap();
         assert_eq!(&data[256..260], &[0, 0, 255, 255]);
