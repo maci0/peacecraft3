@@ -36,7 +36,6 @@ struct PanelSignature {
     mode: GameMode,
     list_frame: Option<String>,
     map_count: usize,
-    style_available: bool,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -54,6 +53,7 @@ pub(crate) struct CustomGameState {
     pub selected: Option<usize>,
     launch_button: Option<String>,
     built_for: Option<PanelSignature>,
+    row_font: Option<Handle<Font>>,
     /// In-flight configuration inbox request id and revision.
     pending: Option<(u32, u64)>,
     revision: u64,
@@ -591,6 +591,9 @@ fn render_custom_game_panel(
 ) {
     if navigation.screen != Screen::Skirmish {
         state.launch_button = None;
+        if let Some(font) = state.row_font.take() {
+            fonts.remove(font.id());
+        }
         if state.built_for.take().is_some() {
             for panel in &panels {
                 commands.entity(panel).despawn();
@@ -632,12 +635,14 @@ fn render_custom_game_panel(
                 for panel in &panels {
                     commands.entity(panel).despawn();
                 }
+                if let Some(font) = state.row_font.take() {
+                    fonts.remove(font.id());
+                }
                 state.built_for = Some(PanelSignature {
                     install: dir,
                     mode: launcher.mode(),
                     list_frame: None,
                     map_count: state.maps().len(),
-                    style_available: false,
                 });
                 state.error = Some(error.clone());
                 navigation.notice = error;
@@ -645,6 +650,16 @@ fn render_custom_game_panel(
             return;
         }
     };
+    let map_count = state.maps().len();
+    let signature = PanelSignature {
+        install: dir.clone(),
+        mode: launcher.mode(),
+        list_frame: Some(list_frame.clone()),
+        map_count,
+    };
+    if state.built_for.as_ref() == Some(&signature) {
+        return;
+    }
     let rect = match fdf.rect(
         &list_frame,
         (crate::mainmenu::FRAME_W, crate::mainmenu::FRAME_H),
@@ -657,19 +672,7 @@ fn render_custom_game_panel(
             return;
         }
     };
-    let map_count = state.maps().len();
     let style = row_style(dir.as_deref(), fdf, &list_frame, &mut fonts);
-    let style_available = style.is_ok();
-    let signature = PanelSignature {
-        install: dir,
-        mode: launcher.mode(),
-        list_frame: Some(list_frame),
-        map_count,
-        style_available,
-    };
-    if state.built_for.as_ref() == Some(&signature) {
-        return;
-    }
     if let Err(error) = &style
         && state.error.is_none()
     {
@@ -696,6 +699,12 @@ fn render_custom_game_panel(
         commands.entity(layer).add_child(panel);
         panel
     };
+    if let Some(old_font) = state.row_font.take() {
+        fonts.remove(old_font.id());
+    }
+    if let Ok(style) = &style {
+        state.row_font = Some(style.font.clone());
+    }
     build_list_panel(
         &mut commands,
         panel,
@@ -792,12 +801,20 @@ fn map_list_scroll(
             {
                 continue;
             }
-            let max = ((node.content_size().y - node.size().y) * inv).max(0.0);
-            let step = match event.unit {
-                bevy::input::mouse::MouseScrollUnit::Line => event.y * 24.0,
-                bevy::input::mouse::MouseScrollUnit::Pixel => event.y,
+            let dy = match event.unit {
+                bevy::input::mouse::MouseScrollUnit::Line => {
+                    let Some(row) = children.iter().find_map(|child| geometry.get(child).ok())
+                    else {
+                        continue;
+                    };
+                    event.y * row.0.size().y * inv
+                }
+                bevy::input::mouse::MouseScrollUnit::Pixel => event.y * inv,
             };
-            scroll.0.y = (scroll.0.y - step).clamp(0.0, max);
+            let max = ((node.content_size().y - node.size().y) * inv).max(0.0);
+            if dy.is_finite() {
+                scroll.0.y = (scroll.0.y - dy).clamp(0.0, max);
+            }
         }
     }
     let Some(focused) = focused else {
@@ -1344,5 +1361,132 @@ Frame "FRAME" "Skirmish" {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn wheel_scroll_derives_line_step_from_row_height_and_scales_pixels_by_inv() {
+        use bevy::input::mouse::MouseScrollUnit;
+        use bevy::input::touch::TouchPhase;
+        const ROW_HEIGHT: f32 = 80.0;
+        const INV: f32 = 0.5;
+        let mut world = World::new();
+        world.init_resource::<InputFocus>();
+        world.init_resource::<InputFocusVisible>();
+        world.init_resource::<Messages<MouseWheel>>();
+        let scroller = world
+            .commands()
+            .spawn((
+                CustomGameListScroller,
+                CustomGameScrollState::default(),
+                ScrollPosition::default(),
+                Hovered(true),
+                ComputedNode {
+                    size: Vec2::new(200.0, 80.0),
+                    content_size: Vec2::new(200.0, 4.0 * ROW_HEIGHT),
+                    inverse_scale_factor: INV,
+                    ..default()
+                },
+                UiGlobalTransform::from_xy(100.0, 100.0),
+            ))
+            .with_children(|parent| {
+                for index in 0..4 {
+                    parent.spawn((
+                        SkirmishMapRow(index),
+                        Hovered::default(),
+                        ComputedNode {
+                            size: Vec2::new(200.0, ROW_HEIGHT),
+                            inverse_scale_factor: INV,
+                            ..default()
+                        },
+                        UiGlobalTransform::from_xy(100.0, 100.0 + index as f32 * ROW_HEIGHT),
+                    ));
+                }
+            })
+            .id();
+        world.flush();
+        let system = world.register_system(map_list_scroll);
+
+        // One line scrolls by row_height * inv (40.0), not a hardcoded pixel step.
+        world.write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: -1.0,
+            window: Entity::PLACEHOLDER,
+            phase: TouchPhase::Moved,
+        });
+        world.run_system(system).unwrap();
+        assert_eq!(
+            world.get::<ScrollPosition>(scroller).unwrap().0.y,
+            ROW_HEIGHT * INV
+        );
+
+        // Pixel scroll scales by inverse_scale_factor (20.0 * 0.5 = 10.0).
+        world.get_mut::<ScrollPosition>(scroller).unwrap().0.y = 0.0;
+        world.resource_mut::<Messages<MouseWheel>>().clear();
+        world.write_message(MouseWheel {
+            unit: MouseScrollUnit::Pixel,
+            x: 0.0,
+            y: -20.0,
+            window: Entity::PLACEHOLDER,
+            phase: TouchPhase::Moved,
+        });
+        world.run_system(system).unwrap();
+        assert_eq!(world.get::<ScrollPosition>(scroller).unwrap().0.y, 10.0);
+    }
+
+    #[test]
+    fn leaving_skirmish_releases_row_font_without_growth() {
+        let mut app = App::new();
+        app.insert_resource(Navigation {
+            screen: Screen::Skirmish,
+            ..default()
+        });
+        app.insert_resource(crate::launch_gui::Launcher::test_source(
+            "/pcx-missing-install".into(),
+            true,
+        ));
+        let mut fonts = Assets::<Font>::default();
+        let font = fonts.add(Font::from_bytes(vec![0]));
+        app.insert_resource(fonts);
+        let mut cache = crate::launch_gui::MenuArtCache::default();
+        cache.fdf = Some(Fdf::parse(SYNTHETIC_SKIRMISH_FDF).unwrap());
+        app.insert_resource(cache);
+        app.insert_resource(CustomGameState {
+            row_font: Some(font.clone()),
+            discovery: Some(Discovery {
+                maps: sample_maps(),
+                skipped: Vec::new(),
+                examined: 3,
+                read: 3,
+                stored: 3,
+                truncated: false,
+                unexamined: Some(0),
+                inventory_visited: 3,
+                inventory_truncated: false,
+            }),
+            ..default()
+        });
+        app.world_mut().spawn(crate::launch_gui::MenuLayer);
+        app.world_mut()
+            .run_system_once(render_custom_game_panel)
+            .unwrap();
+        let count_after_build = app.world().resource::<Assets<Font>>().len();
+        // Repeated renders on unchanged signature do not allocate new font assets.
+        for _ in 0..3 {
+            app.world_mut()
+                .run_system_once(render_custom_game_panel)
+                .unwrap();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<Font>>().len(),
+            count_after_build
+        );
+        // Leaving Skirmish releases the stored row_font handle.
+        app.world_mut().resource_mut::<Navigation>().screen = Screen::Main;
+        app.world_mut()
+            .run_system_once(render_custom_game_panel)
+            .unwrap();
+        assert!(app.world().resource::<CustomGameState>().row_font.is_none());
+        assert_eq!(app.world().resource::<Assets<Font>>().len(), 0);
     }
 }
