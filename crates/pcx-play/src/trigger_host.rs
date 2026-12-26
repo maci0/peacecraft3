@@ -60,6 +60,11 @@ const CLEAR_ACTIONS: &str = "TriggerClearActions";
 const ENABLE: &str = "EnableTrigger";
 const DISABLE: &str = "DisableTrigger";
 const IS_ENABLED: &str = "IsTriggerEnabled";
+const RESET: &str = "ResetTrigger";
+const WAIT_ON_SLEEPS: &str = "TriggerWaitOnSleeps";
+const IS_WAIT_ON_SLEEPS: &str = "IsTriggerWaitOnSleeps";
+const EVAL_COUNT: &str = "GetTriggerEvalCount";
+const EXEC_COUNT: &str = "GetTriggerExecCount";
 
 /// Caller bounds for retained identities. Not a firing or population limit.
 #[derive(Clone, Copy, Debug)]
@@ -242,13 +247,23 @@ impl ObjectHost {
                 }
             }
         }
-        for (name, result) in [
-            (ENABLE, "nothing"),
-            (DISABLE, "nothing"),
-            (IS_ENABLED, "boolean"),
+        for (name, args, result, is_constant) in [
+            (ENABLE, &["trigger"][..], "nothing", false),
+            (DISABLE, &["trigger"][..], "nothing", false),
+            (IS_ENABLED, &["trigger"][..], "boolean", false),
+            (RESET, &["trigger"][..], "nothing", false),
+            (
+                WAIT_ON_SLEEPS,
+                &["trigger", "boolean"][..],
+                "nothing",
+                false,
+            ),
+            (IS_WAIT_ON_SLEEPS, &["trigger"][..], "boolean", false),
+            (EVAL_COUNT, &["trigger"][..], "integer", true),
+            (EXEC_COUNT, &["trigger"][..], "integer", true),
         ] {
             if let Some(native) = self.inner.program.natives().get(name) {
-                Self::contract(&self.inner, name, &["trigger"], result, false, None)?;
+                Self::contract(&self.inner, name, args, result, is_constant, None)?;
                 if native.source != source {
                     return Err(self.inner.error(name, Failure::Source));
                 }
@@ -388,6 +403,11 @@ impl ObjectHost {
             ENABLE | DISABLE | IS_ENABLED if self.inner.program.natives().get(name).is_some() => {
                 Some(self.trigger_state_native(name, args))
             }
+            RESET | WAIT_ON_SLEEPS | IS_WAIT_ON_SLEEPS | EVAL_COUNT | EXEC_COUNT
+                if self.inner.program.natives().get(name).is_some() =>
+            {
+                Some(self.trigger_lifecycle_native(name, args))
+            }
             _ => None,
         }
     }
@@ -419,6 +439,9 @@ impl ObjectHost {
         let id = self.inner.allocate(
             Entry::Trigger {
                 enabled: self.trigger_runtime.as_ref().map(|s| s.initial_enabled),
+                eval_count: 0,
+                exec_count: 0,
+                wait_on_sleeps: false,
             },
             CREATE,
         )?;
@@ -651,9 +674,60 @@ impl ObjectHost {
             .entry(id)
             .map_err(|e| self.inner.error(IS_ENABLED, e.failure))?
         {
-            Entry::Trigger { enabled } => Ok(*enabled),
+            Entry::Trigger { enabled, .. } => Ok(*enabled),
             Entry::DeadTrigger => Err(self.inner.error(IS_ENABLED, Failure::Identity)),
             _ => Err(self.inner.error(IS_ENABLED, Failure::WrongFamily)),
+        }
+    }
+
+    pub(crate) fn record_trigger_eval(&mut self, id: HandleId) {
+        if let Ok(Entry::Trigger { eval_count, .. }) = self.inner.entry_mut(id) {
+            *eval_count = eval_count.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn record_trigger_exec(&mut self, id: HandleId) {
+        if let Ok(Entry::Trigger { exec_count, .. }) = self.inner.entry_mut(id) {
+            *exec_count = exec_count.wrapping_add(1);
+        }
+    }
+
+    pub fn trigger_eval_count(&self, id: HandleId) -> Result<i32, Error> {
+        self.admitted_triggers()?;
+        match self
+            .inner
+            .entry(id)
+            .map_err(|e| self.inner.error(EVAL_COUNT, e.failure))?
+        {
+            Entry::Trigger { eval_count, .. } => Ok(*eval_count),
+            Entry::DeadTrigger => Err(self.inner.error(EVAL_COUNT, Failure::Identity)),
+            _ => Err(self.inner.error(EVAL_COUNT, Failure::WrongFamily)),
+        }
+    }
+
+    pub fn trigger_exec_count(&self, id: HandleId) -> Result<i32, Error> {
+        self.admitted_triggers()?;
+        match self
+            .inner
+            .entry(id)
+            .map_err(|e| self.inner.error(EXEC_COUNT, e.failure))?
+        {
+            Entry::Trigger { exec_count, .. } => Ok(*exec_count),
+            Entry::DeadTrigger => Err(self.inner.error(EXEC_COUNT, Failure::Identity)),
+            _ => Err(self.inner.error(EXEC_COUNT, Failure::WrongFamily)),
+        }
+    }
+
+    pub fn trigger_wait_on_sleeps(&self, id: HandleId) -> Result<bool, Error> {
+        self.admitted_triggers()?;
+        match self
+            .inner
+            .entry(id)
+            .map_err(|e| self.inner.error(IS_WAIT_ON_SLEEPS, e.failure))?
+        {
+            Entry::Trigger { wait_on_sleeps, .. } => Ok(*wait_on_sleeps),
+            Entry::DeadTrigger => Err(self.inner.error(IS_WAIT_ON_SLEEPS, Failure::Identity)),
+            _ => Err(self.inner.error(IS_WAIT_ON_SLEEPS, Failure::WrongFamily)),
         }
     }
 
@@ -672,12 +746,57 @@ impl ObjectHost {
                     .error(name, Failure::TriggerState("enabled state is not assigned"))
             });
         }
-        let Entry::Trigger { enabled } = self.inner.entry_mut(*id).expect("validated trigger")
+        let Entry::Trigger { enabled, .. } = self.inner.entry_mut(*id).expect("validated trigger")
         else {
             unreachable!("validated trigger")
         };
         *enabled = Some(name == ENABLE);
         Ok(Value::Null)
+    }
+
+    /// `ResetTrigger` (`0x4a5590`), `TriggerWaitOnSleeps` (`0x4ae8d0`),
+    /// `IsTriggerWaitOnSleeps` (`0x499930`), `GetTriggerEvalCount` (`0x496d60`),
+    /// `GetTriggerExecCount` (`0x496de0`) from `Warcraft III.exe` 1.29.2.9231.
+    fn trigger_lifecycle_native(&mut self, name: &str, args: &[Value]) -> Result<Value, Error> {
+        let fail = |why| self.inner.error(name, why);
+        match (name, args) {
+            (RESET, [Value::Null]) => Ok(Value::Null),
+            (RESET, [Value::Handle(id)]) => match self.inner.entry_mut(*id)? {
+                Entry::Trigger {
+                    eval_count,
+                    exec_count,
+                    ..
+                } => {
+                    *eval_count = 0;
+                    *exec_count = 0;
+                    Ok(Value::Null)
+                }
+                Entry::DeadTrigger => Err(fail(Failure::Identity)),
+                _ => Err(fail(Failure::WrongFamily)),
+            },
+            (WAIT_ON_SLEEPS, [Value::Null, Value::Bool(_)]) => Ok(Value::Null),
+            (WAIT_ON_SLEEPS, [Value::Handle(id), Value::Bool(flag)]) => {
+                match self.inner.entry_mut(*id)? {
+                    Entry::Trigger { wait_on_sleeps, .. } => {
+                        *wait_on_sleeps = *flag;
+                        Ok(Value::Null)
+                    }
+                    Entry::DeadTrigger => Err(fail(Failure::Identity)),
+                    _ => Err(fail(Failure::WrongFamily)),
+                }
+            }
+            (IS_WAIT_ON_SLEEPS, [Value::Null]) => Ok(Value::Bool(false)),
+            (IS_WAIT_ON_SLEEPS, [Value::Handle(id)]) => {
+                self.trigger_wait_on_sleeps(*id).map(Value::Bool)
+            }
+            (EVAL_COUNT, [Value::Null]) => Ok(Value::Int(0)),
+            (EVAL_COUNT, [Value::Handle(id)]) => self.trigger_eval_count(*id).map(Value::Int),
+            (EXEC_COUNT, [Value::Null]) => Ok(Value::Int(0)),
+            (EXEC_COUNT, [Value::Handle(id)]) => self.trigger_exec_count(*id).map(Value::Int),
+            _ => Err(fail(Failure::TriggerState(
+                "arguments do not match the trigger native declaration",
+            ))),
+        }
     }
 }
 

@@ -1794,7 +1794,7 @@ impl ObjectHost {
                 Entry::RegisteredPlayerUnitEvent(registration) if (registration.player == previous || registration.player == *player) && player_event.is_none_or(|event| event == registration.enumerand) => Some(&registration.trigger),
                 _ => None,
             };
-            trigger.is_some_and(|id| matches!(self.inner.entry(*id), Ok(Entry::Trigger { enabled }) if *enabled != Some(false)))
+            trigger.is_some_and(|id| matches!(self.inner.entry(*id), Ok(Entry::Trigger { enabled, .. }) if *enabled != Some(false)))
         }) {
             return Err(fail(Failure::UnitState("ownership change with live unit listeners requires event delivery")));
         }

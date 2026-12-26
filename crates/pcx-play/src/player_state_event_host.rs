@@ -113,6 +113,7 @@ impl ObjectHost {
                 });
                 return Ok(ScriptCall::Call(filter));
             }
+            self.record_trigger_eval(delivery.trigger);
             let evaluation = self.trigger_condition_evaluation(delivery.trigger)?;
             if let Some(call) = self.advance_synchronous_conditions(evaluation, true)? {
                 return Ok(call);
@@ -147,6 +148,7 @@ impl ObjectHost {
             .expect("active state call")
             .conditions = None;
         let actions = if accepted {
+            self.record_trigger_exec(trigger);
             self.trigger_actions(trigger, "synchronous event actions")?
         } else {
             Vec::new()
@@ -191,6 +193,7 @@ impl ObjectHost {
                 self.finish_synchronous_conditions(trigger, false)?
             }
             SynchronousDelivery::Filter { trigger } => {
+                self.record_trigger_eval(trigger);
                 let evaluation = self.trigger_condition_evaluation(trigger)?;
                 self.advance_synchronous_conditions(evaluation, true)?
             }

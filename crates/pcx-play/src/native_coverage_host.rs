@@ -296,6 +296,7 @@ impl ObjectHost {
             "TimerStart",
             // trigger_runtime_host.rs
             "DestroyTrigger",
+            "ExecuteFunc",
             "GetTriggerEventId",
             "GetTriggeringTrigger",
             "TriggerRegisterTimerEvent",
@@ -371,8 +372,13 @@ impl ObjectHost {
             "TriggerRemoveCondition",
             "TriggerClearConditions",
             // trigger_host.rs
+            "GetTriggerEvalCount",
+            "GetTriggerExecCount",
+            "IsTriggerWaitOnSleeps",
+            "ResetTrigger",
             "TriggerRemoveAction",
             "TriggerClearActions",
+            "TriggerWaitOnSleeps",
             // unit_range_runtime_host.rs
             "GetEnteringUnit",
             "GetTriggerUnit",
