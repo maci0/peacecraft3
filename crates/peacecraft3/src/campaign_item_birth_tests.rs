@@ -120,6 +120,8 @@ fn project(
             now: 0.1,
             sun: None,
             view: None,
+            camera_rotation: None,
+            object_fog: None,
         },
         "test",
         birth.items.iter().map(|(id, item)| (*id, item)),

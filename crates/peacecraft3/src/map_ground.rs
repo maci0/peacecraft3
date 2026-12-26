@@ -143,7 +143,12 @@ fn register_publisher(app: &mut App) {
         .init_resource::<SelectedMapSources>()
         .add_systems(
             Update,
-            (publish_admitted_ground, publish_admitted_water).after(MapRequestSet::Deliver),
+            (
+                publish_admitted_ground,
+                publish_admitted_water,
+                animate_water_surface.after(publish_admitted_water),
+            )
+                .after(MapRequestSet::Deliver),
         );
 }
 
@@ -510,7 +515,7 @@ fn publish_admitted_water(
                 .spawn((
                     Mesh3d(mesh),
                     MeshMaterial3d(material),
-                    WaterFrames(frames),
+                    frames,
                     bevy::camera::visibility::RenderLayers::layer(
                         crate::campaign_camera::RENDER_LAYER,
                     ),
@@ -533,13 +538,13 @@ fn publish_admitted_water(
 /// material texture. Its alpha channel is the blend, matching the ground-sheet
 /// convention of authored alpha rather than numeric weights.
 #[allow(clippy::too_many_arguments)]
-/// Prepared water mesh, material and per-asset receipts for publication.
-/// Factored out so the fallible preparation reads separately from the
-/// infallible ECS publication below.
+/// Prepared water mesh, material, frame clock and per-asset receipts for
+/// publication. Factored out so the fallible preparation reads separately from
+/// the infallible ECS publication below.
 type PreparedWater = Option<(
     Handle<Mesh>,
     Handle<StandardMaterial>,
-    Vec<Handle<Image>>,
+    WaterFrames,
     Vec<AssetReceipt>,
 )>;
 
@@ -549,11 +554,159 @@ const WATER_FRAME_INDEX_LIMIT: u32 = 100;
 /// Extension of the frames named by a row's `texFile`.
 const WATER_FRAME_EXTENSION: &str = ".blp";
 
-/// Frame sequence of the mounted water surface, in index order. The surface
-/// shows frame 0. The frame clock is not wired; the `Water.slk` `texRate`
-/// unit is not established.
-#[derive(Component)]
-pub struct WaterFrames(pub Vec<Handle<Image>>);
+/// Frame sequence and authored animation clock of the mounted water surface.
+/// `tex_rate` is frames per second (`Water.slk` `texRate`, `Warcraft III.exe`
+/// `0x74d02f`) and `tex_offset` is the integer frame offset (`0x74d0db`).
+#[derive(Component, Clone, Debug)]
+pub struct WaterFrames {
+    pub frames: Vec<Handle<Image>>,
+    pub tex_rate: f32,
+    pub tex_offset: i32,
+    elapsed: f32,
+    current: usize,
+}
+
+impl WaterFrames {
+    fn new(frames: Vec<Handle<Image>>, tex_rate: f32, tex_offset: i32) -> Self {
+        let current = water_frame_index(frames.len(), 0.0, tex_rate, tex_offset);
+        Self {
+            frames,
+            tex_rate,
+            tex_offset,
+            elapsed: 0.0,
+            current,
+        }
+    }
+
+    fn current_handle(&self) -> Option<Handle<Image>> {
+        self.frames.get(self.current).cloned()
+    }
+
+    /// Advance the water frame clock by `dt` seconds matching native
+    /// `Warcraft III.exe` `0x74d02f..0x74d0db` (`cycle = numTex / texRate`,
+    /// `frame = ((elapsed * texRate) as i32 + texOffset) mod numTex`).
+    fn advance(&mut self, dt: f32) -> Option<Handle<Image>> {
+        if self.frames.len() <= 1 || !(self.tex_rate.is_finite() && self.tex_rate > 0.0) {
+            return None;
+        }
+        if !(dt.is_finite() && dt > 0.0) {
+            return None;
+        }
+        let cycle = (self.frames.len() as f32) / self.tex_rate;
+        if !(cycle.is_finite() && cycle > 0.0) {
+            return None;
+        }
+        self.elapsed = (self.elapsed + dt) % cycle;
+        let next = water_frame_index(
+            self.frames.len(),
+            self.elapsed,
+            self.tex_rate,
+            self.tex_offset,
+        );
+        if next != self.current {
+            self.current = next;
+            return self.frames.get(next).cloned();
+        }
+        None
+    }
+}
+
+fn water_frame_index(count: usize, elapsed: f32, tex_rate: f32, tex_offset: i32) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let step = if tex_rate.is_finite() && tex_rate > 0.0 {
+        (elapsed * tex_rate).floor() as i64
+    } else {
+        0
+    };
+    let modulus = count as i64;
+    (step + i64::from(tex_offset)).rem_euclid(modulus) as usize
+}
+
+fn animate_water_surface(
+    time: Option<Res<Time>>,
+    mut session: Option<
+        ResMut<
+            crate::map_script_session::MapScriptSession<pcx_play::map_startup_host::MapStartupHost>,
+        >,
+    >,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut query: Query<(&mut WaterFrames, &MeshMaterial3d<StandardMaterial>)>,
+) {
+    let dt = time.map_or(0.0, |t| t.delta_secs());
+    let base_color = session
+        .as_deref_mut()
+        .and_then(|s| s.host())
+        .and_then(|h| h.objects().presentation())
+        .and_then(|p| p.water_base_color)
+        .map_or(Color::linear_rgba(1.0, 1.0, 1.0, 1.0), |[r, g, b, a]| {
+            Color::linear_rgba(
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+                f32::from(a) / 255.0,
+            )
+        });
+    for (mut water, material_handle) in &mut query {
+        let next_frame = water.advance(dt);
+        if let Some(material) = materials.get_mut(&material_handle.0) {
+            if let Some(frame) = next_frame {
+                material.base_color_texture = Some(frame);
+            }
+            if material.base_color != base_color {
+                material.base_color = base_color;
+            }
+        }
+    }
+}
+
+fn parse_water_cells(profile: &pcx_tera::WaterProfile<'_>) -> Result<f32, String> {
+    let Some(raw) = profile.field("cells") else {
+        return Ok(1.0);
+    };
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Ok(1.0);
+    }
+    let cells = trimmed
+        .parse::<f32>()
+        .map_err(|_| format!("selected row cells {raw:?} is not a positive number"))?;
+    if !(cells.is_finite() && cells > 0.0) {
+        return Err(format!("selected row cells {raw:?} must be positive"));
+    }
+    Ok(cells)
+}
+
+fn parse_water_tex_rate(profile: &pcx_tera::WaterProfile<'_>) -> Result<f32, String> {
+    let Some(raw) = profile.field("texRate") else {
+        return Ok(0.0);
+    };
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Ok(0.0);
+    }
+    let rate = trimmed
+        .parse::<f32>()
+        .map_err(|_| format!("selected row texRate {raw:?} is not a number"))?;
+    if !(rate.is_finite() && rate >= 0.0) {
+        return Err(format!("selected row texRate {raw:?} must be non-negative"));
+    }
+    Ok(rate)
+}
+
+fn parse_water_tex_offset(profile: &pcx_tera::WaterProfile<'_>) -> Result<i32, String> {
+    let Some(raw) = profile.field("texOffset") else {
+        return Ok(0);
+    };
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    trimmed
+        .parse::<i32>()
+        .map_err(|_| format!("selected row texOffset {raw:?} is not an integer"))
+}
 
 /// Frame paths of the selected row: `texFile`, a two-digit index in
 /// `0..numTex`, and the BLP extension.
@@ -776,6 +929,12 @@ fn prepare_water(
     }
     let frame_paths = selected_frame_paths(&profile)
         .map_err(|detail| read_error("TerrainArt\\Water.slk", detail))?;
+    let water_cells = parse_water_cells(&profile)
+        .map_err(|detail| read_error("TerrainArt\\Water.slk", detail))?;
+    let tex_rate = parse_water_tex_rate(&profile)
+        .map_err(|detail| read_error("TerrainArt\\Water.slk", detail))?;
+    let tex_offset = parse_water_tex_offset(&profile)
+        .map_err(|detail| read_error("TerrainArt\\Water.slk", detail))?;
     let mut frames = Vec::new();
     frames
         .try_reserve_exact(frame_paths.len())
@@ -837,8 +996,9 @@ fn prepare_water(
         frame_handles.push(images.add(water_image));
         receipts.push(receipt(&asset));
     }
+    let water_frames = WaterFrames::new(frame_handles, tex_rate, tex_offset);
     let material = materials.add(StandardMaterial {
-        base_color_texture: frame_handles.first().cloned(),
+        base_color_texture: water_frames.current_handle(),
         base_color: Color::linear_rgba(1.0, 1.0, 1.0, 1.0),
         unlit: true,
         alpha_mode: AlphaMode::Blend,
@@ -878,11 +1038,19 @@ fn prepare_water(
         render_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         receipts.push(receipt(&misc_asset));
     }
+    // Native `Warcraft III.exe` `0x74a16f..0x74a495`: one water texture tiles
+    // across `Water.slk` `cells` terrain tiles (`u = cx / cells, v = cy / cells`).
+    let inv_cells = 1.0 / water_cells;
+    let uvs: Vec<[f32; 2]> = mesh
+        .uvs
+        .iter()
+        .map(|[u, v]| [*u * inv_cells, *v * inv_cells])
+        .collect();
     render_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    render_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, mesh.uvs.clone());
+    render_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     render_mesh.insert_indices(Indices::U32(mesh.indices.clone()));
     let handle = meshes.add(render_mesh);
-    Ok(Some((handle, material, frame_handles, receipts)))
+    Ok(Some((handle, material, water_frames, receipts)))
 }
 
 fn prepare_shadow(
@@ -1440,13 +1608,13 @@ mod tests {
         )
         .unwrap();
         let (_, material, frames, receipts) = prepared.expect("wet terrain yields a water surface");
-        assert_eq!(frames.len(), 3);
+        assert_eq!(frames.frames.len(), 3);
         assert_eq!(images.len(), 3);
         assert_eq!(receipts.len(), 4);
         let mat = materials.get(&material).unwrap();
-        assert_eq!(mat.base_color_texture, Some(frames[0].clone()));
+        assert_eq!(mat.base_color_texture, Some(frames.frames[0].clone()));
         assert!(mat.unlit);
-        let first = images.get(&frames[0]).unwrap();
+        let first = images.get(&frames.frames[0]).unwrap();
         assert_eq!(
             first.texture_descriptor.format,
             bevy::render::render_resource::TextureFormat::Rgba8Unorm
@@ -1498,12 +1666,25 @@ mod tests {
         assert_eq!(lut.entries[255], [150, 160, 170, 255]);
         assert_eq!(
             lut.sample(10.0),
-            [10, 20, 30, 40].map(|c| f32::from(c) / 255.0)
+            [10u8, 20, 30, 40].map(|c| f32::from(c) / 255.0)
         );
         assert_eq!(
             lut.sample(110.0),
-            [150, 160, 170, 255].map(|c| f32::from(c) / 255.0)
+            [150u8, 160, 170, 255].map(|c| f32::from(c) / 255.0)
         );
+    }
+
+    #[test]
+    fn water_frames_advance_by_tex_rate_and_offset() {
+        let mut images = Assets::<Image>::default();
+        let handles: Vec<_> = (0..4).map(|_| images.add(Image::default())).collect();
+        let mut clock = WaterFrames::new(handles.clone(), 2.0, 1);
+        assert_eq!(clock.current_handle(), Some(handles[1].clone()));
+        assert_eq!(clock.advance(0.25), None);
+        assert_eq!(clock.advance(0.25), Some(handles[2].clone()));
+        assert_eq!(clock.advance(0.5), Some(handles[3].clone()));
+        assert_eq!(clock.advance(0.5), Some(handles[0].clone()));
+        assert_eq!(clock.advance(0.5), Some(handles[1].clone()));
     }
 
     #[test]
@@ -1708,12 +1889,12 @@ mod tests {
         )
         .unwrap()
         .expect("wet Human01 yields a water surface");
-        assert_eq!(frames.len(), expected.len());
+        assert_eq!(frames.frames.len(), expected.len());
         println!(
             "water rows checked={} frames checked={frames_checked} selected={} frames={}",
             table.row_count().saturating_sub(1),
             selected.water_id(),
-            frames.len()
+            frames.frames.len()
         );
     }
 }

@@ -1168,6 +1168,16 @@ struct ActorSources<'w> {
     launcher: Res<'w, crate::launch_gui::Launcher>,
 }
 
+struct UpdateContext<'a> {
+    light: Option<(
+        &'a pcx_play::day_night::Sun,
+        &'a pcx_play::menu_lighting::Parameters,
+    )>,
+    view: Option<&'a Frustum>,
+    camera_rotation: Option<Quat>,
+    fog_tint: [f32; 3],
+}
+
 impl Actor {
     fn spawn(
         commands: &mut Commands,
@@ -1465,16 +1475,14 @@ impl Actor {
         assets: &mut DrawAssets,
         (visibility, transforms): (&mut Query<&mut Visibility>, &mut ActorTransforms<'_, '_>),
         terrain: &pcx_map::Terrain,
-        (light, view, camera_rotation, fog_tint): (
-            Option<(
-                &pcx_play::day_night::Sun,
-                &pcx_play::menu_lighting::Parameters,
-            )>,
-            Option<&Frustum>,
-            Option<Quat>,
-            [f32; 3],
-        ),
+        ctx: UpdateContext<'_>,
     ) -> Result<(), String> {
+        let UpdateContext {
+            light,
+            view,
+            camera_rotation,
+            fog_tint,
+        } = ctx;
         let animation = visual.animation()?;
         let sample = animation
             .sample(now)?
@@ -2231,12 +2239,12 @@ fn project(
                 &mut assets,
                 (&mut queries.visibility, &mut queries.transforms),
                 &context.terrain,
-                (
-                    sun.as_ref().map(|s| (s, &*parameters)),
-                    view.as_ref(),
+                UpdateContext {
+                    light: sun.as_ref().map(|s| (s, &*parameters)),
+                    view: view.as_ref(),
                     camera_rotation,
-                    [1.0; 3],
-                ),
+                    fog_tint: [1.0; 3],
+                },
             )
         {
             state.last_error = Some(format!("unit {id:?}: {e}"));
@@ -2491,12 +2499,12 @@ fn project_ground_items<'a>(
                 assets,
                 (&mut queries.visibility, &mut queries.transforms),
                 draw.terrain,
-                (
-                    draw.sun.map(|sun| (sun, draw.parameters)),
-                    draw.view,
-                    draw.camera_rotation,
-                    [1.0; 3],
-                ),
+                UpdateContext {
+                    light: draw.sun.map(|sun| (sun, draw.parameters)),
+                    view: draw.view,
+                    camera_rotation: draw.camera_rotation,
+                    fog_tint: [1.0; 3],
+                },
             )
         {
             state.last_error = Some(format!("item {id:?}: {error}"));
