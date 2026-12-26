@@ -568,6 +568,47 @@ pub struct GlueLabel {
     pub button: Entity,
 }
 
+/// `ButtonPushedTextOffset` in authored frame units (Y up), paired with [`GlueButton`].
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct SourcePushedTextOffset(pub(crate) Vec2);
+
+/// Base top-anchor point in authored frame units (Y up) for a [`GlueLabel`] placed with
+/// [`crate::hud_render::SourceTextBox`].
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct MenuTextOrigin(pub(crate) Vec2);
+
+/// Authored frame and local sub-rectangle of a glue backdrop/edge/glow leaf placed via
+/// [`crate::hud_render::SourceImageRect`], so dynamic FDF re-layout updates it cleanly.
+#[derive(Component, Clone, Debug)]
+pub(crate) struct SourceArtOrigin {
+    pub(crate) frame: String,
+    pub(crate) local: Rect,
+    pub(crate) viewport: [f32; 2],
+    pub(crate) root: Entity,
+}
+
+/// Converts a Y-up authored rectangle inside `viewport` into a normalized Y-down
+/// [`crate::hud_render::SourceImageRect`] anchored to `root`.
+pub(crate) fn source_image_rect(
+    rect: &Rect,
+    viewport: [f32; 2],
+    root: Entity,
+) -> crate::hud_render::SourceImageRect {
+    crate::hud_render::SourceImageRect {
+        rect: bevy::math::Rect::from_corners(
+            Vec2::new(
+                rect.left / viewport[0],
+                (viewport[1] - rect.top()) / viewport[1],
+            ),
+            Vec2::new(
+                (rect.left + rect.width) / viewport[0],
+                (viewport[1] - rect.bottom) / viewport[1],
+            ),
+        ),
+        root: Some(root),
+    }
+}
+
 /// A scroll row owns input while its nested template keeps the authored art.
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) fn delegate_button_to_row(world: &mut World, art: Entity, row: Entity) {
@@ -575,11 +616,15 @@ pub(crate) fn delegate_button_to_row(world: &mut World, art: Entity, row: Entity
         .entity_mut(art)
         .take::<GlueButton>()
         .expect("spawned glue button");
+    let source_offset = world.entity_mut(art).take::<SourcePushedTextOffset>();
     world
         .entity_mut(art)
         .remove::<UiButton>()
         .insert(Pickable::IGNORE);
     world.entity_mut(row).insert(button);
+    if let Some(offset) = source_offset {
+        world.entity_mut(row).insert(offset);
+    }
     for mut layer in world.query::<&mut StateLayer>().iter_mut(world) {
         if layer.button == art {
             layer.button = row;
@@ -688,7 +733,13 @@ fn fill() -> Node {
 
 /// Spawns a backdrop's background and edge pieces as children of `parent`,
 /// whose size in frame units is `size`.
-fn spawn_backdrop(commands: &mut Commands, parent: Entity, art: &Backdrop, size: Vec2) {
+fn spawn_backdrop(
+    commands: &mut Commands,
+    parent: Entity,
+    art: &Backdrop,
+    size: Vec2,
+    placement: Option<(Entity, &str, Vec2, [f32; 2])>,
+) {
     if !size.is_finite() || size.cmple(Vec2::ZERO).any() {
         warn!("Menu backdrop has invalid frame size {size:?}");
         return;
@@ -729,6 +780,23 @@ fn spawn_backdrop(commands: &mut Commands, parent: Entity, art: &Backdrop, size:
                     Pickable::IGNORE,
                 ))
                 .id();
+            if let Some((root, frame, origin, viewport)) = placement {
+                let abs = Rect {
+                    left: origin.x + inner.left,
+                    bottom: origin.y + inner.bottom,
+                    width: inner.width,
+                    height: inner.height,
+                };
+                commands.entity(child).insert((
+                    source_image_rect(&abs, viewport, root),
+                    SourceArtOrigin {
+                        frame: frame.to_owned(),
+                        local: inner,
+                        viewport,
+                        root,
+                    },
+                ));
+            }
             if art.tile
                 && let Some(tile_size) = art.background_size
             {
@@ -766,6 +834,23 @@ fn spawn_backdrop(commands: &mut Commands, parent: Entity, art: &Backdrop, size:
                     Pickable::IGNORE,
                 ))
                 .id();
+            if let Some((root, frame, origin, viewport)) = placement {
+                let abs = Rect {
+                    left: origin.x + rect.left,
+                    bottom: origin.y + rect.bottom,
+                    width: rect.width,
+                    height: rect.height,
+                };
+                commands.entity(child).insert((
+                    source_image_rect(&abs, viewport, root),
+                    SourceArtOrigin {
+                        frame: frame.to_owned(),
+                        local: rect,
+                        viewport,
+                        root,
+                    },
+                ));
+            }
             commands.entity(parent).add_child(child);
         }
     }
@@ -861,7 +946,7 @@ fn decorate_control_backdrops(
                 ))
                 .id();
             commands.entity(parent).add_child(layer);
-            spawn_backdrop(commands, layer, &art, size);
+            spawn_backdrop(commands, layer, &art, size, None);
         }
     }
     Ok(())
@@ -1202,10 +1287,22 @@ pub fn spawn_in(commands: &mut Commands, root: Entity, items: &[Item], viewport:
             Kind::Widget(_) => {}
             Kind::Backdrop(art) => {
                 commands.entity(node).insert(Pickable::IGNORE);
-                spawn_backdrop(commands, node, art, size);
+                spawn_backdrop(
+                    commands,
+                    node,
+                    art,
+                    size,
+                    Some((
+                        root,
+                        &item.frame,
+                        Vec2::new(item.rect.left, item.rect.bottom),
+                        viewport,
+                    )),
+                );
             }
             Kind::Button(button) => {
-                commands.entity(node).insert((
+                let mut button_entity = commands.entity(node);
+                button_entity.insert((
                     UiButton,
                     Hovered::default(),
                     GlueButton {
@@ -1216,6 +1313,9 @@ pub fn spawn_in(commands: &mut Commands, root: Entity, items: &[Item], viewport:
                         }),
                     },
                 ));
+                if let Some(offset) = button.pushed_text_offset {
+                    button_entity.insert(SourcePushedTextOffset(Vec2::from(offset)));
+                }
                 if button.text.is_some() && button.pushed_text_offset.is_none() {
                     warn!(
                         "Menu label {}: absent ButtonPushedTextOffset has no verified default; pressed-label displacement omitted",
@@ -1227,6 +1327,12 @@ pub fn spawn_in(commands: &mut Commands, root: Entity, items: &[Item], viewport:
                     button.pushed.is_some(),
                     button.disabled.is_some(),
                 ];
+                let placement = Some((
+                    root,
+                    item.frame.as_str(),
+                    Vec2::new(item.rect.left, item.rect.bottom),
+                    viewport,
+                ));
                 for (state, art) in [
                     (State::Normal, &button.normal),
                     (State::Pushed, &button.pushed),
@@ -1245,7 +1351,7 @@ pub fn spawn_in(commands: &mut Commands, root: Entity, items: &[Item], viewport:
                         ))
                         .id();
                     commands.entity(node).add_child(layer);
-                    spawn_backdrop(commands, layer, art, size);
+                    spawn_backdrop(commands, layer, art, size, placement);
                 }
                 if let Some(glow) = &button.mouse_over {
                     let layer = commands
@@ -1255,6 +1361,18 @@ pub fn spawn_in(commands: &mut Commands, root: Entity, items: &[Item], viewport:
                                 button: node,
                                 state: State::MouseOver,
                                 has,
+                            },
+                            source_image_rect(&item.rect, viewport, root),
+                            SourceArtOrigin {
+                                frame: item.frame.clone(),
+                                local: Rect {
+                                    left: 0.0,
+                                    bottom: 0.0,
+                                    width: size.x,
+                                    height: size.y,
+                                },
+                                viewport,
+                                root,
                             },
                             PendingArt {
                                 path: glow.file.clone(),
@@ -1421,7 +1539,7 @@ fn load_art(
                                 bevy::image::ImageSamplerDescriptor {
                                     address_mode_u: bevy::image::ImageAddressMode::Repeat,
                                     address_mode_v: bevy::image::ImageAddressMode::Repeat,
-                                    ..default()
+                                    ..bevy::image::ImageSamplerDescriptor::linear()
                                 },
                             );
                         }
@@ -1505,23 +1623,32 @@ fn load_art(
     }
 }
 
+type ButtonStateQuery<'a> = (
+    &'a GlueButton,
+    Option<&'a SourcePushedTextOffset>,
+    &'a Hovered,
+    Has<Pressed>,
+    Has<InteractionDisabled>,
+);
+
+type LabelStateQuery<'a> = (
+    &'a GlueLabel,
+    &'a ChildOf,
+    Option<(&'a MenuTextOrigin, &'a mut crate::hud_render::SourceTextBox)>,
+);
+
 /// Shows each button's normal, pushed, disabled and mouse-over art for its
 /// state, and moves its label by `ButtonPushedTextOffset` while pressed.
 fn show_states(
-    buttons: Query<(
-        &GlueButton,
-        &Hovered,
-        Has<Pressed>,
-        Has<InteractionDisabled>,
-    )>,
+    buttons: Query<ButtonStateQuery<'_>>,
     mut layers: Query<(&StateLayer, &mut Visibility)>,
-    mut labels: Query<(&GlueLabel, &ChildOf)>,
+    mut labels: Query<LabelStateQuery<'_>>,
     mut nodes: Query<&mut Node>,
     focus: Option<Res<bevy::input_focus::InputFocus>>,
     focus_visible: Option<Res<bevy::input_focus::InputFocusVisible>>,
 ) {
     for (layer, mut visibility) in &mut layers {
-        let Ok((_, hovered, pressed, disabled)) = buttons.get(layer.button) else {
+        let Ok((_, _, hovered, pressed, disabled)) = buttons.get(layer.button) else {
             continue;
         };
         let [_, has_pushed, has_disabled] = layer.has;
@@ -1547,10 +1674,21 @@ fn show_states(
             *visibility = want;
         }
     }
-    for (label, parent) in &mut labels {
-        let Ok((button, _, pressed, disabled)) = buttons.get(label.button) else {
+    for (label, parent, source_box) in &mut labels {
+        let Ok((button, source_offset, _, pressed, disabled)) = buttons.get(label.button) else {
             continue;
         };
+        if let Some((origin, mut text_box)) = source_box {
+            let point = if pressed && !disabled {
+                origin.0 + source_offset.map_or(Vec2::ZERO, |o| o.0)
+            } else {
+                origin.0
+            };
+            if text_box.point != point {
+                text_box.point = point;
+            }
+            continue;
+        }
         let Ok(mut node) = nodes.get_mut(parent.parent()) else {
             continue;
         };
@@ -2213,6 +2351,7 @@ Frame "FRAME" "MainMenuFrame" {
                 root,
                 &backdrop(&fdf, "A").unwrap().unwrap(),
                 Vec2::new(0.1, 0.06),
+                None,
             );
         }
         let mut world = image_world();
@@ -2483,6 +2622,80 @@ mod art_source_tests {
         assert_eq!(
             art_cache_key("a.blp", true, 7),
             ("a.blp".to_owned(), true, 7)
+        );
+    }
+
+    #[test]
+    fn source_image_rect_converts_y_up_frame_coords_to_normalized_y_down_rect() {
+        let root = Entity::from_bits(42);
+        let rect = Rect {
+            left: 0.2,
+            bottom: 0.15,
+            width: 0.4,
+            height: 0.3,
+        };
+        let placed = source_image_rect(&rect, [0.8, 0.6], root);
+        assert_eq!(placed.root, Some(root));
+        assert!((placed.rect.min.x - 0.25).abs() < 1e-6);
+        assert!((placed.rect.min.y - 0.25).abs() < 1e-6);
+        assert!((placed.rect.max.x - 0.75).abs() < 1e-6);
+        assert!((placed.rect.max.y - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pressed_button_shifts_source_text_box_origin_and_restores_on_release() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let button = world
+            .spawn((
+                GlueButton {
+                    frame: "B".into(),
+                    shortcut: None,
+                    pushed_text_offset: Some(Vec2::new(-1.0, 2.0)),
+                },
+                SourcePushedTextOffset(Vec2::new(-0.002, -0.003)),
+                Hovered::default(),
+            ))
+            .id();
+        let base = Vec2::new(0.5, 0.4);
+        let wrapper = world.spawn(Node::default()).id();
+        let label = world
+            .spawn((
+                GlueLabel {
+                    frame: "L".into(),
+                    button,
+                },
+                MenuTextOrigin(base),
+                crate::hud_render::SourceTextBox {
+                    point: base,
+                    viewport: Vec2::new(0.8, 0.6),
+                    width: None,
+                    height: 0.031,
+                    font_height: 0.013,
+                    anchor_h: crate::menu_text::JustifyH::Center,
+                    justify_h: crate::menu_text::JustifyH::Center,
+                    justify_v: crate::menu_text::JustifyV::Middle,
+                },
+                ChildOf(wrapper),
+            ))
+            .id();
+        world.entity_mut(button).insert(Pressed);
+        world.run_system_once(show_states).unwrap();
+        assert_eq!(
+            world
+                .get::<crate::hud_render::SourceTextBox>(label)
+                .unwrap()
+                .point,
+            base + Vec2::new(-0.002, -0.003)
+        );
+        world.entity_mut(button).remove::<Pressed>();
+        world.run_system_once(show_states).unwrap();
+        assert_eq!(
+            world
+                .get::<crate::hud_render::SourceTextBox>(label)
+                .unwrap()
+                .point,
+            base
         );
     }
 }

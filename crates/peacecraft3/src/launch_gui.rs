@@ -334,6 +334,7 @@ pub(crate) fn app_with_plugins(
         .insert_resource(bevy::text::RemSize(16.0))
         .insert_resource(Launcher::default())
         .init_resource::<MenuArtCache>()
+        .init_resource::<MenuFontPolicy>()
         .init_resource::<SceneLoad>()
         .init_resource::<crate::menu_panel::LogoEntrance>()
         .init_resource::<AssetStoreRevision>()
@@ -385,9 +386,14 @@ pub(crate) fn app_with_plugins(
     install_resolution_popup_input(&mut app);
     app.add_systems(
         PostUpdate,
-        (crop_launcher_artwork, reveal_launcher_focus)
-            .after(bevy::ui::UiSystems::Layout)
-            .before(bevy::ui::UiSystems::PostLayout),
+        (
+            (crop_launcher_artwork, reveal_launcher_focus)
+                .after(bevy::ui::UiSystems::Layout)
+                .before(bevy::ui::UiSystems::PostLayout),
+            space_menu_text
+                .after(bevy::ui::widget::text_system)
+                .in_set(crate::hud_render::SourceTextMetricsSet),
+        ),
     );
     app.add_systems(
         Update,
@@ -2971,9 +2977,130 @@ fn measure_screen_text(
     }
 }
 
+#[derive(Resource, Default)]
+struct MenuFontPolicy {
+    install: Option<std::path::PathBuf>,
+    attempted: bool,
+    policy: Option<std::sync::Arc<pcx_play::font_pair_policy::PairPolicy>>,
+}
+
+impl MenuFontPolicy {
+    fn get(
+        &mut self,
+        install: Option<&std::path::Path>,
+    ) -> Option<std::sync::Arc<pcx_play::font_pair_policy::PairPolicy>> {
+        let same = self.install.as_deref() == install;
+        if !same {
+            self.install = install.map(std::path::Path::to_path_buf);
+            self.attempted = false;
+            self.policy = None;
+        }
+        if !self.attempted {
+            self.attempted = true;
+            self.policy = crate::menu_lighting::with_client_image(install, |source, image| {
+                pcx_play::font_pair_policy::PairPolicy::read(
+                    image,
+                    pcx_play::scripts::AssetIdentity {
+                        source: source.into(),
+                        edition: "selected menu client".into(),
+                        version: "reviewed Legacy 1.29.2.9231".into(),
+                    },
+                )
+            })
+            .ok()
+            .map(std::sync::Arc::new);
+        }
+        self.policy.clone()
+    }
+}
+
+#[derive(Component)]
+struct MenuTextMetrics {
+    font: Handle<Font>,
+}
+
+type MenuTextRootQuery<'a> = (
+    &'a MenuTextMetrics,
+    &'a crate::hud_render::SourceFont,
+    &'a ComputedUiRenderTargetInfo,
+    &'a Text,
+    Option<&'a Children>,
+    &'a mut bevy::text::TextLayoutInfo,
+    &'a mut Node,
+);
+
+fn space_menu_text(
+    mut roots: Query<MenuTextRootQuery<'_>>,
+    spans: Query<&TextSpan>,
+    fonts: Res<Assets<Font>>,
+) {
+    for (binding, raster, target, root_text, children, mut layout, mut node) in &mut roots {
+        if !layout.is_changed() || layout.glyphs.is_empty() {
+            continue;
+        }
+        if layout.glyphs.iter().any(|glyph| glyph.line_index != 0) {
+            continue;
+        }
+        let Some(font) = fonts.get(&binding.font) else {
+            continue;
+        };
+        let mut text = String::new();
+        if let Some(children) = children {
+            for child in children.iter() {
+                if let Ok(span) = spans.get(child) {
+                    text.push_str(&span.0);
+                }
+            }
+        }
+        if text.is_empty() {
+            text.push_str(&root_text.0);
+        }
+        if text.is_empty() || text.chars().count() != layout.glyphs.len() {
+            continue;
+        }
+        if let Ok(Some(width)) = crate::hud_render::space_source_line(
+            raster,
+            target,
+            font,
+            &text,
+            layout.bypass_change_detection(),
+        ) {
+            let width = Val::Px(width / target.scale_factor());
+            if node.width != width {
+                node.width = width;
+            }
+        }
+    }
+}
+
+fn menu_frame_font_is_default(
+    fdf: &crate::fdf::Fdf,
+    frame: &str,
+    font_parent: Option<&str>,
+) -> bool {
+    for start in [Some(frame), font_parent].into_iter().flatten() {
+        let mut current = Some(start.to_owned());
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = current {
+            if !seen.insert(name.clone()) {
+                break;
+            }
+            if let Some(value) = fdf.record(&name, "FrameFont") {
+                return crate::hud_render::default_font_record(&name, &value, None).is_ok();
+            }
+            current = fdf.frame(&name).and_then(|f| f.parent.clone());
+        }
+    }
+    false
+}
+
 fn position_screen_nodes(
     cache: Res<MenuArtCache>,
     mut nodes: Query<(&crate::menu_screens::ScreenPosition, &mut Node)>,
+    mut art: Query<(
+        &crate::glue_menu::SourceArtOrigin,
+        &mut crate::hud_render::SourceImageRect,
+    )>,
 ) {
     let Some(fdf) = cache.fdf.as_ref() else {
         return;
@@ -2989,6 +3116,20 @@ fn position_screen_nodes(
             );
             node.width = Val::Percent(r.width / crate::mainmenu::FRAME_W * 100.0);
             node.height = Val::Percent(r.height / crate::mainmenu::FRAME_H * 100.0);
+        }
+    }
+    for (origin, mut placed) in &mut art {
+        if let Ok(r) = fdf.rect(&origin.frame, (origin.viewport[0], origin.viewport[1])) {
+            let abs = crate::fdf::Rect {
+                left: r.left + origin.local.left,
+                bottom: r.bottom + origin.local.bottom,
+                width: origin.local.width,
+                height: origin.local.height,
+            };
+            let next = crate::glue_menu::source_image_rect(&abs, origin.viewport, origin.root);
+            if placed.rect != next.rect || placed.root != next.root {
+                *placed = next;
+            }
         }
     }
 }
@@ -3027,8 +3168,12 @@ fn apply_menu_text(
     mut cache: ResMut<MenuArtCache>,
     mut fonts: ResMut<Assets<Font>>,
     labels: Query<LabelData, MenuLabelFilter>,
-    disabled: Query<(), With<InteractionDisabled>>,
+    buttons: Query<(
+        Option<&crate::glue_menu::GlueButton>,
+        Has<InteractionDisabled>,
+    )>,
     mut nodes: Query<&mut Node>,
+    mut font_policy: Option<ResMut<MenuFontPolicy>>,
 ) {
     let MenuArtCache {
         fonts: faces,
@@ -3045,6 +3190,9 @@ fn apply_menu_text(
     let (Some(strings), Some(fdf)) = (strings.as_deref(), fdf.as_ref()) else {
         return;
     };
+    let policy = font_policy
+        .as_deref_mut()
+        .and_then(|cache| cache.get(install.as_deref()));
     for (entity, label, parent, dynamic, font_parent) in &labels {
         let frame = label.frame.as_str();
         let parsed = dynamic
@@ -3106,11 +3254,21 @@ fn apply_menu_text(
             parsed.hotkey(),
             style.font
         );
-        let font = bevy::text::FontSource::Handle(faces[&style.font].clone());
+        let font_handle = faces[&style.font].clone();
+        let font = bevy::text::FontSource::Handle(font_handle.clone());
         let size = bevy::text::FontSize::Vh(style.height / crate::mainmenu::FRAME_H * 100.0);
-        let dim = disabled.contains(label.button);
+        let (glue_button, dim) = buttons.get(label.button).unwrap_or((None, false));
         let normal = menu_colour(if dim { style.disabled } else { style.colour });
         let hot = menu_colour(if dim { style.disabled } else { style.highlight });
+        let justify_offset = fdf
+            .numbers(frame, "FontJustificationOffset")
+            .ok()
+            .flatten()
+            .and_then(|offset| match offset.as_slice() {
+                [x, y] if x.is_finite() && y.is_finite() => Some(Vec2::new(*x, *y)),
+                _ => None,
+            })
+            .unwrap_or(Vec2::ZERO);
         if let Ok(mut node) = nodes.get_mut(parent.parent()) {
             // Popup title, FontJustificationV absent along INHERITS: TEXT default MIDDLE.
             node.justify_content =
@@ -3120,16 +3278,13 @@ fn apply_menu_text(
                     justify_v(style.justify_v)
                 };
             node.align_items = align_h(style.justify_h);
-            if let Ok(Some(offset)) = fdf.numbers(frame, "FontJustificationOffset")
-                && let [x, y] = offset.as_slice()
-                && x.is_finite()
-                && y.is_finite()
-            {
-                node.padding.left = Val::Vw(*x / crate::mainmenu::FRAME_W * 100.0);
-                node.padding.top = Val::Vh(-*y / crate::mainmenu::FRAME_H * 100.0);
+            if justify_offset != Vec2::ZERO {
+                node.padding.left = Val::Vw(justify_offset.x / crate::mainmenu::FRAME_W * 100.0);
+                node.padding.top = Val::Vh(-justify_offset.y / crate::mainmenu::FRAME_H * 100.0);
             }
         }
-        commands.entity(entity).insert((
+        let mut label_entity = commands.entity(entity);
+        label_entity.insert((
             TextFont {
                 font: font.clone(),
                 font_size: size,
@@ -3152,6 +3307,43 @@ fn apply_menu_text(
             },
             crate::glue_menu::FrameShadow(Vec2::from(style.shadow_offset)),
         ));
+        if let Some(policy) = policy.as_ref()
+            && menu_frame_font_is_default(fdf, frame, font_parent.map(|p| p.0.as_str()))
+        {
+            label_entity.insert((
+                crate::hud_render::source_font(policy, style.height / crate::mainmenu::FRAME_H),
+                MenuTextMetrics { font: font_handle },
+            ));
+            if dynamic.is_none()
+                && !parsed.visible().contains('\n')
+                && fdf.record(frame, "Width").is_none()
+                && let Some(button) = glue_button
+                && let Ok(rect) = fdf.rect(
+                    &button.frame,
+                    (crate::mainmenu::FRAME_W, crate::mainmenu::FRAME_H),
+                )
+            {
+                let anchor_x = match style.justify_h {
+                    crate::menu_text::JustifyH::Left => rect.left,
+                    crate::menu_text::JustifyH::Center => rect.left + rect.width * 0.5,
+                    crate::menu_text::JustifyH::Right => rect.left + rect.width,
+                } + justify_offset.x;
+                let base_point = Vec2::new(anchor_x, rect.top() + justify_offset.y);
+                label_entity.insert((
+                    crate::glue_menu::MenuTextOrigin(base_point),
+                    crate::hud_render::SourceTextBox {
+                        point: base_point,
+                        viewport: Vec2::new(crate::mainmenu::FRAME_W, crate::mainmenu::FRAME_H),
+                        width: None,
+                        height: rect.height,
+                        font_height: style.height,
+                        anchor_h: style.justify_h,
+                        justify_h: style.justify_h,
+                        justify_v: style.justify_v,
+                    },
+                ));
+            }
+        }
         for run in parsed.spans.iter().filter(|_| dynamic.is_none()) {
             let child = commands
                 .spawn((
