@@ -138,22 +138,44 @@ pub fn play(bytes: &[u8], movement: Option<Arc<AdmittedMovement>>) -> Result<Rep
     }
     let seed = r.u64()?;
     let map_sha1 = r.array::<DIGEST_BYTES>()?;
-    let start_len = r.u32()? as usize;
+    let start_len = usize::try_from(r.u32()?).map_err(|_| ReplayError::Truncated { at: r.at })?;
     let mut world = decode_world_payload(0, r.take(start_len)?)?;
     world.movement = movement;
     let mut rng = Rng::new(seed);
-    // Each tick costs at least two bytes, so the count cannot force an allocation.
+    // Each tick costs at least two bytes (`stop_count` + `input_count`).
     let ticks = r.u64()?;
+    let max_ticks = (body.len().saturating_sub(r.at) / 2) as u64;
+    if ticks > max_ticks {
+        return Err(ReplayError::Truncated { at: r.at });
+    }
     for tick in 0..ticks {
         let stop_count = r.u8()?;
+        if usize::from(stop_count) > usize::from(MAX_PLAYERS) {
+            return Err(ReplayError::Invalid(
+                "disconnect-stop count exceeds MAX_PLAYERS",
+            ));
+        }
         let stopped = r.take(usize::from(stop_count))?;
         check_players(stopped)?;
         stop_owned_moves(&mut world, stopped);
         let input_count = r.u8()?;
-        let mut inputs = Vec::with_capacity(usize::from(input_count));
+        if usize::from(input_count) > usize::from(MAX_PLAYERS) {
+            return Err(ReplayError::Invalid("input count exceeds MAX_PLAYERS"));
+        }
+        let mut inputs = Vec::new();
+        inputs
+            .try_reserve_exact(usize::from(input_count))
+            .map_err(|_| ReplayError::Invalid("input buffer allocation failed"))?;
+        let mut seen = [false; MAX_PLAYERS as usize];
         for _ in 0..input_count {
             let player = r.u8()?;
-            let len = r.u32()? as usize;
+            let slot = seen
+                .get_mut(usize::from(player))
+                .ok_or(ReplayError::Invalid("player index is outside the session"))?;
+            if std::mem::replace(slot, true) {
+                return Err(ReplayError::Invalid("a player appears twice in one tick"));
+            }
+            let len = usize::try_from(r.u32()?).map_err(|_| ReplayError::Truncated { at: r.at })?;
             let commands = decode_input_payload(r.take(len)?)?;
             if !commands_in_bounds(&commands) {
                 return Err(ReplayError::Invalid(
@@ -162,8 +184,6 @@ pub fn play(bytes: &[u8], movement: Option<Arc<AdmittedMovement>>) -> Result<Rep
             }
             inputs.push(PlayerInput { player, commands });
         }
-        let players: Vec<u8> = inputs.iter().map(|p| p.player).collect();
-        check_players(&players)?;
         step(
             &mut world,
             &Input {
@@ -330,5 +350,66 @@ mod tests {
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
         assert!(matches!(play(&bytes, None), Err(ReplayError::Divergence)));
+    }
+
+    fn seal(body: &[u8], world: &World) -> Vec<u8> {
+        let mut out = body.to_vec();
+        let mut hasher = Sha1::new();
+        hasher.update(body);
+        out.extend_from_slice(&<[u8; DIGEST_BYTES]>::from(hasher.finalize()));
+        out.extend_from_slice(&state_digest(world));
+        out
+    }
+
+    #[test]
+    fn zero_tick_replay_round_trips_and_trailing_bytes_refuse() {
+        let base = world();
+        let bytes = Recorder::new(&base, 7, MAP).finish(&base);
+        let replay = play(&bytes, None).unwrap();
+        assert_eq!(replay.world.tick, 0);
+        assert_eq!(replay.seed, 7);
+
+        let split = bytes.len() - 2 * DIGEST_BYTES;
+        let mut body = bytes[..split].to_vec();
+        body.push(0xAA);
+        let with_trailing = seal(&body, &base);
+        assert!(matches!(
+            play(&with_trailing, None),
+            Err(ReplayError::Trailing { remaining: 1 })
+        ));
+    }
+
+    #[test]
+    fn hostile_tick_stop_and_input_counts_refuse_before_allocating() {
+        let base = world();
+        let bytes = Recorder::new(&base, 7, MAP).finish(&base);
+        let split = bytes.len() - 2 * DIGEST_BYTES;
+        let mut body = bytes[..split].to_vec();
+        let ticks_at = body.len() - 8;
+
+        // Huge tick count on empty tail refuses immediately as Truncated.
+        body[ticks_at..].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(matches!(
+            play(&seal(&body, &base), None),
+            Err(ReplayError::Truncated { .. })
+        ));
+
+        // stop_count > MAX_PLAYERS refuses as Invalid.
+        body[ticks_at..].copy_from_slice(&1u64.to_le_bytes());
+        body.extend_from_slice(&[MAX_PLAYERS + 1, 0]);
+        assert!(matches!(
+            play(&seal(&body, &base), None),
+            Err(ReplayError::Invalid(
+                "disconnect-stop count exceeds MAX_PLAYERS"
+            ))
+        ));
+
+        // input_count > MAX_PLAYERS refuses as Invalid.
+        let len = body.len();
+        body[len - 2..].copy_from_slice(&[0, MAX_PLAYERS + 1]);
+        assert!(matches!(
+            play(&seal(&body, &base), None),
+            Err(ReplayError::Invalid("input count exceeds MAX_PLAYERS"))
+        ));
     }
 }

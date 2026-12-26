@@ -262,7 +262,9 @@ pub fn write(replay: &Replay) -> Result<Vec<u8>, W3gError> {
         encoder
             .flush()
             .map_err(|_| W3gError::BlockMismatch { index })?;
-        let payload = encoder.get_ref().clone();
+        // Move out before `Drop` runs `try_finish()`, preserving the original
+        // sync-flushed stream without a final end-of-stream trailer.
+        let payload = std::mem::take(encoder.get_mut());
         let compressed =
             u16::try_from(payload.len()).map_err(|_| W3gError::BlockMismatch { index })?;
         blocks
@@ -282,7 +284,9 @@ pub fn write(replay: &Replay) -> Result<Vec<u8>, W3gError> {
             at: 0,
             what: "file size exceeds the replay format",
         })?;
-    let mut head = Vec::with_capacity(HEADER_LEN);
+    let mut head = Vec::new();
+    head.try_reserve_exact(HEADER_LEN)
+        .map_err(|_| W3gError::Capacity)?;
     head.extend_from_slice(TITLE);
     head.extend_from_slice(&(HEADER_LEN as u32).to_le_bytes());
     head.extend_from_slice(&compressed_total.to_le_bytes());
@@ -357,15 +361,18 @@ fn inflate_blocks(
     if count > bytes.len().saturating_sub(HEADER_LEN) / BLOCK_HEAD_LEN {
         return Err(W3gError::Truncated { at: bytes.len() });
     }
+    let max_possible = count.saturating_mul(usize::from(u16::MAX));
+    if declared > max_possible {
+        return Err(W3gError::ContentShort {
+            available: max_possible,
+            declared,
+        });
+    }
     // Refuse inflated output past the header's declared size (plus at most
     // one block of zero padding on the final block) *before* allocating for
-    // it: without the cap, a small file of high-ratio zlib blocks expands
-    // into gigabytes before the declared-size check in `parse` ever runs.
+    // it, and never pre-reserve an untrusted `declared` size upfront.
     let cap = declared.saturating_add(BLOCK_SIZE);
     let mut content = Vec::new();
-    content
-        .try_reserve(declared.min(cap))
-        .map_err(|_| W3gError::Capacity)?;
     let mut fields = Vec::new();
     let mut at = HEADER_LEN;
     for index in 0..count {
@@ -390,7 +397,10 @@ fn inflate_blocks(
                 declared,
             });
         }
-        let mut out = vec![0u8; inflated];
+        let mut out = Vec::new();
+        out.try_reserve_exact(inflated)
+            .map_err(|_| W3gError::Capacity)?;
+        out.resize(inflated, 0);
         let mut zlib = Decompress::new(true);
         // The sample's streams end without an end-of-stream marker, so Sync decodes what is there.
         let status = zlib
@@ -408,7 +418,7 @@ fn inflate_blocks(
     }
     if at != bytes.len() {
         return Err(W3gError::FileSize {
-            claimed: at as u32,
+            claimed: u32::try_from(at).unwrap_or(u32::MAX),
             actual: bytes.len(),
         });
     }
@@ -433,6 +443,12 @@ fn read_startup(c: &mut Cursor) -> Result<Startup, W3gError> {
     }
     let encoded_at = c.at;
     let encoded = c.cstring()?;
+    if encoded.len() % 8 == 1 {
+        return Err(W3gError::Malformed {
+            at: encoded_at,
+            what: "encoded string ends with a dangling control byte",
+        });
+    }
     let decoded = decode_encoded(&encoded);
     let Decoded {
         settings,
@@ -529,7 +545,13 @@ fn read_game_start(c: &mut Cursor) -> Result<(Vec<Slot>, u32, u8, u8), W3gError>
             what: "game start length does not cover its slots, seed, mode and start spots",
         });
     }
-    let mut slots = Vec::with_capacity(count);
+    if c.bytes.len().saturating_sub(c.at) < length.saturating_sub(1) {
+        return Err(W3gError::Truncated { at: c.at });
+    }
+    let mut slots = Vec::new();
+    slots
+        .try_reserve_exact(count)
+        .map_err(|_| W3gError::Capacity)?;
     for _ in 0..count {
         let b = c.take(SLOT_LEN)?;
         slots.push(Slot {
@@ -684,17 +706,23 @@ fn read_commands(body: &[u8], base: usize) -> Result<Vec<Command>, W3gError> {
         let player_id = body[at];
         let length = usize::from(u16::from_le_bytes([body[at + 1], body[at + 2]]));
         let start = at + COMMAND_HEAD_LEN;
-        if start + length > body.len() {
+        let end = start.checked_add(length).ok_or(W3gError::Malformed {
+            at: base + at,
+            what: "action block length overflows",
+        })?;
+        if end > body.len() {
             return Err(W3gError::Malformed {
                 at: base + at,
                 what: "action block runs past its time slot",
             });
         }
+        let abs_start = base.checked_add(start).ok_or(W3gError::Capacity)?;
+        let abs_end = base.checked_add(end).ok_or(W3gError::Capacity)?;
         commands.push(Command {
             player_id,
-            action: base + start..base + start + length,
+            action: abs_start..abs_end,
         });
-        at = start + length;
+        at = end;
     }
     Ok(commands)
 }
@@ -1326,5 +1354,46 @@ mod tests {
         let bytes = file(&startup, &records(&[], 12), None, &[]);
         let replay = parse(&bytes).unwrap();
         assert_eq!(replay.startup.host.name, name);
+    }
+
+    #[test]
+    fn impossible_declared_size_refuses_before_allocating() {
+        let mut bytes = sample_file();
+        bytes[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut head = bytes[..HEADER_LEN].to_vec();
+        head[CRC_FIELD].fill(0);
+        let crc = crc32fast::hash(&head);
+        bytes[CRC_FIELD.start..CRC_FIELD.end].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            parse(&bytes),
+            Err(W3gError::ContentShort {
+                available: usize::from(u16::MAX),
+                declared: u32::MAX as usize,
+            })
+        );
+    }
+
+    #[test]
+    fn dangling_encoded_control_byte_is_refused() {
+        let mut bad = encoded_settings();
+        bad.pop(); // drop terminator
+        while !bad.len().is_multiple_of(8) {
+            bad.push(1);
+        }
+        bad.push(0x01); // dangling control byte with no data byte
+        bad.push(0); // terminator
+        let bytes = file(
+            &startup(FIRST_STARTUP_VALUE, CUSTOM_EXTRA_SIZE, 25, 1, &bad),
+            &records(&[], 12),
+            None,
+            &[],
+        );
+        assert!(matches!(
+            parse(&bytes),
+            Err(W3gError::Malformed {
+                what: "encoded string ends with a dangling control byte",
+                ..
+            })
+        ));
     }
 }
