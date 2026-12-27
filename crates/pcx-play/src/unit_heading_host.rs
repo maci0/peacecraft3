@@ -505,10 +505,15 @@ impl ObjectHost {
                     .map_err(|e| self.heading_error(e.to_string()))?,
             ),
         ];
-        current.state.logical = profile
-            .direction
-            .angle(numeric, vector, rules.full_turn, profile.zero)
-            .map_err(|e| self.heading_error(e))?;
+        current.state.logical = rules
+            .normalize(
+                numeric,
+                profile
+                    .direction
+                    .angle(numeric, vector, rules.full_turn, profile.zero)
+                    .map_err(|e| self.heading_error(e))?,
+            )
+            .map_err(|e| self.heading_error(e.to_string()))?;
         Ok(Some(current))
     }
 

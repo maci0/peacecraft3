@@ -159,11 +159,14 @@ impl Rules {
         } else {
             angle
         };
-        if angle < 0.0 {
-            real::add(angle.to_bits(), self.full_turn.to_bits()).map(f32::from_bits)
+        let angle = if angle < 0.0 {
+            real::add(angle.to_bits(), self.full_turn.to_bits()).map(f32::from_bits)?
         } else {
-            Ok(angle)
-        }
+            angle
+        };
+        // Tiny negative angles (|angle| < 0.5 ULP of full_turn) round to `full_turn`
+        // when added to `full_turn` in binary32; wrap back to 0.0 to preserve [0, full_turn).
+        Ok(if angle == self.full_turn { 0.0 } else { angle })
     }
 
     fn delta(&self, current: f32, goal: f32) -> Result<f32, real::MathError> {
@@ -700,6 +703,8 @@ pub(crate) mod tests {
         assert_eq!(rules.normalize(&numeric, 12.25).unwrap(), 6.375);
         assert_eq!(rules.normalize(&numeric, -0.25).unwrap(), 11.75);
         assert_eq!(rules.normalize(&numeric, -12.25).unwrap(), 5.625);
+        // Tiny negative angle below 0.5 ULP(full_turn) rounds to full_turn on add; wraps to 0.0.
+        assert_eq!(rules.normalize(&numeric, -1.0e-8).unwrap(), 0.0);
         assert_eq!(
             rules.normalize(&numeric, -0.).unwrap().to_bits(),
             (-0_f32).to_bits()
