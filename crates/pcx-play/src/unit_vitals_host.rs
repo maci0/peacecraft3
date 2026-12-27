@@ -951,14 +951,16 @@ impl ObjectHost {
 
     /// Current native queue point used by unit pool regeneration (`[0x1161d90]+0x14`).
     ///
-    /// In `Driver::Native`, returns `native_game_point()` directly (matching `0x7f4910`, which
-    /// fires timer callbacks via `0x7fac80` before advancing `[0x1161d90]+0x14` via `0x7fae00`).
+    /// In `Driver::Native`, returns `clock.completed_point()` — NOT `clock.point()`, which
+    /// returns the timer callback's `selected` cursor or `pending` segment endpoint. This matches
+    /// Legacy 1.29.2.9231 `0x7f4910`, which fires timer callbacks via `0x7fac80` before advancing
+    /// `[0x1161d90]+0x14` via `0x7fae00`.
     /// In `Driver::Legacy` with an admitted `native_game_clock`, returns the incrementally
     /// stepped virtual `[0x1161d90]+0x14` point.
     pub(super) fn current_native_regen_point(&self) -> Option<Point> {
         let clock = self.native_game_clock.as_ref()?;
         if clock.driver() != Driver::Legacy {
-            return Some(clock.point());
+            return Some(clock.completed_point());
         }
         Some(
             self.legacy_regen_clock
@@ -986,7 +988,7 @@ impl ObjectHost {
         let min_bits = rules.simple.minimum.to_bits();
         let cycle_bits = rules.simple.cycle.to_bits();
         if clock.driver() != Driver::Legacy {
-            return Some((clock.point(), min_bits, cycle_bits));
+            return Some((clock.completed_point(), min_bits, cycle_bits));
         }
         let steps_f = now * f64::from(rules.denominator) / f64::from(rules.numerator);
         if !steps_f.is_finite() || steps_f < 0.0 || steps_f > u64::MAX as f64 {
