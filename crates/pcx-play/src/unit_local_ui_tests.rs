@@ -181,6 +181,150 @@ fn unit_creep_guard_ignores_null_and_removed_units_and_refuses_bad_calls() {
     assert!(host.native("SetUnitCreepGuard", &[Value::Null]).is_err());
 }
 
+const TRANSPORT_SCALE: &str = "\
+constant native IsUnitInTransport takes unit whichUnit, unit whichTransport returns boolean\n\
+constant native IsUnitLoaded takes unit whichUnit returns boolean\n\
+native SetUnitScale takes unit whichUnit, real scaleX, real scaleY, real scaleZ returns nothing\n\
+native RemoveUnit takes unit u returns nothing\n";
+
+#[test]
+fn unit_transport_and_loaded_queries_track_loaded_in_and_gate_handles() {
+    let mut s = open_extra(TRANSPORT_SCALE);
+    s.vm.init_globals().unwrap();
+    s.vm.call("setup", &[]).unwrap();
+    let unit = s.vm.global("U");
+    let Value::Handle(id) = unit else {
+        panic!("unit")
+    };
+    let host = &mut s.vm.host().inner;
+    let owner = host.native("Player", &[Value::Int(0)]).unwrap();
+    let other = host
+        .native(
+            "CreateUnit",
+            &[
+                owner,
+                Value::Int(i32::from_be_bytes(*b"hfoo")),
+                Value::Real(0.),
+                Value::Real(0.),
+                Value::Real(0.),
+            ],
+        )
+        .unwrap();
+    let Value::Handle(other_id) = other else {
+        panic!("other unit")
+    };
+    assert_eq!(
+        host.native("IsUnitLoaded", std::slice::from_ref(&unit))
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitInTransport", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitLoaded", &[Value::Null]).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitInTransport", &[Value::Null, other.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitInTransport", &[unit.clone(), Value::Null])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    host.set_test_loaded_in(id, Some(other_id));
+    assert_eq!(
+        host.native("IsUnitLoaded", std::slice::from_ref(&unit))
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsUnitInTransport", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsUnitInTransport", &[unit.clone(), unit.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    host.native("RemoveUnit", std::slice::from_ref(&other))
+        .unwrap();
+    assert_eq!(
+        host.native("IsUnitInTransport", &[unit.clone(), other])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    host.native("RemoveUnit", std::slice::from_ref(&unit))
+        .unwrap();
+    assert_eq!(
+        host.native("IsUnitLoaded", &[unit]).unwrap(),
+        Value::Bool(false)
+    );
+    assert!(host.native("IsUnitLoaded", &[Value::Int(0)]).is_err());
+}
+
+#[test]
+fn set_unit_scale_stores_uniform_scale_x_only_and_ignores_null_and_removed() {
+    let mut s = open_extra(TRANSPORT_SCALE);
+    s.vm.init_globals().unwrap();
+    s.vm.call("setup", &[]).unwrap();
+    let unit = s.vm.global("U");
+    let Value::Handle(id) = unit else {
+        panic!("unit")
+    };
+    let host = &mut s.vm.host().inner;
+    assert_eq!(host.unit_model_scale(id), None);
+    assert_eq!(
+        host.native(
+            "SetUnitScale",
+            &[
+                unit.clone(),
+                Value::Real(1.5),
+                Value::Real(9.0),
+                Value::Real(0.25),
+            ],
+        )
+        .unwrap(),
+        Value::Null
+    );
+    assert_eq!(host.unit_model_scale(id), Some(1.5));
+    host.native(
+        "SetUnitScale",
+        &[
+            Value::Null,
+            Value::Real(2.0),
+            Value::Real(2.0),
+            Value::Real(2.0),
+        ],
+    )
+    .unwrap();
+    assert!(
+        host.native(
+            "SetUnitScale",
+            &[
+                unit.clone(),
+                Value::Real(f32::NAN),
+                Value::Real(1.0),
+                Value::Real(1.0),
+            ],
+        )
+        .is_err()
+    );
+    host.native("RemoveUnit", std::slice::from_ref(&unit))
+        .unwrap();
+    host.native(
+        "SetUnitScale",
+        &[unit, Value::Real(3.0), Value::Real(3.0), Value::Real(3.0)],
+    )
+    .unwrap();
+}
+
 const CAMERA: &str = "type camerafield extends handle
 type camerasetup extends handle
 constant native ConvertCameraField takes integer i returns camerafield

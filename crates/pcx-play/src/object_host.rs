@@ -65,6 +65,10 @@ pub struct ObjectHost {
     unrooting: std::collections::BTreeMap<HandleId, (i32, f64)>,
     /// Original `combat.defense` (`[unit+0x1ec]`) saved before `CAbilityRoot::unroot` wrote `DataD`.
     rooted_defense: std::collections::BTreeMap<HandleId, usize>,
+    /// Transport unit currently carrying each loaded unit (`IsUnitInTransport`, `IsUnitLoaded`).
+    unit_loaded_in: std::collections::BTreeMap<HandleId, HandleId>,
+    /// Uniform model scale set by `SetUnitScale` (`scaleX`; `scaleY`/`scaleZ` ignored per `0x4abb60`).
+    unit_model_scale: std::collections::BTreeMap<HandleId, f32>,
     morph_fault: Option<String>,
     unit_expirations: std::collections::BTreeMap<HandleId, f64>,
     training: unit_training::State,
@@ -411,6 +415,8 @@ impl ObjectHost {
             uprooted: std::collections::BTreeSet::new(),
             unrooting: std::collections::BTreeMap::new(),
             rooted_defense: std::collections::BTreeMap::new(),
+            unit_loaded_in: std::collections::BTreeMap::new(),
+            unit_model_scale: std::collections::BTreeMap::new(),
             morph_fault: None,
             unit_expirations: std::collections::BTreeMap::new(),
             indicators: None,
@@ -1776,6 +1782,9 @@ mod unit_alt_icon;
 
 #[path = "unit_creep_guard_host.rs"]
 mod unit_creep_guard;
+
+#[path = "unit_transport_scale_host.rs"]
+mod unit_transport_scale;
 
 #[path = "hero_button_reserve_host.rs"]
 mod hero_button_reserve;

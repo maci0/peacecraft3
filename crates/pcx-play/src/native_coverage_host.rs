@@ -374,6 +374,10 @@ impl ObjectHost {
             "UnitSetUsesAltIcon",
             // unit_creep_guard_host.rs
             "SetUnitCreepGuard",
+            // unit_transport_scale_host.rs
+            "IsUnitInTransport",
+            "IsUnitLoaded",
+            "SetUnitScale",
             // unit_user_data_host.rs
             "GetUnitUserData",
             "SetUnitUserData",

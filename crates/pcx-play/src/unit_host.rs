@@ -443,6 +443,7 @@ impl ObjectHost {
         self.unit_pause_declarations(&declaration_source)?;
         self.unit_alt_icon_declarations(&declaration_source)?;
         self.unit_creep_guard_declaration(&declaration_source)?;
+        self.unit_transport_scale_declarations(&declaration_source)?;
         self.hero_button_reserve_declaration(&declaration_source)?;
         self.alt_minimap_icon_declaration(&declaration_source)?;
         self.unit_waygate_declarations(&declaration_source)?;
@@ -1481,6 +1482,9 @@ impl ObjectHost {
             return Some(result);
         }
         if let Some(result) = self.unit_creep_guard_native(name, args) {
+            return Some(result);
+        }
+        if let Some(result) = self.unit_transport_scale_native(name, args) {
             return Some(result);
         }
         if let Some(result) = self.hero_button_reserve_native(name, args) {
