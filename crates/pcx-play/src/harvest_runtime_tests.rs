@@ -967,10 +967,12 @@ fn active_lumber_upgrade_raises_the_deposited_load() {
     tick(&mut vm, 4.5);
     assert_eq!(tree_life(&mut vm, tree), 53.0);
     assert_eq!(current_order(&mut vm, worker), 902);
+    assert_eq!(vm.host().inner.current_unit_order(worker).unwrap(), 902);
 
     tick(&mut vm, 6.5);
     assert_eq!(tree_life(&mut vm, tree), 44.0);
     assert_eq!(current_order(&mut vm, worker), 903);
+    assert_eq!(vm.host().inner.current_unit_order(worker).unwrap(), 903);
 
     tick(&mut vm, 7.5);
     assert_eq!(

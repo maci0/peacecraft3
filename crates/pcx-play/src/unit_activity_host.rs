@@ -496,6 +496,7 @@ impl ObjectHost {
                 .or_else(|| self.mirror_current_order(unit))
                 .or_else(|| self.summon_current_order(unit))
                 .or_else(|| self.curse_current_order(unit))
+                .or_else(|| self.harvest_current_order(unit))
                 .or_else(|| self.inventory_order(unit))
                 .or_else(|| activity.patrol.map(|_| state.rules.patrol))
                 .or_else(|| activity.follow.map(|_| state.rules.movement))

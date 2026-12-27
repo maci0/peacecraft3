@@ -178,6 +178,23 @@ impl ObjectHost {
         Ok(self)
     }
 
+    /// Order reported for a worker executing a lumber, gold, or wisp harvest task.
+    pub(super) fn harvest_current_order(&self, unit: HandleId) -> Option<i32> {
+        let state = self.harvest.as_ref()?;
+        if state.wisps.iter().any(|wisp| wisp.unit == unit) {
+            return Some(state.harvest_order);
+        }
+        let worker = state.workers.iter().find(|worker| worker.unit == unit)?;
+        Some(if worker.manual_return {
+            state.return_order
+        } else {
+            match worker.phase {
+                Phase::ToDepot => state.resume_order,
+                _ => worker.initial_order.unwrap_or(state.harvest_order),
+            }
+        })
+    }
+
     /// Order dispatch for lumber and gold harvesting. Other orders cancel a running
     /// worker and fall through to the activity native.
     pub(super) fn harvest_native(
@@ -191,20 +208,9 @@ impl ObjectHost {
             let [Value::Handle(unit)] = args else {
                 return None;
             };
-            let state = self.harvest.as_ref()?;
-            if state.wisps.iter().any(|wisp| wisp.unit == *unit) {
-                return Some(Ok(Value::Int(state.harvest_order)));
-            }
-            let worker = state.workers.iter().find(|worker| worker.unit == *unit)?;
-            let order = if worker.manual_return {
-                state.return_order
-            } else {
-                match worker.phase {
-                    Phase::ToDepot => state.resume_order,
-                    _ => worker.initial_order.unwrap_or(state.harvest_order),
-                }
-            };
-            return Some(Ok(Value::Int(order)));
+            return self
+                .harvest_current_order(*unit)
+                .map(|order| Ok(Value::Int(order)));
         }
         let immediate = matches!(name, "IssueImmediateOrder" | "IssueImmediateOrderById");
         let point = matches!(
