@@ -1950,9 +1950,8 @@ impl KeyTrack {
             // Quaternion-valued: a rotation.
             b"KGRT" | b"KTAR" => Some(4),
             // Scalar-valued: visibility, intensity, a rate or a lifetime.
-            b"KPEV" | b"KLAV" | b"KLAI" | b"KLBI" | b"KCRL" | b"KRVS" | b"KRHA" | b"KRHB" => {
-                Some(1)
-            }
+            b"KPEV" | b"KLAV" | b"KLAI" | b"KLBI" | b"KCRL" | b"KRVS" | b"KRHA" | b"KRHB"
+            | b"KATV" => Some(1),
             _ => None,
         }
     }
@@ -2285,6 +2284,41 @@ impl TextureAnim {
     pub fn size(&self) -> usize {
         self.len as usize
     }
+}
+
+/// Fixed body bytes of an `ATCH` record after its node header: `char path[260]`
+/// followed by `u32 attachment_id`.
+const ATTACHMENT_PATH: usize = 260;
+const ATTACHMENT_FIXED: usize = ATTACHMENT_PATH + 4;
+
+/// One `ATCH` attachment point record.
+///
+/// Layout matches classic v800 `effect_nodes` framing:
+/// ```text
+///  +0   u32  total size, counting its own four bytes
+///  +4   u32  node size: 96 + the node tracks that follow
+///  +8   char name[80]
+///  +88  u32  object id
+///  +92  i32  parent id (-1 for none)
+///  +96  u32  flags
+/// +100  node tracks (`KGTR`/`KGRT`/`KGSC`), ending at +4 + node_size
+///  +0   char path[260] (body offset 0)
+/// +260  u32  attachment id
+/// +264  optional `KATV` visibility track
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attachment {
+    pub offset: usize,
+    pub total_size: u32,
+    pub node_size: u32,
+    pub name: String,
+    pub object_id: u32,
+    pub parent_id: i32,
+    pub flags: u32,
+    pub node_tracks: Vec<KeyTrack>,
+    pub path: String,
+    pub attachment_id: u32,
+    pub tracks: Vec<KeyTrack>,
 }
 
 /// One `RIBB` ribbon emitter: the trail behind a projectile or a dragon.
@@ -4007,6 +4041,45 @@ impl Mdlx {
                 chunk: "TXAN",
                 size: p.len(),
                 stride: at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Attachment points (`ATCH`), in file order.
+    pub fn attachments(&self, data: &[u8]) -> Result<Vec<Attachment>, Error> {
+        let mut out = Vec::new();
+        for node in effect_nodes("ATCH", self.payload(data, tag::ATCH))? {
+            let body_base = node.offset + 4 + node.node_size;
+            if node.body.len() < ATTACHMENT_FIXED {
+                return Err(Error::RecordShape {
+                    chunk: "ATCH",
+                    at: node.offset,
+                    size: node.body.len(),
+                    measured: ATTACHMENT_FIXED,
+                });
+            }
+            let mut tracks = Vec::new();
+            read_tracks(
+                "ATCH",
+                &node.body,
+                ATTACHMENT_FIXED,
+                node.body.len(),
+                body_base,
+                &mut tracks,
+            )?;
+            out.push(Attachment {
+                offset: node.offset,
+                total_size: node.total_size as u32,
+                node_size: node.node_size as u32,
+                name: node.name,
+                object_id: node.object_id,
+                parent_id: node.parent_id,
+                flags: node.flags,
+                node_tracks: node.node_tracks,
+                path: read_cstr_bounded(&node.body, 0, ATTACHMENT_PATH),
+                attachment_id: read_u32(&node.body, ATTACHMENT_PATH)?,
+                tracks,
             });
         }
         Ok(out)
@@ -7924,5 +7997,78 @@ mod cubic_regressions {
             assert_eq!(sample_scalar(&track, 0), 0.);
             assert_eq!(sample_scalar(&track, 100), 0.);
         }
+    }
+
+    #[test]
+    fn atch_records_decode_node_path_id_and_katv() {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"MDLX");
+        data.extend_from_slice(b"VERS");
+        data.extend_from_slice(&4u32.to_le_bytes());
+        data.extend_from_slice(&800u32.to_le_bytes());
+        let mut body = Vec::new();
+        // Record 0: 364 bytes, no KATV.
+        let mut r0 = Vec::new();
+        let mut name0 = [0u8; NODE_NAME];
+        let s0 = b"OverHead Ref ";
+        name0[..s0.len()].copy_from_slice(s0);
+        r0.extend_from_slice(&364u32.to_le_bytes());
+        r0.extend_from_slice(&96u32.to_le_bytes());
+        r0.extend_from_slice(&name0);
+        r0.extend_from_slice(&41u32.to_le_bytes());
+        r0.extend_from_slice(&(-1i32).to_le_bytes());
+        r0.extend_from_slice(&0x800u32.to_le_bytes());
+        r0.extend_from_slice(&[0u8; ATTACHMENT_PATH]);
+        r0.extend_from_slice(&1u32.to_le_bytes());
+        assert_eq!(r0.len(), 364);
+        body.extend_from_slice(&r0);
+        // Record 1: 388 bytes, with a 1-key KATV visibility track (16B header + 8B key).
+        let mut r1 = Vec::new();
+        let mut name1 = [0u8; NODE_NAME];
+        let s1 = b"Head - Ref";
+        name1[..s1.len()].copy_from_slice(s1);
+        r1.extend_from_slice(&388u32.to_le_bytes());
+        r1.extend_from_slice(&96u32.to_le_bytes());
+        r1.extend_from_slice(&name1);
+        r1.extend_from_slice(&45u32.to_le_bytes());
+        r1.extend_from_slice(&24i32.to_le_bytes());
+        r1.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut path1 = [0u8; ATTACHMENT_PATH];
+        path1[..7].copy_from_slice(b"hit.mdx");
+        r1.extend_from_slice(&path1);
+        r1.extend_from_slice(&5u32.to_le_bytes());
+        r1.extend_from_slice(b"KATV");
+        r1.extend_from_slice(&1u32.to_le_bytes());
+        r1.extend_from_slice(&0u32.to_le_bytes());
+        r1.extend_from_slice(&NO_ID.to_le_bytes());
+        r1.extend_from_slice(&0u32.to_le_bytes());
+        r1.extend_from_slice(&1.0f32.to_le_bytes());
+        assert_eq!(r1.len(), 388);
+        body.extend_from_slice(&r1);
+        data.extend_from_slice(b"ATCH");
+        data.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        data.extend_from_slice(&body);
+
+        let parsed = Mdlx::parse(&data).unwrap();
+        let atts = parsed.attachments(&data).unwrap();
+        assert_eq!(atts.len(), 2);
+        assert_eq!(atts[0].name, "OverHead Ref ");
+        assert_eq!(atts[0].object_id, 41);
+        assert_eq!(atts[0].parent_id, -1);
+        assert_eq!(atts[0].attachment_id, 1);
+        assert!(atts[0].tracks.is_empty());
+        assert_eq!(atts[1].name, "Head - Ref");
+        assert_eq!(atts[1].object_id, 45);
+        assert_eq!(atts[1].parent_id, 24);
+        assert_eq!(atts[1].path, "hit.mdx");
+        assert_eq!(atts[1].attachment_id, 5);
+        assert_eq!(atts[1].tracks.len(), 1);
+        assert_eq!(atts[1].tracks[0].magic, *b"KATV");
+        assert_eq!(atts[1].tracks[0].count, 1);
+        assert_eq!(atts[1].tracks[0].frame(0), Some(0));
+        assert_eq!(
+            f32::from_le_bytes(atts[1].tracks[0].raw[4..8].try_into().unwrap()),
+            1.0
+        );
     }
 }
