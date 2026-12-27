@@ -19,8 +19,11 @@ pub struct Tooltip {
     pub font_key: String,
     pub name_height_key: String,
     pub description_height_key: String,
+    pub cost_height_key: String,
+    pub mana_icon_key: String,
     pub name_colour: u32,
     pub description_colour: u32,
+    pub cost_colour: u32,
     pub name_flags: u8,
     pub description_flags: u8,
     pub description_cap: f32,
@@ -28,6 +31,9 @@ pub struct Tooltip {
     pub title_inset: [f32; 2],
     pub description_gap: f32,
     pub height_gap: f32,
+    pub cost_icon_size: f32,
+    pub cost_row_gap: f32,
+    pub cost_text_gap: f32,
     pub inset: f32,
     pub edge_size: f32,
     pub edge_flags: u32,
@@ -278,6 +284,13 @@ impl Rules {
         if points.iter().any(|(own, parent)| *own > 8 || *parent > 8) {
             return Err("unsupported native tooltip frame point".into());
         }
+        let cost_icon_size = immediate(&mut read, 0x62248d, &[0xc7, 0x04, 0x24])?;
+        if immediate(&mut read, 0x6224a1, &[0xc7, 0x04, 0x24])? != cost_icon_size {
+            return Err("unequal native tooltip cost icon dimensions unsupported".into());
+        }
+        let cost_icon_table = word(operand(&mut read, 0x65a7ae, &[0xff, 0x34, 0xb5], 4)?)?;
+        let mana_icon_ptr = word(read(cost_icon_table, 4, false)?)?;
+        let mana_icon_key = string(&mut read, mana_icon_ptr)?;
         let tooltip = Tooltip {
             points,
             background_key: pushed_string(&mut read, 0x6221f8)?,
@@ -285,8 +298,11 @@ impl Rules {
             font_key: pushed_string(&mut read, 0x6222f1)?,
             name_height_key: pushed_string(&mut read, 0x6222c8)?,
             description_height_key: pushed_string(&mut read, 0x62239d)?,
+            cost_height_key: pushed_string(&mut read, 0x6225a6)?,
+            mana_icon_key,
             name_colour: word(operand(&mut read, 0x622314, &[0xc7, 0x45, 8], 4)?)?,
             description_colour: word(operand(&mut read, 0x6223e9, &[0xc7, 0x45, 8], 4)?)?,
+            cost_colour: word(operand(&mut read, 0x622598, &[0xc7, 0x45, 8], 4)?)?,
             name_flags: operand(&mut read, 0x62234a, &[0x6a], 1)?[0],
             description_flags: operand(&mut read, 0x622424, &[0x6a], 1)?[0],
             description_cap: referenced(&mut read, 0x65a924, &[0xf3, 0x0f, 0x5d, 0x0d])?,
@@ -297,6 +313,9 @@ impl Rules {
             ],
             description_gap: -immediate(&mut read, 0x65a8b5, &[0xc7, 0x44, 0x24, 4])?,
             height_gap: f32::from_bits(word(read(gap_pointer, 4, false)?)?),
+            cost_icon_size,
+            cost_row_gap: -immediate(&mut read, 0x6224de, &[0xc7, 0x44, 0x24, 4])?,
+            cost_text_gap: immediate(&mut read, 0x622568, &[0xc7, 0x04, 0x24])?,
             inset,
             edge_size: immediate(&mut read, 0x62222a, &[0xc7, 0x43, 0x38])?,
             edge_flags,
@@ -308,6 +327,7 @@ impl Rules {
             tooltip.description_cap,
             tooltip.outer_padding,
             tooltip.edge_size,
+            tooltip.cost_icon_size,
         ]
         .iter()
         .any(|n| !n.is_finite() || *n <= 0.)
@@ -315,6 +335,8 @@ impl Rules {
                 tooltip.inset,
                 tooltip.height_gap,
                 tooltip.description_gap,
+                tooltip.cost_row_gap,
+                tooltip.cost_text_gap,
                 tooltip.title_inset[0],
                 tooltip.title_inset[1],
             ]
@@ -629,8 +651,11 @@ pub mod fixtures {
                 font_key: "TipFont".into(),
                 name_height_key: "Name".into(),
                 description_height_key: "Body".into(),
+                cost_height_key: "Cost".into(),
+                mana_icon_key: "ManaIcon".into(),
                 name_colour: 0xff123456,
                 description_colour: 0xff654321,
+                cost_colour: 0xfffed312,
                 name_flags: 1,
                 description_flags: 1,
                 description_cap: 0.25,
@@ -638,6 +663,9 @@ pub mod fixtures {
                 title_inset: [0.01, 0.01],
                 description_gap: 0.01,
                 height_gap: 0.01,
+                cost_icon_size: 0.009375,
+                cost_row_gap: 0.004,
+                cost_text_gap: 0.003125,
                 inset: 0.001,
                 edge_size: 0.01,
                 edge_flags: 0xff,

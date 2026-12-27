@@ -203,6 +203,28 @@ impl ObjectHost {
         Ok(Some(tooltip))
     }
 
+    /// Returns the authored mana cost (`Cost{rank}`) for a learned, available
+    /// ability when strictly positive, or `Ok(None)` for zero/no-cost abilities.
+    pub fn ability_mana_cost(
+        &self,
+        unit: HandleId,
+        ability: [u8; 4],
+    ) -> Result<Option<i32>, Error> {
+        let record = self.executed_unit(unit)?;
+        let rank = record.abilities.as_ref().map_or(0, |a| a.level(ability));
+        if rank <= 0 || !self.unit_ability_available(unit, ability)? {
+            return Ok(None);
+        }
+        let raw = self
+            .hero_ability_level_cell(ability, "Cost", rank, FieldKind::Int)
+            .map_err(|detail| self.hero_error(ABILITY, detail))?;
+        let cost = raw
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| self.hero_error(ABILITY, format!("{ability:?} Cost{rank}: {raw:?}")))?;
+        Ok((cost > 0).then_some(cost))
+    }
+
     pub(super) fn tooltip_value(&self, row: [u8; 4], field: &str) -> Result<String, String> {
         let input = self.heroes_admission()?;
         if input.base(row).is_ok() {
