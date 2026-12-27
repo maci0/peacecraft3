@@ -1455,7 +1455,10 @@ impl ObjectHost {
                     let activity = record.activity.as_mut().expect("prepared activity");
                     activity.heading = Some(heading);
                     if !blocked {
-                        activity.motion = next_motion;
+                        activity.motion = next_motion.map(|mut m| {
+                            m.wait_ticks = 0;
+                            m
+                        });
                     }
                     if finished
                         && !blocked
@@ -1488,16 +1491,65 @@ impl ObjectHost {
                         _ => None,
                     };
                     if let Some(mut motion) = current {
-                        let cooldown = self
+                        let heading_rules = self
                             .unit_activity
                             .as_ref()
                             .and_then(|s| s.rules.heading_rules())
-                            .map(|r| f64::from(r.period) * f64::from(r.replan_cooldown_ticks));
+                            .map(|r| {
+                                (
+                                    r.period,
+                                    r.replan_cooldown_ticks,
+                                    r.block_wait_dist_sq,
+                                    r.block_wait_solo_ticks,
+                                    r.block_wait_crowd_base_ticks,
+                                    r.block_wait_crowd_span,
+                                )
+                            });
+                        // Native `0x8a71a0` -> `0x8a86c0`: hold still for `solo_ticks` (2) when
+                        // within `block_wait_dist_sq` (144.0f @ `0x410760`), else draw
+                        // `base + rng(span)` (`{7, 8}` @ `0x8a871c..0x8a8737`) before replanning.
+                        let waiting = if let Some((
+                            _,
+                            _,
+                            block_wait_dist_sq,
+                            block_wait_solo_ticks,
+                            block_wait_crowd_base_ticks,
+                            block_wait_crowd_span,
+                        )) = heading_rules
+                        {
+                            if motion.wait_ticks == 0 {
+                                let wp = motion.path.get(motion.next).copied().unwrap_or(from);
+                                let dx = f64::from(wp[0]) - f64::from(from[0]);
+                                let dy = f64::from(wp[1]) - f64::from(from[1]);
+                                let dist_sq = dx * dx + dy * dy;
+                                motion.wait_ticks = if dist_sq <= f64::from(block_wait_dist_sq) {
+                                    block_wait_solo_ticks
+                                } else if self.random.is_some() {
+                                    let low = block_wait_crowd_base_ticks as i32;
+                                    let high = low + block_wait_crowd_span as i32 - 1;
+                                    self.draw_random_integer(low, high, "unit heading")? as u32
+                                } else {
+                                    block_wait_crowd_base_ticks
+                                };
+                            }
+                            if motion.wait_ticks > 1 {
+                                motion.wait_ticks -= 1;
+                                true
+                            } else {
+                                motion.wait_ticks = 0;
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        let cooldown = heading_rules
+                            .map(|(period, ticks, ..)| f64::from(period) * f64::from(ticks));
                         // Throttle retries to match `0x8a6d0b`'s decoded tick cooldown when the
                         // unit has already replanned in place without advancing off `motion.base`.
-                        let throttled = motion.base == from
-                            && motion.next == 0
-                            && cooldown.is_some_and(|cd| now - motion.started < cd);
+                        let throttled = waiting
+                            || (motion.base == from
+                                && motion.next == 0
+                                && cooldown.is_some_and(|cd| now - motion.started < cd));
                         let replanned = if throttled {
                             Ok(false)
                         } else {

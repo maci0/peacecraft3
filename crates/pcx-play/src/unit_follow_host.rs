@@ -213,6 +213,7 @@ impl ObjectHost {
             path,
             budget_partial: false,
             saw_blocked: Some(false),
+            wait_ticks: 0,
             next: 0,
             base: position,
             prefix: 0.0,

@@ -99,6 +99,9 @@ struct Motion {
     /// when A* hit a blocked cell (start on `wp1`), `Some(false)` when A* was
     /// unobstructed, `None` when the straight-segment shortcut bypassed A*.
     saw_blocked: Option<bool>,
+    /// Remaining ticks to hold still before replanning after a dynamic block
+    /// (`[agent+0x98]`, `0x8a71a0` / `0x8a86c0`).
+    wait_ticks: u32,
     next: usize,
     base: [f32; 2],
     prefix: f64,
@@ -1047,6 +1050,7 @@ impl ObjectHost {
                     path,
                     budget_partial: false,
                     saw_blocked,
+                    wait_ticks: 0,
                     next: 0,
                     base: start,
                     prefix: 0.,
@@ -1852,6 +1856,7 @@ impl ObjectHost {
                     path,
                     budget_partial,
                     saw_blocked,
+                    wait_ticks: 0,
                     next: 0,
                     base: start,
                     prefix: 0.,
@@ -2059,6 +2064,7 @@ impl ObjectHost {
             path: Vec::new(),
             budget_partial: false,
             saw_blocked: Some(false),
+            wait_ticks: 0,
             next: 0,
             base: position,
             prefix: 0.0,
@@ -2688,6 +2694,7 @@ impl ObjectHost {
         motion.path = path;
         motion.budget_partial = budget_partial;
         motion.saw_blocked = saw_blocked;
+        motion.wait_ticks = 0;
         motion.next = 0;
         motion.base = from;
         motion.prefix = 0.;

@@ -537,3 +537,12 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   was seen. `route_search_with_blocked` records `saw_blocked` on `Motion` and
   `begin_native_physics` skips route-start `segment_clear` jumping when
   `saw_blocked` is true; `0x8a7ac0` still runs on subsequent waypoint pops.
+- Dynamic-block wait ticks (`0x8a71a0` -> `0x8a86c0`, native-code on
+  1.29.2.9231): when a walking step is blocked, `0x8a86c0` checks
+  `dist_sq(pos, wp) <= 144.0f` (`0x1162ba8`, initialized from `0x90` at
+  `0x410760`, compared at `0x8a86e2`). When close and ungrouped it sets
+  `[agent+0x98] = 2` (`0x8a8701`); otherwise it draws `rng(2) + 7` (`{7, 8}`
+  ticks via `0x99c0b0` -> global `0x480dd0`, `0x8a871c..0x8a8737`).
+  `unit_heading::Rules::read` decodes all four operands and
+  `begin_native_physics` counts down `Motion.wait_ticks` before calling
+  `replan_blocked`.

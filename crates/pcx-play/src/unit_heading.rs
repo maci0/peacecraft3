@@ -27,6 +27,17 @@ pub struct Rules {
     /// Minimum physics ticks between blocked-path replans (`0x8a6d06..0x8a6d0f`,
     /// `0x0a` = `10` ticks in 1.29.2.9231).
     pub replan_cooldown_ticks: u32,
+    /// Squared world-unit threshold for the short solo dynamic-block wait
+    /// (`0x410760` -> `0x1162ba8` = `144.0f`, read at `0x8a86e2`).
+    pub block_wait_dist_sq: f32,
+    /// Dynamic-block wait ticks when close and solo (`0x8a8701`, `2` in 1.29.2.9231).
+    pub block_wait_solo_ticks: u32,
+    /// Inclusive lower bound for crowded dynamic-block wait ticks
+    /// (`0x8a871c` `min = 6` + `0x8a8734` `inc` = `7` in 1.29.2.9231).
+    pub block_wait_crowd_base_ticks: u32,
+    /// Random integer span added to `block_wait_crowd_base_ticks`
+    /// (`0x8a8723` `push 2` -> `{7, 8}` in 1.29.2.9231).
+    pub block_wait_crowd_span: u32,
     pub visual: Option<visual::Rules>,
     pub profile: Option<profile::Rules>,
     pub timed: Option<timed::Rules>,
@@ -284,6 +295,40 @@ impl Rules {
         shape(&replan, 0, &[0x8b, 0xc1, 0x2b, 0x43, 0x7c, 0x83, 0xf8])?;
         shape(&replan, 8, &[0x72])?;
         let replan_cooldown_ticks = u32::from(replan[7]);
+        let wait_init = read(0x410760, 15, true)?;
+        shape(&wait_init, 0, &[0x68])?;
+        shape(&wait_init, 5, &[0x68])?;
+        call(&wait_init, 0x410760, 10, 0x9a1620)?;
+        let block_wait_dist_sq = word(&wait_init, 1)? as i32 as f32;
+        if !block_wait_dist_sq.is_finite() || block_wait_dist_sq <= 0.0 {
+            return Err("heading nonpositive block wait distance".into());
+        }
+        let wait_va = word(&wait_init, 6)?;
+        let wait_cmp = read(0x8a86e2, 7, true)?;
+        shape(&wait_cmp, 0, &[0x0f, 0x2f, 0x05])?;
+        if word(&wait_cmp, 3)? != wait_va {
+            return Err("heading block wait distance operands differ".into());
+        }
+        let wait_solo = read(0x8a8701, 10, true)?;
+        shape(&wait_solo, 0, &[0xc7, 0x86, 0x98, 0x00, 0x00, 0x00])?;
+        let block_wait_solo_ticks = word(&wait_solo, 6)?;
+        let wait_crowd = read(0x8a871c, 16, true)?;
+        shape(&wait_crowd, 0, &[0xc7, 0x45, 0xf8])?;
+        shape(&wait_crowd, 7, &[0x6a])?;
+        shape(&wait_crowd, 9, &[0xc7, 0x45, 0xfc])?;
+        let wait_inc = read(0x8a8731, 6, true)?;
+        shape(&wait_inc, 0, &[0x8b, 0x4d, 0xf8, 0x41, 0x03, 0xc1])?;
+        let crowd_min = word(&wait_crowd, 3)?;
+        let block_wait_crowd_span = u32::from(wait_crowd[8]);
+        let crowd_max = word(&wait_crowd, 12)?;
+        if block_wait_solo_ticks == 0
+            || block_wait_crowd_span == 0
+            || crowd_min.checked_add(1).is_none()
+            || crowd_min.checked_add(block_wait_crowd_span) != Some(crowd_max)
+        {
+            return Err("heading inconsistent block wait range".into());
+        }
+        let block_wait_crowd_base_ticks = crowd_min + 1;
         let value = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
                      va|
          -> Result<f32, String> {
@@ -301,6 +346,10 @@ impl Rules {
             full_turn: value(read, word(&arc, 10)?)?,
             waypoint_radius_cells: value(read, wp_radius_va)?,
             replan_cooldown_ticks,
+            block_wait_dist_sq,
+            block_wait_solo_ticks,
+            block_wait_crowd_base_ticks,
+            block_wait_crowd_span,
             visual: None,
             profile: None,
             timed: None,
@@ -594,6 +643,25 @@ pub(crate) mod tests {
             0x8a6d06,
             vec![0x8b, 0xc1, 0x2b, 0x43, 0x7c, 0x83, 0xf8, 0x0a, 0x72, 0x77],
         );
+        let mut wait_init = vec![0x68];
+        wait_init.extend(144_u32.to_le_bytes());
+        wait_init.push(0x68);
+        wait_init.extend(0x70450_u32.to_le_bytes());
+        wait_init.push(0xe8);
+        wait_init.extend(relative(0x410760 + 10, 0x9a1620));
+        put(0x410760, wait_init);
+        let mut wait_cmp = vec![0x0f, 0x2f, 0x05];
+        wait_cmp.extend(0x70450_u32.to_le_bytes());
+        put(0x8a86e2, wait_cmp);
+        let mut wait_solo = vec![0xc7, 0x86, 0x98, 0x00, 0x00, 0x00];
+        wait_solo.extend(2_u32.to_le_bytes());
+        put(0x8a8701, wait_solo);
+        let mut wait_crowd = vec![0xc7, 0x45, 0xf8];
+        wait_crowd.extend(6_u32.to_le_bytes());
+        wait_crowd.extend([0x6a, 0x02, 0xc7, 0x45, 0xfc]);
+        wait_crowd.extend(8_u32.to_le_bytes());
+        put(0x8a871c, wait_crowd);
+        put(0x8a8731, vec![0x8b, 0x4d, 0xf8, 0x41, 0x03, 0xc1]);
         for (va, value) in [
             (0x70400, 0.25_f32),
             (0x70410, 0.03125),
@@ -659,6 +727,24 @@ pub(crate) mod tests {
         assert_eq!(rules.full_turn, 12.);
         assert_eq!(rules.waypoint_radius_cells, 0.49);
         assert_eq!(rules.replan_cooldown_ticks, 10);
+        assert_eq!(rules.block_wait_dist_sq, 144.0);
+        assert_eq!(rules.block_wait_solo_ticks, 2);
+        assert_eq!(rules.block_wait_crowd_base_ticks, 7);
+        assert_eq!(rules.block_wait_crowd_span, 2);
+        let mut wait_drift = fixture();
+        wait_drift
+            .iter_mut()
+            .find(|(va, _)| *va == 0x8a8701)
+            .unwrap()
+            .1[6] = 4;
+        assert_eq!(decode(&wait_drift).unwrap().block_wait_solo_ticks, 4);
+        let mut wait_bad = fixture();
+        wait_bad
+            .iter_mut()
+            .find(|(va, _)| *va == 0x8a871c)
+            .unwrap()
+            .1[8] = 3;
+        assert!(decode(&wait_bad).is_err());
         let mut replan_drift = fixture();
         replan_drift
             .iter_mut()
@@ -1137,6 +1223,10 @@ pub(crate) mod tests {
             full_turn: 12.,
             waypoint_radius_cells: 0.5,
             replan_cooldown_ticks: 10,
+            block_wait_dist_sq: 144.0,
+            block_wait_solo_ticks: 2,
+            block_wait_crowd_base_ticks: 7,
+            block_wait_crowd_span: 2,
             visual: None,
             profile: None,
             timed: None,
