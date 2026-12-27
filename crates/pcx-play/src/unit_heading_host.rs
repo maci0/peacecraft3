@@ -303,7 +303,11 @@ impl ObjectHost {
         if !activity.movable() {
             reasons.push("immovable");
         }
-        if self.current_unit_order(unit)? != 0 {
+        let current_order = self.current_unit_order(unit)?;
+        let moving_only = activity.motion.is_some()
+            && current_order != 0
+            && Some(current_order) == self.activity_movement_order();
+        if current_order != 0 && !moving_only {
             reasons.push("nonzero_current_order");
         }
         if self.campaign_ai.captain_member_role(unit).is_some() {
@@ -344,7 +348,7 @@ impl ObjectHost {
         if activity.held {
             reasons.push("held");
         }
-        if activity.motion.is_some() {
+        if activity.motion.is_some() && !moving_only {
             reasons.push("moving");
         }
         if activity.turn.is_some() {
@@ -374,6 +378,12 @@ impl ObjectHost {
                 record.definition.rawcode,
                 &reasons,
             )));
+        }
+        // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) accepts moving units without
+        // refusing; movement steering (0x8b00a3 / walking_advance) owns the heading target slot
+        // on subsequent physics ticks, so skip storing a stale Target::Static on a moving unit.
+        if moving_only {
+            return Ok(heading);
         }
         heading.target = Some(Target::Static(target));
         Ok(heading)

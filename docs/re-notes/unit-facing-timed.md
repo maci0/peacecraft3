@@ -485,3 +485,11 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   derives the sub-order id from those three call sites and verifies they agree
   on both id and builder target; `current_unit_order` reports it while
   `activity.patrol` is active (observed on `Undead02` `hkni@p1[52]`).
+- `SetUnitFacingTimed` (`0x4ab450..0x4ab594` -> `0x800140`, native-code) does
+  not refuse moving units or nonzero current orders; `0x800140` writes the
+  static target point (`pos + (cos(angle), sin(angle)) * 0.01f`) into the
+  heading target slot that movement steering (`0x8b00a3`) overwrites on the
+  next physics tick. `prepare_native_timed_facing` therefore accepts pure
+  moving-order units (`activity.motion.is_some()` and `current_order == move`)
+  without installing a stale `Target::Static` (unblocks `Human09 [counter]`
+  `t=498/512` `hkni`).
