@@ -730,7 +730,7 @@ impl Plan {
                 }
                 for track in &emitter.tracks {
                     let slot = match &track.magic {
-                        b"KP2V" if track.interpolation == Interpolation::None => &mut visibility,
+                        b"KP2V" => &mut visibility,
                         b"KP2E" => &mut emission,
                         b"KP2S" => &mut speed,
                         b"KP2R" => &mut variation,
@@ -754,10 +754,14 @@ impl Plan {
                         "burst emission needs a STEP rate channel",
                     ));
                 }
-                if emission
-                    .as_ref()
-                    .is_some_and(|channel| channel.keys.iter().any(|key| key.value[0] < 0.))
-                {
+                if emission.as_ref().is_some_and(|channel| {
+                    (props.squirt == 1
+                        || !matches!(
+                            channel.interpolation,
+                            Interpolation::Hermite | Interpolation::Bezier
+                        ))
+                        && channel.keys.iter().any(|key| key.value[0] < 0.)
+                }) {
                     return Err(Failure::Malformed("negative emission key"));
                 }
                 // Static-path-consistent admission: KP2R/KP2L/KP2N/KP2W keys must be
@@ -1563,7 +1567,7 @@ impl Simulation {
                     plan.burst_amount(index, self.elapsed, end)
                         .map_err(|failure| plan.error(index, failure))?
                 } else {
-                    profile
+                    let rate = profile
                         .emission
                         .as_ref()
                         .map_or(
@@ -1576,8 +1580,13 @@ impl Simulation {
                                 )
                             },
                         )
-                        .map_err(|failure| plan.error(index, failure))?[0]
-                        * dt
+                        .map_err(|failure| plan.error(index, failure))?[0];
+                    if !rate.is_finite() {
+                        return Err(plan.error(index, Failure::Arithmetic));
+                    }
+                    // Continuous emitters (e.g. HumanLumberMill.mdx oid=30) author negative
+                    // Bezier KP2E values/overshoots to cut emission off; clamp rate to >= 0.
+                    rate.max(0.) * dt
                 };
                 if !amount.is_finite() || amount < 0. {
                     return Err(plan.error(index, Failure::Arithmetic));

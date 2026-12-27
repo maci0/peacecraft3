@@ -1411,23 +1411,59 @@ fn scalar_channels_refuse_negative_keys_where_statics_do_and_keep_signed_speed_a
         &[(0, &[1.], &[], &[]), (1000, &[0.], &[], &[])],
     ));
     finish(&mut e);
-    let error = Plan::checked(
+    let vis_plan = Plan::checked(
         &[e],
         &texture(),
         &Pivots(vec![[0.; 3]]),
         &[],
         Clip {
             interval: [0, 1000],
-            looping: true,
+            looping: false,
         },
         "synthetic:scalar-interp",
         limits(),
     )
-    .unwrap_err();
-    assert_eq!(
-        error.failure,
-        Failure::Unsupported("particle scalar channel")
-    );
+    .unwrap();
+    assert!(vis_plan.sample_emitter(0, 0).unwrap().visible);
+    assert!(vis_plan.sample_emitter(0, 500).unwrap().visible);
+    assert!(!vis_plan.sample_emitter(0, 1000).unwrap().visible);
+
+    let mut bez = emitter(properties());
+    bez.tracks.push(track(
+        *b"KP2E",
+        Interpolation::Bezier,
+        NO_ID,
+        &[(0, &[-18.], &[-18.], &[0.]), (1000, &[12.], &[0.], &[12.])],
+    ));
+    bez.tracks.push(track(
+        *b"KP2V",
+        Interpolation::Bezier,
+        NO_ID,
+        &[(0, &[0.], &[0.], &[0.]), (1000, &[1.], &[1.], &[1.])],
+    ));
+    finish(&mut bez);
+    let mut sim = Simulation::new(
+        Arc::new(
+            Plan::checked(
+                &[bez],
+                &texture(),
+                &Pivots(vec![[0.; 3]]),
+                &[],
+                Clip {
+                    interval: [0, 1000],
+                    looping: false,
+                },
+                "synthetic:bezier-kp2e-kp2v",
+                limits(),
+            )
+            .unwrap(),
+        ),
+        1,
+        limits(),
+    )
+    .unwrap();
+    sim.advance(Duration::from_millis(100), limits()).unwrap();
+    assert!(sim.particles().is_empty());
 }
 
 #[test]
