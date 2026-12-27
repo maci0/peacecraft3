@@ -577,7 +577,7 @@ impl ObjectHost {
         };
         let mut motion_replaced = false;
         if decision == Decision::Return {
-            if !self.steer_unit(unit, Some(guard.home), REMOVE)? {
+            if !self.steer_canceling_static_heading(unit, Some(guard.home), REMOVE)? {
                 return Ok(GuardCombatStep::default());
             }
             motion_replaced = true;
@@ -729,7 +729,7 @@ impl ObjectHost {
         }
         // The native manager sends its stop order even for a repeated release.
         // Like explicit Stop, this cancels any active static timed-facing relation.
-        self.steer_stop_canceling_static_heading(unit, name)?;
+        self.steer_canceling_static_heading(unit, None, name)?;
         self.release_campaign_guard_post(unit);
         self.cancel_patrol(unit);
         self.cancel_inventory_order(unit);
