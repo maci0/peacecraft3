@@ -6291,7 +6291,7 @@ native SetUnitPosition takes unit u, real x, real y returns nothing\n",
         .unwrap()
         .with_player_scores()
         .unwrap()
-        .with_order_registry(registry)
+        .with_order_registry(Arc::new(registry))
         .unwrap()
         .with_script_numeric(numeric)
         .with_script_random(Arc::new(crate::script_random::profile::fixture()), 64)
@@ -6512,17 +6512,19 @@ fn attack_timing_initial_scan_and_reaction_delay_gate_auto_acquisition_only() {
 
 #[test]
 fn immobile_unit_clamps_effective_acquire_range_to_weapon_range() {
-    let mut fields = armed("64", "normal");
-    fields.retain(|(id, _)| id != b"W005" && id != b"U003");
+    let mut fields = armed("32", "normal");
+    fields.retain(|(id, _)| id != b"W005");
     fields.push(column(
         b"W005",
         SlkId::UnitWeapons,
         "acquire",
         FieldKind::Real,
-        "500",
+        "120",
     ));
+    // Override the fixture movement class (b"M001") to `none`: no CAbilityMove, so
+    // CUnit::CanMove(1, 0) (0x67eca0, [unit+0x3f8] == 0) is false.
     fields.push(column(
-        b"U003",
+        b"M001",
         SlkId::UnitData,
         "movetp",
         FieldKind::Token,
@@ -6530,9 +6532,9 @@ fn immobile_unit_clamps_effective_acquire_range_to_weapon_range() {
     ));
     let (mut vm, a, b) = open(&fields);
     let h = &mut vm.host().inner;
-    // Place B at distance 200: inside acquire (500) but outside weapon range (64).
-    h.range_test_position(a, Some([0.0, 0.0]));
-    h.range_test_position(b, Some([200.0, 0.0]));
+    // Place B at distance 80: inside acquire (120) but outside weapon range (32).
+    h.range_test_position(a, Some([16.0, 16.0]));
+    h.range_test_position(b, Some([96.0, 16.0]));
     h.test_advance_combat().unwrap();
     assert!(
         h.executed_unit(a)
@@ -6544,8 +6546,8 @@ fn immobile_unit_clamps_effective_acquire_range_to_weapon_range() {
             .is_none(),
         "immobile unit must clamp acquire range to weapon range (0xb20dc0..0xb20e15)"
     );
-    // Move B within weapon range (60 <= 64): now acquires cleanly.
-    h.range_test_position(b, Some([60.0, 0.0]));
+    // Move B within weapon range (24 <= 32): now acquires cleanly.
+    h.range_test_position(b, Some([40.0, 16.0]));
     h.test_advance_combat().unwrap();
     assert_eq!(
         h.executed_unit(a).unwrap().combat.as_ref().unwrap().target,
@@ -6555,14 +6557,14 @@ fn immobile_unit_clamps_effective_acquire_range_to_weapon_range() {
 
 #[test]
 fn apply_native_acquire_range_enforces_decoded_floor_and_updates_acquisition() {
-    let mut fields = armed("64", "normal");
+    let mut fields = armed("32", "normal");
     fields.retain(|(id, _)| id != b"W005");
     fields.push(column(
         b"W005",
         SlkId::UnitWeapons,
         "acquire",
         FieldKind::Real,
-        "100",
+        "60",
     ));
     let (mut vm, a, b) = open(&fields);
     let h = &mut vm.host().inner;
@@ -6571,7 +6573,7 @@ fn apply_native_acquire_range_enforces_decoded_floor_and_updates_acquisition() {
         engaged_scan_period: 1.0,
         idle_rearm_delay: 0.05,
         range_motion_buffer: 100.0,
-        acquire_range_min: 75.0,
+        acquire_range_min: 50.0,
         initial_scan_channel: 0,
         reaction_delay_channel: 1,
         attack_half_angle: 0.5,
@@ -6579,8 +6581,8 @@ fn apply_native_acquire_range_enforces_decoded_floor_and_updates_acquisition() {
     };
     h.admit_attack_timing(timing).unwrap();
 
-    // Requests <= decoded floor (75.0) or non-finite are native no-ops (0x69c950).
-    for ignored in [0.0, -12.5, 75.0, f32::NAN, f32::INFINITY] {
+    // Requests <= decoded floor (50.0) or non-finite are native no-ops (0x69c950).
+    for ignored in [0.0, -12.5, 50.0, f32::NAN, f32::INFINITY] {
         assert!(!h.apply_native_acquire_range(a, ignored).unwrap());
     }
     assert_eq!(
@@ -6590,11 +6592,11 @@ fn apply_native_acquire_range_enforces_decoded_floor_and_updates_acquisition() {
             .as_ref()
             .unwrap()
             .current_acquire,
-        Some(100.0)
+        Some(60.0)
     );
 
-    // Accepted override > 75.0 updates current_acquire and survives subsequent <= floor requests.
-    assert!(h.apply_native_acquire_range(a, 300.0).unwrap());
+    // Accepted override > 50.0 updates current_acquire and survives subsequent <= floor requests.
+    assert!(h.apply_native_acquire_range(a, 110.0).unwrap());
     assert!(!h.apply_native_acquire_range(a, 0.0).unwrap());
     assert_eq!(
         h.executed_unit(a)
@@ -6603,12 +6605,12 @@ fn apply_native_acquire_range_enforces_decoded_floor_and_updates_acquisition() {
             .as_ref()
             .unwrap()
             .current_acquire,
-        Some(300.0)
+        Some(110.0)
     );
 
-    // Enemy at distance 250 is now acquired once the initial scan expires.
-    h.range_test_position(a, Some([0.0, 0.0]));
-    h.range_test_position(b, Some([250.0, 0.0]));
+    // Enemy at distance 96 (inside 110 override, outside original 60) is acquired once initial scan expires.
+    h.range_test_position(a, Some([16.0, 16.0]));
+    h.range_test_position(b, Some([112.0, 16.0]));
     h.test_advance_combat().unwrap();
     let due = h
         .executed_unit(a)
