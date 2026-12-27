@@ -75,9 +75,30 @@ fn read_i32_init(
 }
 
 impl Rules {
+    /// Decodes all native `CAbilityAttack` timing scalars from a raw PE `image`
+    /// and reads `[Misc]/AttackHalfAngle` and `[Misc]/ReactionDelay` from `profiles`.
+    pub fn read_image(
+        image: &[u8],
+        budget: crate::unit_activity::RuleInputBudget,
+        numeric: &NumericPolicy,
+        profiles: &[(&str, &[u8])],
+    ) -> Result<Self, String> {
+        if image.len() > budget.image_bytes {
+            return Err("attack timing image budget exceeded".into());
+        }
+        let pe = Pe::parse(image, budget).map_err(|e| e.to_string())?;
+        Self::read(
+            &pe,
+            numeric,
+            profiles,
+            budget.image_bytes,
+            budget.profile_bytes,
+        )
+    }
+
     /// Decodes all native `CAbilityAttack` timing scalars from `pe` and reads
     /// `[Misc]/AttackHalfAngle` and `[Misc]/ReactionDelay` from `profiles`.
-    pub fn read(
+    pub(crate) fn read(
         pe: &Pe<'_>,
         numeric: &NumericPolicy,
         profiles: &[(&str, &[u8])],

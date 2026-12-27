@@ -2374,8 +2374,10 @@ impl ObjectHost {
                 .is_some_and(|a| a.moving() || a.following());
             let movable = record.activity.as_ref().is_none_or(|a| a.movable());
             let held = record.activity.as_ref().is_some_and(|a| a.held());
-            // Native 0xb20dc0..0xb20e15: effective acquire range is current_acquire (+0x248),
-            // clamped down to weapon.range whenever !CanMove(1, 0).
+            // Native 0xb20dc0..0xb20e15 + 0x67eca0: effective acquire range is current_acquire
+            // (+0x248), clamped down to weapon.range whenever !CanMove(1, 0). CanMove is false
+            // without a CAbilityMove ([unit+0x3f8] == 0, an immobile movement class); the
+            // CAbilityMove disable/lock counters (0xb66f25, 0xb66fad) are not modelled here.
             let base_acquire = combat.current_acquire.unwrap_or(weapon.acquire);
             let effective_acquire = if movable {
                 base_acquire
