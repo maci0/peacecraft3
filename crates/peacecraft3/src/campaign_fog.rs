@@ -12,6 +12,7 @@ use crate::{
     map_script_session::MapScriptSession,
 };
 use bevy::{
+    camera::ClearColorConfig,
     pbr::{DistanceFog, FogFalloff},
     prelude::*,
 };
@@ -205,13 +206,24 @@ fn distance_fog_for(fog: TerrainFog) -> Result<DistanceFog, String> {
     })
 }
 
+type SceneCameraFogQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static mut DistanceFog>,
+        Option<&'static mut Camera>,
+    ),
+    With<CampaignSceneCamera>,
+>;
+
 fn apply_to_scene_cameras(
     commands: &mut Commands,
-    cameras: &mut Query<(Entity, Option<&mut DistanceFog>), With<CampaignSceneCamera>>,
+    cameras: &mut SceneCameraFogQuery<'_, '_>,
     wanted: Option<&DistanceFog>,
 ) -> bool {
     let mut applied = false;
-    for (entity, distance) in cameras.iter_mut() {
+    for (entity, distance, camera) in cameras.iter_mut() {
         match (wanted, distance) {
             (Some(wanted), Some(mut distance)) => {
                 // `DistanceFog` has no `PartialEq`, so compare its public fields:
@@ -235,6 +247,29 @@ fn apply_to_scene_cameras(
             }
             (None, None) => {}
         }
+        // Keep the camera clear matched to the active distance fog color when
+        // no sky dome owns `ClearColorConfig::None`, eliminating black voids
+        // beyond the map edge.
+        if let Some(mut camera) = camera
+            && !matches!(camera.clear_color, ClearColorConfig::None)
+        {
+            match wanted {
+                Some(wanted) => {
+                    let unchanged = matches!(
+                        camera.clear_color,
+                        ClearColorConfig::Custom(existing) if existing == wanted.color
+                    );
+                    if !unchanged {
+                        camera.clear_color = ClearColorConfig::Custom(wanted.color);
+                    }
+                }
+                None => {
+                    if !matches!(camera.clear_color, ClearColorConfig::Default) {
+                        camera.clear_color = ClearColorConfig::Default;
+                    }
+                }
+            }
+        }
     }
     applied
 }
@@ -251,7 +286,7 @@ fn project(
     session: Option<ResMut<MapScriptSession<MapStartupHost>>>,
     fog_sources: FogSources<'_>,
     mut state: ResMut<FogPublication>,
-    mut cameras: Query<(Entity, Option<&mut DistanceFog>), With<CampaignSceneCamera>>,
+    mut cameras: SceneCameraFogQuery<'_, '_>,
 ) {
     let Some(mut session) = session else {
         apply_to_scene_cameras(&mut commands, &mut cameras, None);
@@ -420,8 +455,20 @@ mod tests {
     #[test]
     fn scene_camera_receives_and_clears_distance_fog_without_touching_other_cameras() {
         let mut world = World::new();
-        let scene = world.spawn((CampaignSceneCamera, Camera3d::default())).id();
-        let other = world.spawn(Camera3d::default()).id();
+        let scene = world
+            .spawn((CampaignSceneCamera, Camera::default(), Camera3d::default()))
+            .id();
+        let sky_owned = world
+            .spawn((
+                CampaignSceneCamera,
+                Camera {
+                    clear_color: ClearColorConfig::None,
+                    ..default()
+                },
+                Camera3d::default(),
+            ))
+            .id();
+        let other = world.spawn((Camera::default(), Camera3d::default())).id();
         let wanted = distance_fog_for(TerrainFog {
             style: 0,
             z_start: 500.0,
@@ -433,11 +480,7 @@ mod tests {
 
         let applied = world
             .run_system_once(
-                move |mut commands: Commands,
-                      mut cameras: Query<
-                    (Entity, Option<&mut DistanceFog>),
-                    With<CampaignSceneCamera>,
-                >| {
+                move |mut commands: Commands, mut cameras: SceneCameraFogQuery<'_, '_>| {
                     apply_to_scene_cameras(&mut commands, &mut cameras, Some(&wanted))
                 },
             )
@@ -448,19 +491,37 @@ mod tests {
             attached.color.to_linear().to_f32_array(),
             [0.2, 0.4, 0.6, 1.0]
         );
+        assert!(matches!(
+            world.get::<Camera>(scene).unwrap().clear_color,
+            ClearColorConfig::Custom(c) if c.to_linear().to_f32_array() == [0.2, 0.4, 0.6, 1.0]
+        ));
+        assert!(matches!(
+            world.get::<Camera>(sky_owned).unwrap().clear_color,
+            ClearColorConfig::None
+        ));
         assert!(world.get::<DistanceFog>(other).is_none());
+        assert!(matches!(
+            world.get::<Camera>(other).unwrap().clear_color,
+            ClearColorConfig::Default
+        ));
 
         let cleared = world
             .run_system_once(
-                |mut commands: Commands,
-                 mut cameras: Query<
-                    (Entity, Option<&mut DistanceFog>),
-                    With<CampaignSceneCamera>,
-                >| { apply_to_scene_cameras(&mut commands, &mut cameras, None) },
+                |mut commands: Commands, mut cameras: SceneCameraFogQuery<'_, '_>| {
+                    apply_to_scene_cameras(&mut commands, &mut cameras, None)
+                },
             )
             .unwrap();
         assert!(!cleared);
         assert!(world.get::<DistanceFog>(scene).is_none());
+        assert!(matches!(
+            world.get::<Camera>(scene).unwrap().clear_color,
+            ClearColorConfig::Default
+        ));
+        assert!(matches!(
+            world.get::<Camera>(sky_owned).unwrap().clear_color,
+            ClearColorConfig::None
+        ));
         assert!(world.get::<DistanceFog>(other).is_none());
     }
 }
