@@ -461,11 +461,20 @@ fn paint_with_font(
         return Err("message font height is unrepresentable".into());
     }
     let [viewport_x, viewport_y] = placement.viewport;
+    // `CMessageFrame` (`0x88b9b6..0x88bb56`) holds `trunc(frame_h / line_h)` slots from
+    // the top and leaves the fractional remainder below the bottom-most (newest) line.
+    let max_lines = (placement.height / style.height).floor();
+    let (bottom_frame, height_frame) = if max_lines >= 1.0 && max_lines.is_finite() {
+        let used = max_lines * style.height;
+        (placement.bottom + (placement.height - used).max(0.), used)
+    } else {
+        (placement.bottom, placement.height)
+    };
     let [left, bottom, width, height] = [
         placement.left / viewport_x * 100.,
-        placement.bottom / viewport_y * 100.,
+        bottom_frame / viewport_y * 100.,
         placement.width / viewport_x * 100.,
-        placement.height / viewport_y * 100.,
+        height_frame / viewport_y * 100.,
     ];
     if viewport_x <= 0.
         || viewport_y <= 0.
@@ -495,7 +504,8 @@ fn paint_with_font(
                 bottom: percent(bottom),
                 width: percent(width),
                 max_height: percent(height),
-                flex_direction: FlexDirection::ColumnReverse,
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::FlexEnd,
                 overflow: Overflow::clip(),
                 ..default()
             },
@@ -716,7 +726,8 @@ mod tests {
         let Val::Percent(bottom) = root.bottom else {
             panic!("relative message placement");
         };
-        assert!((bottom - 38.416667).abs() < 0.00001);
+        // `0.25 / 0.03` fits 8 full lines (`0.24`), leaving `0.01` below the newest line.
+        assert!((bottom - (0.2305_f32 + 0.01) / 0.6 * 100.).abs() < 0.0001);
         let Val::Percent(width) = root.width else {
             panic!("relative message width");
         };
@@ -724,7 +735,7 @@ mod tests {
         let Val::Percent(max_height) = root.max_height else {
             panic!("relative message height");
         };
-        assert!((max_height - 41.666668).abs() < 0.00001);
+        assert!((max_height - 0.24_f32 / 0.6 * 100.).abs() < 0.0001);
         let mut spans = world.query::<(&TextSpan, &TextColor, &TextFont)>();
         let spans: Vec<_> = spans.iter(world).collect();
         assert_eq!(spans.len(), 3);
@@ -926,6 +937,49 @@ mod tests {
         assert_eq!(history.lines().unwrap(), ["b", "c", "d"]);
         history.limit_to(1);
         assert_eq!(history.lines().unwrap(), ["d"]);
+    }
+
+    #[test]
+    fn message_stack_places_newest_at_bottom_above_line_remainder() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let root = app
+            .world_mut()
+            .run_system_once(|mut commands: Commands| {
+                paint(
+                    &mut commands,
+                    &[timed(1, " "), timed(2, "MAIN QUEST")],
+                    &MessageStyle {
+                        font_path: "synthetic.ttf".into(),
+                        height: 0.015,
+                    },
+                    &Handle::default(),
+                    pcx_play::message_layout::Placement {
+                        left: 0.051875,
+                        bottom: 0.2305,
+                        width: 0.5,
+                        height: 0.25,
+                        viewport: [0.8, 0.6],
+                        shadow_offset: [0.001, -0.001],
+                        shadow_colour: 0xff00_0000,
+                    },
+                )
+                .unwrap()
+            })
+            .unwrap();
+        let node = app.world().get::<Node>(root).unwrap();
+        assert_eq!(node.flex_direction, FlexDirection::Column);
+        assert_eq!(node.justify_content, JustifyContent::FlexEnd);
+        let expected_bottom = (0.2305 + (0.25 - 16.0 * 0.015)) / 0.6 * 100.;
+        let expected_height = (16.0 * 0.015) / 0.6 * 100.;
+        let Val::Percent(actual_bottom) = node.bottom else {
+            panic!("expected percent bottom");
+        };
+        let Val::Percent(actual_height) = node.max_height else {
+            panic!("expected percent max_height");
+        };
+        assert!((actual_bottom - expected_bottom).abs() < 1e-4);
+        assert!((actual_height - expected_height).abs() < 1e-4);
     }
 }
 
