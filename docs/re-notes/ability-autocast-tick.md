@@ -249,9 +249,10 @@ that all 23 periodic autocast classes below share outer filter `+0x454`
   `self`, `all`, `structure`, `item`, `debris`) and no live unit has
   `movetp == "fly"`, periodic acquisition cannot select a target.
 - **`DispellableBuff`** (`CAbilityAutoDispelMagic` `Aadm`, `+0x458` = `0xb9f8c0`
-  calling `0xb9ca70`, `0x69df20`, `0x6d76a0`): when no unit carries any active
-  buff, aura, purge, curse, timed expiration, or illusion state, `0x6d76a0`
-  returns 0 for every candidate.
+  calling `0xb9ca70`, `0x69df20`, `0x6d76a0`; and `CAbilitySpellSteal` `Asps`,
+  `+0x458` = `0xbf8400` calling `0xb9ca70`, `0xbf9040` -> `0x6d77e0`): when no
+  unit carries any active buff, aura, purge, curse, timed expiration, or
+  illusion state, neither helper can select a target.
 - **`ParasiteTarget`** (`CAbilityParasite` `ANpa`, `+0x3f8` = `0xc99e70`
   rejecting `[target+0x454] & 4` with `0x9f`, `+0x458` = `0xc99e20` calling
   `0xb9ca70`, `0x6d6570('BNpa')`, `0xbb8630`): combined with scan range and

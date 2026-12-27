@@ -682,10 +682,13 @@ fn selected_original_autocast_classes_bind() {
         class(b"Aweb").negative_filter,
         Some(NegativeFilter::AirUnit)
     );
-    assert_eq!(
-        class(b"Aadm").negative_filter,
-        Some(NegativeFilter::DispellableBuff)
-    );
+    for code in [b"Aadm", b"Asps"] {
+        assert_eq!(
+            class(code).negative_filter,
+            Some(NegativeFilter::DispellableBuff),
+            "expected DispellableBuff for {code:?}"
+        );
+    }
     assert_eq!(
         class(b"ANpa").negative_filter,
         Some(NegativeFilter::ParasiteTarget)

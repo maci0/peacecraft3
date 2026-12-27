@@ -668,14 +668,24 @@ impl NegativeFilter {
         read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
     ) -> Result<Self, String> {
         // Abolish Magic `+0x458` (`0xb9f8c0`): calls `0xb9ca70`, `0x69df20`, and `0x6d76a0`.
-        let b = read(f458_va, 0xb8, true)?;
-        if Self::call_target(&b, f458_va, 0x0e)? != 0xb9ca70
-            || Self::call_target(&b, f458_va, 0x54)? != 0x69df20
-            || Self::call_target(&b, f458_va, 0xaf)? != 0x6d76a0
+        if let Ok(b) = read(f458_va, 0xb8, true)
+            && Self::call_target(&b, f458_va, 0x0e) == Ok(0xb9ca70)
+            && Self::call_target(&b, f458_va, 0x54) == Ok(0x69df20)
+            && Self::call_target(&b, f458_va, 0xaf) == Ok(0x6d76a0)
+            && shape(&b, 0xa9, &[0x6a, 0x01, 0x6a, 0x00, 0x8b, 0xcf, 0xe8]).is_ok()
         {
-            return Err("abolish magic autocast filter helpers differ".into());
+            return Ok(Self::DispellableBuff);
         }
-        shape(&b, 0xa9, &[0x6a, 0x01, 0x6a, 0x00, 0x8b, 0xcf, 0xe8])?;
+        // Spell Steal (`Asps`, `+0x458` `0xbf8400`): calls `0xb9ca70` then `0xbf9040` -> `0x6d77e0`.
+        let b = read(f458_va, 0x29, true)?;
+        if Self::call_target(&b, f458_va, 0x0c)? != 0xb9ca70 {
+            return Err("spell steal autocast base filter differs".into());
+        }
+        let helper_va = Self::call_target(&b, f458_va, 0x1f)?;
+        let helper = read(helper_va, 0x70, true)?;
+        if Self::call_target(&helper, helper_va, 0x6b)? != 0x6d77e0 {
+            return Err("spell steal buff-list helper differs".into());
+        }
         Ok(Self::DispellableBuff)
     }
 

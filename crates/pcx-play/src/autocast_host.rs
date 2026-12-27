@@ -494,13 +494,11 @@ impl ObjectHost {
         if due_indices.is_empty() {
             return Ok(());
         }
-        let mut work = self
-            .executed_units()
-            .count()
-            .saturating_mul(128)
-            .saturating_add(1024);
+        let unit_count = self.executed_units().count();
+        let per_tick_work = unit_count.saturating_mul(128).saturating_add(1024);
         let mut updates = Vec::with_capacity(due_indices.len());
         for idx in due_indices {
+            let mut work = per_tick_work;
             let (unit, alias, due, _) = self.autocast_ticks[idx];
             let (next_legacy, next_native) =
                 self.prepare_autocast_retry(unit, alias, due, now, &mut work)?;
@@ -929,6 +927,9 @@ impl ObjectHost {
                     {
                         continue;
                     }
+                    if out_of_scan_range(candidate_id, candidate.position) {
+                        continue;
+                    }
                     if enemy_only
                         && (candidate.owner == caster.owner
                             || passive.is_some_and(|kind| {
@@ -941,9 +942,6 @@ impl ObjectHost {
                                 )
                             }))
                     {
-                        continue;
-                    }
-                    if out_of_scan_range(candidate_id, candidate.position) {
                         continue;
                     }
                     return Err(fail(
