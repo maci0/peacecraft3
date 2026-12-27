@@ -16,6 +16,10 @@ const NEXT_LEVEL: &str = "SetNextLevel";
 const CHANGE_LEVEL: &str = "ChangeLevel";
 const CAMPAIGN_SELECT: &str = "ForceCampaignSelectScreen";
 const DO_NOT_SAVE_REPLAY: &str = "DoNotSaveReplay";
+const TUTORIAL_CLEARED: &str = "SetTutorialCleared";
+const OP_CINEMATIC: &str = "SetOpCinematicAvailable";
+const ED_CINEMATIC: &str = "SetEdCinematicAvailable";
+const SAVE_GAME_EXISTS: &str = "SaveGameExists";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameExitRequest {
@@ -26,7 +30,7 @@ pub struct GameExitRequest {
 }
 
 pub(super) struct GameExits {
-    admitted: [bool; 7],
+    admitted: [bool; 11],
     max_pending: usize,
     requests: Vec<GameExitRequest>,
     progress: Option<(Progress, Arc<dyn Storage>)>,
@@ -46,15 +50,24 @@ impl ObjectHost {
         }
         std::alloc::Layout::array::<GameExitRequest>(max_pending)
             .map_err(|_| self.inner.error(END_GAME, Failure::Capacity))?;
-        let mut admitted = [false; 7];
-        for (index, (name, args)) in [
-            (END_GAME, &["boolean"][..]),
-            (MISSION, &["integer", "integer", "boolean"][..]),
-            (NEXT_LEVEL, &["string"][..]),
-            (CHANGE_LEVEL, &["string", "boolean"][..]),
-            (CAMPAIGN, &["integer", "boolean"][..]),
-            (CAMPAIGN_SELECT, &[][..]),
-            (DO_NOT_SAVE_REPLAY, &[][..]),
+        let mut admitted = [false; 11];
+        for (index, (name, args, result, is_constant)) in [
+            (END_GAME, &["boolean"][..], "nothing", false),
+            (
+                MISSION,
+                &["integer", "integer", "boolean"][..],
+                "nothing",
+                false,
+            ),
+            (NEXT_LEVEL, &["string"][..], "nothing", false),
+            (CHANGE_LEVEL, &["string", "boolean"][..], "nothing", false),
+            (CAMPAIGN, &["integer", "boolean"][..], "nothing", false),
+            (CAMPAIGN_SELECT, &[][..], "nothing", false),
+            (DO_NOT_SAVE_REPLAY, &[][..], "nothing", false),
+            (TUTORIAL_CLEARED, &["boolean"][..], "nothing", false),
+            (OP_CINEMATIC, &["integer", "boolean"][..], "nothing", false),
+            (ED_CINEMATIC, &["integer", "boolean"][..], "nothing", false),
+            (SAVE_GAME_EXISTS, &["string"][..], "boolean", false),
         ]
         .into_iter()
         .enumerate()
@@ -64,7 +77,7 @@ impl ObjectHost {
             {
                 continue;
             }
-            Self::contract_in(&self.inner, name, args, "nothing", false, None, false)?;
+            Self::contract_in(&self.inner, name, args, result, is_constant, None, false)?;
             let source = &self
                 .inner
                 .program
@@ -169,11 +182,9 @@ impl ObjectHost {
         &mut self,
         storage: Arc<dyn Storage>,
     ) -> Result<(), Error> {
-        let Some(state) = self
-            .game_exit
-            .as_ref()
-            .filter(|s| s.admitted[1] || s.admitted[4])
-        else {
+        let Some(state) = self.game_exit.as_ref().filter(|s| {
+            s.admitted[1] || s.admitted[4] || s.admitted[7] || s.admitted[8] || s.admitted[9]
+        }) else {
             return Ok(());
         };
         let fail = |detail| self.inner.error(MISSION, Failure::CampaignProgress(detail));
@@ -227,6 +238,18 @@ impl ObjectHost {
         }
         if name == DO_NOT_SAVE_REPLAY && state.admitted[6] {
             return Some(self.do_not_save_replay(args));
+        }
+        if name == TUTORIAL_CLEARED && state.admitted[7] {
+            return Some(self.set_tutorial_cleared(args));
+        }
+        if name == OP_CINEMATIC && state.admitted[8] {
+            return Some(self.set_cinematic_available(OP_CINEMATIC, true, args));
+        }
+        if name == ED_CINEMATIC && state.admitted[9] {
+            return Some(self.set_cinematic_available(ED_CINEMATIC, false, args));
+        }
+        if name == SAVE_GAME_EXISTS && state.admitted[10] {
+            return Some(self.save_game_exists(args));
         }
         if name != END_GAME || !state.admitted[0] {
             return None;
@@ -302,6 +325,78 @@ impl ObjectHost {
         storage.save(&bytes).map_err(fail)?;
         *profile = next;
         Ok(Value::Null)
+    }
+
+    fn set_tutorial_cleared(&mut self, args: &[Value]) -> Result<Value, Error> {
+        let fail = |detail| {
+            self.inner
+                .error(TUTORIAL_CLEARED, Failure::CampaignProgress(detail))
+        };
+        let [Value::Bool(cleared)] = args else {
+            return Err(fail("tutorial cleared boolean required".into()));
+        };
+        let (profile, storage) = self
+            .game_exit
+            .as_mut()
+            .and_then(|s| s.progress.as_mut())
+            .ok_or_else(|| fail("progress storage is not admitted".into()))?;
+        if profile.tutorial_cleared() == Some(*cleared) {
+            return Ok(Value::Null);
+        }
+        let mut next = profile.clone();
+        next.set_tutorial_cleared(*cleared);
+        let bytes = next.encode().map_err(fail)?;
+        storage.save(&bytes).map_err(fail)?;
+        *profile = next;
+        Ok(Value::Null)
+    }
+
+    fn set_cinematic_available(
+        &mut self,
+        name: &str,
+        opening: bool,
+        args: &[Value],
+    ) -> Result<Value, Error> {
+        let fail = |detail| self.inner.error(name, Failure::CampaignProgress(detail));
+        let [Value::Int(campaign), Value::Bool(available)] = args else {
+            return Err(fail("campaign and availability required".into()));
+        };
+        let (profile, storage) = self
+            .game_exit
+            .as_mut()
+            .and_then(|s| s.progress.as_mut())
+            .ok_or_else(|| fail("progress storage is not admitted".into()))?;
+        let current = if opening {
+            profile.op_cinematic_available(*campaign)
+        } else {
+            profile.ed_cinematic_available(*campaign)
+        };
+        if current == Some(*available) {
+            return Ok(Value::Null);
+        }
+        let mut next = profile.clone();
+        if opening {
+            next.set_op_cinematic(*campaign, *available).map_err(fail)?;
+        } else {
+            next.set_ed_cinematic(*campaign, *available).map_err(fail)?;
+        }
+        let bytes = next.encode().map_err(fail)?;
+        storage.save(&bytes).map_err(fail)?;
+        *profile = next;
+        Ok(Value::Null)
+    }
+
+    /// `SaveGameExists` (`0x4a5d90`): no script-saved-game filesystem store is admitted
+    /// in this host (`docs/re-notes/script-saved-games.md`), so every query reports `false`
+    /// without probing the host filesystem.
+    fn save_game_exists(&self, args: &[Value]) -> Result<Value, Error> {
+        match args {
+            [Value::Str(_)] | [Value::Null] => Ok(Value::Bool(false)),
+            _ => Err(self.inner.error(
+                SAVE_GAME_EXISTS,
+                Failure::ClockState("SaveGameExists expects one string"),
+            )),
+        }
     }
 
     fn change_level(&mut self, args: &[Value]) -> Result<Value, Error> {

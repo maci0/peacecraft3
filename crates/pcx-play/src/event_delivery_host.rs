@@ -97,6 +97,7 @@ pub(super) struct Delivery {
     /// Timer-observed movement waits for its physical notification boundary.
     region_interpolated: BTreeSet<HandleId>,
     region_mutation: Option<VecDeque<FiredEvent>>,
+    save_basic_filename: Option<String>,
 }
 
 pub(super) struct RegionFilterFrame {
@@ -112,7 +113,7 @@ struct DeliveryContext {
     active: bool,
 }
 
-const RESPONSES: [&str; 40] = [
+const RESPONSES: [&str; 41] = [
     "GetBuyingUnit",
     "GetConstructingStructure",
     "GetConstructedStructure",
@@ -133,6 +134,7 @@ const RESPONSES: [&str; 40] = [
     "GetChangingUnitPrevOwner",
     "GetResearched",
     "GetRevivingUnit",
+    "GetSaveBasicFilename",
     "GetSpellAbilityUnit",
     "GetTriggerUnit",
     "GetSellingUnit",
@@ -677,6 +679,17 @@ impl ObjectHost {
             return Some((|| {
                 Self::contract(&self.inner, name, &[], "real", true, None)?;
                 Ok(Value::Real(subject.damage_bits.map_or(0.0, f32::from_bits)))
+            })());
+        }
+        if name == "GetSaveBasicFilename" {
+            return Some((|| {
+                Self::contract(&self.inner, name, &[], "string", true, None)?;
+                Ok(self
+                    .events
+                    .save_basic_filename
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map_or(Value::Null, |s| Value::Str(s.into())))
             })());
         }
         if matches!(

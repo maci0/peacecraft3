@@ -187,3 +187,73 @@ endfunction
         .unwrap();
     assert_eq!(vm.host().next_level(), None);
 }
+
+#[test]
+fn tutorial_cinematics_persist_in_v4_and_save_queries_stay_safe() {
+    let extra = concat!(
+        "native SetTutorialCleared takes boolean cleared returns nothing\n",
+        "native SetOpCinematicAvailable takes integer c, boolean a returns nothing\n",
+        "native SetEdCinematicAvailable takes integer c, boolean a returns nothing\n",
+        "native SaveGameExists takes string saveName returns boolean\n",
+        "constant native GetSaveBasicFilename takes nothing returns string\n",
+    );
+    let memory = Arc::new(Memory::default());
+    let p = program(&format!("{PROGRESS}{extra}"), "", "");
+    let mut h = host(p.clone(), 4);
+    assert!(
+        h.native("SetTutorialCleared", &[Value::Bool(true)])
+            .is_err()
+    );
+    h.admit_campaign_progress_storage(memory.clone()).unwrap();
+    assert_eq!(h.campaign_progress().unwrap().tutorial_cleared(), None);
+    assert_eq!(
+        h.native("SaveGameExists", &[Value::Str("slot1".into())])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("SaveGameExists", &[Value::Null]).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(h.native("GetSaveBasicFilename", &[]).unwrap(), Value::Null);
+
+    h.native("SetTutorialCleared", &[Value::Bool(true)])
+        .unwrap();
+    h.native(
+        "SetOpCinematicAvailable",
+        &[Value::Int(1), Value::Bool(true)],
+    )
+    .unwrap();
+    h.native(
+        "SetEdCinematicAvailable",
+        &[Value::Int(2), Value::Bool(false)],
+    )
+    .unwrap();
+    let saved = memory.load(1000).unwrap().unwrap();
+    assert!(saved.starts_with(b"PCXPROGRESS4\n"));
+    memory.fail.store(true, Ordering::Relaxed);
+    assert!(
+        h.native("SetTutorialCleared", &[Value::Bool(false)])
+            .is_err()
+    );
+    assert_eq!(
+        h.campaign_progress().unwrap().tutorial_cleared(),
+        Some(true)
+    );
+    memory.fail.store(false, Ordering::Relaxed);
+    let mut restored = host(p, 4);
+    restored.admit_campaign_progress_storage(memory).unwrap();
+    let progress = restored.campaign_progress().unwrap();
+    assert_eq!(progress.tutorial_cleared(), Some(true));
+    assert_eq!(progress.op_cinematic_available(1), Some(true));
+    assert_eq!(progress.ed_cinematic_available(2), Some(false));
+    assert_eq!(progress.ed_cinematic_available(1), None);
+    assert!(
+        restored
+            .native(
+                "SetOpCinematicAvailable",
+                &[Value::Int(-1), Value::Bool(true)]
+            )
+            .is_err()
+    );
+}

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 const MAGIC: &[u8] = b"PCXPROGRESS1\n";
 const MAGIC_COMPLETION: &[u8] = b"PCXPROGRESS2\n";
 const MAGIC_CAMPAIGN: &[u8] = b"PCXPROGRESS3\n";
+const MAGIC_EXTENDED: &[u8] = b"PCXPROGRESS4\n";
 pub(crate) const MAX_ENTRIES: usize = 65536;
 pub(crate) const MAX_BYTES: usize = 8 << 20;
 
@@ -14,6 +15,9 @@ pub struct Progress {
     missions: BTreeMap<(i32, i32), bool>,
     completed: BTreeMap<(i32, i32), bool>,
     campaigns: BTreeMap<i32, bool>,
+    tutorial_cleared: Option<bool>,
+    op_cinematics: BTreeMap<i32, bool>,
+    ed_cinematics: BTreeMap<i32, bool>,
 }
 
 impl Progress {
@@ -35,6 +39,52 @@ impl Progress {
             return Err("campaign availability entry policy exceeded".into());
         }
         self.campaigns.insert(campaign, available);
+        Ok(())
+    }
+
+    pub fn tutorial_cleared(&self) -> Option<bool> {
+        self.tutorial_cleared
+    }
+
+    pub(crate) fn set_tutorial_cleared(&mut self, cleared: bool) {
+        self.tutorial_cleared = Some(cleared);
+    }
+
+    pub fn op_cinematic_available(&self, campaign: i32) -> Option<bool> {
+        self.op_cinematics.get(&campaign).copied()
+    }
+
+    pub(crate) fn set_op_cinematic(
+        &mut self,
+        campaign: i32,
+        available: bool,
+    ) -> Result<(), String> {
+        if campaign < 0 {
+            return Err("negative campaign index is not admitted".into());
+        }
+        if !self.op_cinematics.contains_key(&campaign) && self.op_cinematics.len() >= MAX_ENTRIES {
+            return Err("opening cinematic availability entry policy exceeded".into());
+        }
+        self.op_cinematics.insert(campaign, available);
+        Ok(())
+    }
+
+    pub fn ed_cinematic_available(&self, campaign: i32) -> Option<bool> {
+        self.ed_cinematics.get(&campaign).copied()
+    }
+
+    pub(crate) fn set_ed_cinematic(
+        &mut self,
+        campaign: i32,
+        available: bool,
+    ) -> Result<(), String> {
+        if campaign < 0 {
+            return Err("negative campaign index is not admitted".into());
+        }
+        if !self.ed_cinematics.contains_key(&campaign) && self.ed_cinematics.len() >= MAX_ENTRIES {
+            return Err("ending cinematic availability entry policy exceeded".into());
+        }
+        self.ed_cinematics.insert(campaign, available);
         Ok(())
     }
 
@@ -109,21 +159,40 @@ impl Progress {
         !ordered.is_empty() && self.next_incomplete(ordered).is_none()
     }
 
-    /// Encodes the `PCXPROGRESS3` layout: three `u32` counts (missions, completions,
-    /// campaigns), then 9-byte mission and completion entries and 5-byte campaign entries.
+    /// Encodes the `PCXPROGRESS3` layout when no tutorial/cinematic assignments exist,
+    /// or `PCXPROGRESS4` (adding tutorial flag + op/ed cinematic 5-byte tables) otherwise.
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
+        let extended = self.tutorial_cleared.is_some()
+            || !self.op_cinematics.is_empty()
+            || !self.ed_cinematics.is_empty();
+        let magic = if extended {
+            MAGIC_EXTENDED
+        } else {
+            MAGIC_CAMPAIGN
+        };
+        let header_len = if extended { 21 } else { 12 };
+        let extra_len = if extended {
+            self.op_cinematics
+                .len()
+                .checked_add(self.ed_cinematics.len())
+                .and_then(|n| n.checked_mul(5))
+                .ok_or("campaign progress byte policy exceeded")?
+        } else {
+            0
+        };
         let length = self
             .missions
             .len()
             .checked_add(self.completed.len())
             .and_then(|n| n.checked_mul(9))
             .and_then(|size| size.checked_add(self.campaigns.len().checked_mul(5)?))
-            .and_then(|size| size.checked_add(MAGIC_CAMPAIGN.len() + 12))
+            .and_then(|size| size.checked_add(extra_len))
+            .and_then(|size| size.checked_add(magic.len() + header_len))
             .filter(|size| *size <= MAX_BYTES)
             .ok_or("campaign progress byte policy exceeded")?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(length).map_err(|e| e.to_string())?;
-        bytes.extend_from_slice(MAGIC_CAMPAIGN);
+        bytes.extend_from_slice(magic);
         for count in [
             self.missions.len(),
             self.completed.len(),
@@ -134,6 +203,20 @@ impl Progress {
                     .map_err(|e| e.to_string())?
                     .to_le_bytes(),
             );
+        }
+        if extended {
+            bytes.push(match self.tutorial_cleared {
+                None => 2,
+                Some(false) => 0,
+                Some(true) => 1,
+            });
+            for count in [self.op_cinematics.len(), self.ed_cinematics.len()] {
+                bytes.extend_from_slice(
+                    &u32::try_from(count)
+                        .map_err(|e| e.to_string())?
+                        .to_le_bytes(),
+                );
+            }
         }
         for (&(campaign, mission), &available) in &self.missions {
             bytes.extend_from_slice(&campaign.to_le_bytes());
@@ -148,6 +231,16 @@ impl Progress {
         for (&campaign, &available) in &self.campaigns {
             bytes.extend_from_slice(&campaign.to_le_bytes());
             bytes.push(u8::from(available));
+        }
+        if extended {
+            for (&campaign, &available) in &self.op_cinematics {
+                bytes.extend_from_slice(&campaign.to_le_bytes());
+                bytes.push(u8::from(available));
+            }
+            for (&campaign, &available) in &self.ed_cinematics {
+                bytes.extend_from_slice(&campaign.to_le_bytes());
+                bytes.push(u8::from(available));
+            }
         }
         Ok(bytes)
     }
@@ -236,9 +329,111 @@ impl Progress {
         Ok(value)
     }
 
+    fn decode_v4(bytes: &[u8]) -> Result<Self, String> {
+        let header = bytes
+            .get(MAGIC_EXTENDED.len()..MAGIC_EXTENDED.len() + 21)
+            .ok_or("truncated campaign progress header")?;
+        let count = |at: usize| -> Result<usize, String> {
+            let n = usize::try_from(u32::from_le_bytes(header[at..at + 4].try_into().unwrap()))
+                .map_err(|e| e.to_string())?;
+            if n > MAX_ENTRIES {
+                return Err("campaign progress count/length policy".into());
+            }
+            Ok(n)
+        };
+        let (available, done, campaigns) = (count(0)?, count(4)?, count(8)?);
+        let tutorial_cleared = match header[12] {
+            0 => Some(false),
+            1 => Some(true),
+            2 => None,
+            _ => return Err("invalid tutorial cleared flag".into()),
+        };
+        let (op_count, ed_count) = (count(13)?, count(17)?);
+        let body = &bytes[MAGIC_EXTENDED.len() + 21..];
+        let expected = available
+            .checked_add(done)
+            .and_then(|n| n.checked_mul(9))
+            .and_then(|m| {
+                campaigns
+                    .checked_add(op_count)?
+                    .checked_add(ed_count)?
+                    .checked_mul(5)?
+                    .checked_add(m)
+            });
+        if expected != Some(body.len()) {
+            return Err("campaign progress count/length policy".into());
+        }
+        let (missions, rest) = body.split_at(available * 9);
+        let (completions, rest) = rest.split_at(done * 9);
+        let (campaign_entries, rest) = rest.split_at(campaigns * 5);
+        let (op_entries, ed_entries) = rest.split_at(op_count * 5);
+        let mut value = Self {
+            tutorial_cleared,
+            ..Self::default()
+        };
+        for entry in missions.as_chunks::<9>().0 {
+            let campaign = i32::from_le_bytes(entry[..4].try_into().unwrap());
+            let mission = i32::from_le_bytes(entry[4..8].try_into().unwrap());
+            let available = match entry[8] {
+                0 => false,
+                1 => true,
+                _ => return Err("invalid mission availability boolean".into()),
+            };
+            if value.mission_available(campaign, mission).is_some() {
+                return Err("duplicate campaign progress entry".into());
+            }
+            value.set(campaign, mission, available)?;
+        }
+        for entry in completions.as_chunks::<9>().0 {
+            let campaign = i32::from_le_bytes(entry[..4].try_into().unwrap());
+            let mission = i32::from_le_bytes(entry[4..8].try_into().unwrap());
+            if entry[8] != 1 {
+                return Err("invalid mission completion boolean".into());
+            }
+            if value.is_complete(campaign, mission) {
+                return Err("duplicate campaign completion entry".into());
+            }
+            value.mark_complete(campaign, mission)?;
+        }
+        for (entries, is_op, is_ed) in [
+            (campaign_entries, false, false),
+            (op_entries, true, false),
+            (ed_entries, false, true),
+        ] {
+            for entry in entries.as_chunks::<5>().0 {
+                let campaign = i32::from_le_bytes(entry[..4].try_into().unwrap());
+                let available = match entry[4] {
+                    0 => false,
+                    1 => true,
+                    _ => return Err("invalid availability boolean".into()),
+                };
+                if is_op {
+                    if value.op_cinematic_available(campaign).is_some() {
+                        return Err("duplicate opening cinematic availability entry".into());
+                    }
+                    value.set_op_cinematic(campaign, available)?;
+                } else if is_ed {
+                    if value.ed_cinematic_available(campaign).is_some() {
+                        return Err("duplicate ending cinematic availability entry".into());
+                    }
+                    value.set_ed_cinematic(campaign, available)?;
+                } else {
+                    if value.campaign_available(campaign).is_some() {
+                        return Err("duplicate campaign availability entry".into());
+                    }
+                    value.set_campaign(campaign, available)?;
+                }
+            }
+        }
+        Ok(value)
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > MAX_BYTES {
             return Err("unsupported campaign progress format/byte policy".into());
+        }
+        if bytes.starts_with(MAGIC_EXTENDED) {
+            return Self::decode_v4(bytes);
         }
         if bytes.starts_with(MAGIC_CAMPAIGN) {
             return Self::decode_v3(bytes);

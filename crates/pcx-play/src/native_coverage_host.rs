@@ -104,6 +104,7 @@ impl ObjectHost {
             "GetOrderedUnit",
             "GetResearched",
             "GetRevivingUnit",
+            "GetSaveBasicFilename",
             "GetSellingUnit",
             "GetSoldItem",
             "GetSoldUnit",
