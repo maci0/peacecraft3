@@ -108,17 +108,7 @@ impl Rules {
         if code_budget < INPUT_BYTES {
             return Err("attack timing source budget exceeded".into());
         }
-        let ([half_angle, reaction_delay], _) = pcx_objects::editor::misc::misc_scalars(
-            profiles,
-            ["AttackHalfAngle", "ReactionDelay"],
-            profile_bytes,
-        )?;
-        let attack_half_angle = half_angle
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .ok_or_else(|| "missing or invalid Misc/AttackHalfAngle".to_string())?;
-        let reaction_delay = reaction_delay
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .ok_or_else(|| "missing or invalid Misc/ReactionDelay".to_string())?;
+        let misc = pcx_objects::editor::misc::AttackTimingRules::read(profiles, profile_bytes)?;
         Self::decode(
             &mut |va, len, code| {
                 pe.read_from(va, code)
@@ -128,8 +118,8 @@ impl Rules {
                     .ok_or_else(|| format!("attack timing truncated at {va:#x}"))
             },
             numeric,
-            attack_half_angle,
-            reaction_delay,
+            misc.attack_half_angle,
+            misc.reaction_delay,
         )
     }
 
