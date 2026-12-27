@@ -212,7 +212,7 @@ impl ObjectHost {
             goal,
             path,
             budget_partial: false,
-            saw_blocked: false,
+            saw_blocked: Some(false),
             next: 0,
             base: position,
             prefix: 0.0,

@@ -2491,6 +2491,7 @@ impl Placement {
     /// Like [`route_outcome`], also returning whether A* encountered any blocked
     /// cell (matching native `0x8bfe30` clearing `[pathfinder+0xcd]` at `0x8bffeb`
     /// and `0x8bdbe0`/`0x8be05a`/`0x8be404` setting it to `1` on blockage).
+    /// Returns `None` when the straight-segment fast path bypassed A*.
     pub(crate) fn route_outcome_with_blocked(
         &self,
         unit: HandleId,
@@ -2499,7 +2500,7 @@ impl Placement {
         radius: f32,
         reach: f32,
         work: &mut usize,
-    ) -> Result<(RouteOutcome, bool), Error> {
+    ) -> Result<(RouteOutcome, Option<bool>), Error> {
         if !reach.is_finite() || reach < 0.0 {
             return Err(fail("invalid route reach"));
         }
@@ -2516,9 +2517,11 @@ impl Placement {
             path.try_reserve_exact(1)
                 .map_err(|_| fail("route storage"))?;
             path.push(approach);
-            return Ok((RouteOutcome::Reached(path), false));
+            return Ok((RouteOutcome::Reached(path), None));
         }
-        self.route_search_with_blocked(unit, start, target, radius, reach, work)
+        let (outcome, saw_blocked) =
+            self.route_search_with_blocked(unit, start, target, radius, reach, work)?;
+        Ok((outcome, Some(saw_blocked)))
     }
 
     pub(crate) fn route_outcome_streaming_with_blocked(
@@ -2529,7 +2532,7 @@ impl Placement {
         radius: f32,
         reach: f32,
         work: &mut usize,
-    ) -> Result<(RouteOutcome, bool), Error> {
+    ) -> Result<(RouteOutcome, Option<bool>), Error> {
         if !reach.is_finite() || reach < 0.0 {
             return Err(fail("invalid route reach"));
         }
@@ -2546,9 +2549,11 @@ impl Placement {
             path.try_reserve_exact(1)
                 .map_err(|_| fail("route storage"))?;
             path.push(approach);
-            return Ok((RouteOutcome::Reached(path), false));
+            return Ok((RouteOutcome::Reached(path), None));
         }
-        self.route_search_with_blocked(unit, start, target, radius, reach, work)
+        let (outcome, saw_blocked) =
+            self.route_search_with_blocked(unit, start, target, radius, reach, work)?;
+        Ok((outcome, Some(saw_blocked)))
     }
 
     #[cfg(test)]
@@ -2566,7 +2571,7 @@ impl Placement {
             .0)
     }
 
-    fn route_search_with_blocked(
+    pub(crate) fn route_search_with_blocked(
         &self,
         unit: HandleId,
         start: [f32; 2],

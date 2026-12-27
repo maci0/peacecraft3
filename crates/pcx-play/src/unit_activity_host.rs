@@ -95,9 +95,10 @@ struct Motion {
     reach: f32,
     path: Vec<[f32; 2]>,
     budget_partial: bool,
-    /// Mirrors native `[pathfinder+0xcd]` (`0x8a6e39..0x8a6e56`): when A* hit a
-    /// blocked cell, start on the first adjacent waypoint instead of skipping.
-    saw_blocked: bool,
+    /// Mirrors native `[pathfinder+0xcd]` (`0x8a6e39..0x8a6e56`): `Some(true)`
+    /// when A* hit a blocked cell (start on `wp1`), `Some(false)` when A* was
+    /// unobstructed, `None` when the straight-segment shortcut bypassed A*.
+    saw_blocked: Option<bool>,
     next: usize,
     base: [f32; 2],
     prefix: f64,
@@ -1018,7 +1019,7 @@ impl ObjectHost {
                 let radius = self.unit_collision_radius(unit, name)?;
                 let mut work = route_work;
                 let (path, saw_blocked) = if activity.pathing_off {
-                    (vec![[x, y]], false)
+                    (vec![[x, y]], Some(false))
                 } else {
                     let (outcome, saw_blocked) = self
                         .unit_placement
@@ -1817,7 +1818,7 @@ impl ObjectHost {
                     (
                         vec![crate::unit_placement::approach_point(start, target, reach)],
                         false,
-                        false,
+                        Some(false),
                     )
                 } else {
                     let (outcome, saw_blocked) = self
@@ -2057,7 +2058,7 @@ impl ObjectHost {
             reach: 0.0,
             path: Vec::new(),
             budget_partial: false,
-            saw_blocked: false,
+            saw_blocked: Some(false),
             next: 0,
             base: position,
             prefix: 0.0,

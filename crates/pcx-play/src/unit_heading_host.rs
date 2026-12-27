@@ -1162,12 +1162,54 @@ impl ObjectHost {
                     // path to the farthest clear waypoint (stopping before the first blocked
                     // segment). This keeps the final waypoint intact so `reach > 0.0` approaches
                     // still walk all the way into `goal_rem <= reach`.
+                    // When the straight-segment shortcut bypassed A* (`saw_blocked.is_none()`),
+                    // run A* once at route start so open frontiers that brush a blocked cell
+                    // still preserve `wp1` (matching native `0x8bd560` -> `0x8a6e39..0x8a6e56`,
+                    // e.g. Undead02 `hkni@p1[52]` -> `(-1008, 3088)`).
+                    if next_motion.saw_blocked.is_none()
+                        && next_motion.next == 0
+                        && next_motion.base == from
+                        && next_motion.reach == 0.0
+                        && next_motion.path.len() == 1
+                        && !record.activity.as_ref().is_some_and(|a| a.pathing_off)
+                        && let Some(placement) = self.unit_placement.as_ref()
+                        && *work > 0
+                    {
+                        let radius = record
+                            .collision_radius
+                            .map_err(|e| self.heading_error(e.to_string()))?;
+                        let mut search_work = *work;
+                        match placement.route_search_with_blocked(
+                            unit,
+                            from,
+                            next_motion.goal,
+                            radius,
+                            0.0,
+                            &mut search_work,
+                        ) {
+                            Ok((
+                                crate::unit_placement::RouteOutcome::Reached(path),
+                                saw_blocked,
+                            )) if saw_blocked && path.len() > 1 => {
+                                *work = search_work;
+                                next_motion.path = path;
+                                next_motion.saw_blocked = Some(true);
+                            }
+                            Ok(_) => {
+                                *work = search_work;
+                                next_motion.saw_blocked = Some(false);
+                            }
+                            Err(_) => {
+                                next_motion.saw_blocked = Some(false);
+                            }
+                        }
+                    }
                     // Native `0x8a6e39..0x8a6e56` starts at `wp1` (`path.len - 2`) when
                     // `0x8bd560` hit any blocked cell (`[pathfinder+0xcd] != 0`, set by
                     // `0x8bdce4`/`0x8bdcf3`/`0x8be05a`/`0x8be404`), and only skips straight to
                     // `path[0]` at route start when `[pathfinder+0xcd] == 0`.
                     let needs_segment_pick = advanced
-                        || (!next_motion.saw_blocked
+                        || (next_motion.saw_blocked != Some(true)
                             && next_motion.next == 0
                             && next_motion.base == from);
                     if needs_segment_pick
