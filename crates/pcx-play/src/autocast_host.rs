@@ -562,12 +562,24 @@ impl ObjectHost {
             return Err(fail("retry delay must be finite and positive".into()));
         }
         let caster = self.executed_unit(unit)?;
+        // Native `0xb9d120` skips acquisition and rearms `0xd01c2` with `TickTiming::retry`
+        // (`0xb9d22a`) when readiness or owner flags prevent casting (hidden/paused/dead).
+        let rearm = || -> Result<(f64, Option<crate::native_game_clock::Point>), Error> {
+            let next_native = self.prepare_native_autocast_delay(tick.retry)?;
+            let next_legacy = match &rules.clock {
+                Some(clock) if now.is_finite() && f64::from(now as f32) == now => {
+                    clock.deadline(now, tick.retry).map_err(fail)?
+                }
+                _ => now + f64::from(tick.retry),
+            };
+            Ok((next_legacy, next_native))
+        };
         if !caster.shown
             || caster.paused_since.is_some()
             || caster.combat.as_ref().is_some_and(|c| c.dead)
             || caster.vitals.is_some_and(|v| v.life <= 0.0)
         {
-            return Err(fail("caster lifecycle is unqualified".into()));
+            return rearm();
         }
         let scan = caster
             .position
@@ -831,14 +843,7 @@ impl ObjectHost {
                 }
             }
         }
-        let next_native = self.prepare_native_autocast_delay(tick.retry)?;
-        let next_legacy = match &rules.clock {
-            Some(clock) if now.is_finite() && f64::from(now as f32) == now => {
-                clock.deadline(now, tick.retry).map_err(fail)?
-            }
-            _ => now + f64::from(tick.retry),
-        };
-        Ok((next_legacy, next_native))
+        rearm()
     }
 
     fn alliance_explicitly_false(

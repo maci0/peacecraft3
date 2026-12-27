@@ -1370,3 +1370,38 @@ fn wounded_unit_filter_skips_dead_and_out_of_scan_range_candidates() {
     let err = advance(&mut vm, first + 6.0).unwrap_err();
     assert!(err.contains("wounded candidate present"), "{err}");
 }
+
+#[test]
+fn unready_caster_lifecycle_rearms_at_retry_cadence() {
+    let (mut vm, a, b) = open_autocast_combat_vm(
+        crate::autocast_rules::NegativeFilter::WoundedUnit {
+            threshold: 1.0,
+            skip_under_construction: false,
+            reject_dead: false,
+        },
+        None,
+    );
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    // Kill `a`, disable `b`'s autocast, and wound `b`: dead `a` skips acquisition and rearms at retry cadence.
+    vm.host()
+        .inner
+        .native("KillUnit", &[Value::Handle(a)])
+        .unwrap();
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    vm.host().inner.set_test_life(b, 10.0);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+}
