@@ -56,7 +56,38 @@ With `f3d3a8a3` (Slice 5), `campaign_inputs` / `map_startup_host` also admit
 delay (`AttackInitScanPolicy::initial_scan_delay`) ready to seed
 `combat.next_acquire_scan_at` via `seed_initial_acquire_scan` once that helper
 lands (eliminating the lazy duplicate `SecondaryReal(ch=2)` draw in
-`advance_combat`).
+`advance_combat`). That hook landed at `ec1b0a46`, and `0c65ef30` switched
+`attack_timing::Rules::read_image` to `&day_profiles` (`Units\MiscData.txt`).
+
+## Secondary-channel, `MiscData`/`MiscGame`, and `0xa56bf0` audit (2026-12-27)
+
+Bounded audit of Legacy `Warcraft III.exe` `1.29.2.9231` (`native-code`) and
+`crates/pcx-play/src/`:
+
+- **`ChooseRandomItem` / `ChooseRandomItemEx` (`0x48a7a0` / `0x48a7c0` → `0x6c4940` → `0x6c4b5d`):**
+  Both wrappers call `0x6c4940`, which draws from secondary stream **`ch=35`
+  (`0x23`)** via `0x699fd0(35, count)` (`52 6a 23 e8 6b54fdff`).
+  `ChooseRandomItemPolicy` in `script_random/engine_seed.rs` (bound in
+  `campaign_client::choose_random_item`) derives channel `35` directly from the
+  executable windows. **Open follow-up:** `crates/pcx-play/src/item_sale_host.rs`
+  currently draws `ChooseRandomItemEx` from the primary script stream
+  (`draw_random_integer(0, last, CHOOSE)`), which should switch to
+  `draw_random_secondary_die(channel, candidates.len(), CHOOSE)`.
+- **Additional un-wired secondary-real callers confirmed (`0x69a030`):**
+  `ch=8` (`CAbilityWander` target offset: `0xbe708a`, `0xbe70cc`, `0xbe70e4`,
+  `0xbe7126`), `ch=21` (Alarm: `0xb16151`), and `ch=37` (Creep Sleep:
+  `0xb3c0a0`).
+- **`campaign_inputs.rs` `MiscData` vs `MiscGame` audit:**
+  Every remaining `game_profiles` consumer (`FrostMoveSpeedDecrease`,
+  `FrostAttackSpeedDecrease`, `MoveSpeedBonusesStack`, `AgiMoveBonus`,
+  `PickupItemRange`, `DropItemRange`, `GiveItemRange`, aura `Illusions*` flags,
+  `HeroVitals`, `CombatRules`, training/construction rules) reads keys authored
+  in `Units\MiscGame.txt`; `0c65ef30` (`AttackHalfAngle`/`ReactionDelay`) was the
+  only `MiscData`/`MiscGame` mismatch.
+- **`0xa56bf0` rounding helper:** Disassembly of `0xa56bf0..0xa56c60` confirms
+  it is the CRT `cvtps2pd`-based float-to-integer conversion checking
+  `0xefdb38 = 9.223372036854776e+18` (`2^63`) and
+  `0xefdb40 = 1.8446744073709552e+19` (`2^64`).
 
 ## Explicit new-game input (2026-12-16)
 

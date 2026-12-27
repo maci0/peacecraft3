@@ -38,6 +38,8 @@ pub enum Problem {
     WanderDelay,
     #[error("selected attack init-scan window does not match the reviewed shape")]
     AttackInitScan,
+    #[error("selected ChooseRandomItemEx window does not match the reviewed shape")]
+    ChooseRandomItem,
 }
 
 struct Cursor<'a> {
@@ -1088,6 +1090,129 @@ impl AttackInitScanPolicy {
     }
 }
 
+/// Reviewed code windows for `ChooseRandomItemEx` and its secondary-stream die draw.
+#[derive(Clone, Debug)]
+pub struct ChooseRandomItemBinding {
+    pub origin: AssetIdentity,
+    pub image_sha256: Sha256Digest,
+    pub choose_ex_wrapper: SourceWindow,
+    pub secondary_die_draw: SourceWindow,
+}
+
+/// Parameters derived from `ChooseRandomItemEx` (`0x48a7c0` → `0x6c4940` → `0x6c4b5d`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChooseRandomItemPolicy {
+    origin: AssetIdentity,
+    image_sha256: Sha256Digest,
+    channel: usize,
+    helper_va: u32,
+    secondary_die_va: u32,
+}
+
+fn choose_ex_wrapper_shape(bytes: &[u8], base: u32) -> Option<u32> {
+    let mut c = Cursor { bytes, at: 0, base };
+    c.expect(&[
+        0x55, 0x8b, 0xec, 0x6a, 0x00, 0x6a, 0x01, 0x6a, 0x00, 0xff, 0x75, 0x0c, 0xff, 0x75, 0x08,
+    ])?;
+    let helper_va = c.call()?;
+    c.expect(&[0x83, 0xc4, 0x14, 0x5d, 0xc3])?;
+    c.done().then_some(helper_va)
+}
+
+fn choose_die_draw_shape(bytes: &[u8], base: u32) -> Option<(usize, u32)> {
+    let mut c = Cursor { bytes, at: 0, base };
+    c.expect(&[0x52, 0x6a])?;
+    let channel = usize::try_from(c.i8()?).ok()?;
+    let secondary_die_va = c.call()?;
+    c.done().then_some((channel, secondary_die_va))
+}
+
+impl ChooseRandomItemPolicy {
+    pub fn read(
+        image: &[u8],
+        binding: ChooseRandomItemBinding,
+        budget: RuleInputBudget,
+    ) -> Result<Self, Error> {
+        let fail = |problem| Error {
+            source_context: binding.origin.source.clone(),
+            problem,
+        };
+        if image.len() > budget.image_bytes || budget.profile_bytes == 0 || budget.sections == 0 {
+            return Err(fail(Problem::Budget));
+        }
+        let windows = [&binding.choose_ex_wrapper, &binding.secondary_die_draw];
+        let mut selected = 0usize;
+        for window in windows {
+            if window.len == 0 || !charge(&mut selected, window.len as usize, budget.profile_bytes)
+            {
+                return Err(fail(Problem::Budget));
+            }
+        }
+        check_identity(image, &binding.origin, &binding.image_sha256).map_err(fail)?;
+        if overlap(&windows) {
+            return Err(fail(Problem::Ambiguous));
+        }
+        let pe = Pe::parse(image, budget).map_err(|error| fail(Problem::Image(error)))?;
+        let wrapper_bytes = pe
+            .window(&binding.choose_ex_wrapper, true)
+            .map_err(|error| fail(Problem::Image(error)))?;
+        let draw_bytes = pe
+            .window(&binding.secondary_die_draw, true)
+            .map_err(|error| fail(Problem::Image(error)))?;
+        let helper_va = choose_ex_wrapper_shape(wrapper_bytes, binding.choose_ex_wrapper.va)
+            .ok_or_else(|| fail(Problem::ChooseRandomItem))?;
+        let (channel, secondary_die_va) =
+            choose_die_draw_shape(draw_bytes, binding.secondary_die_draw.va)
+                .ok_or_else(|| fail(Problem::ChooseRandomItem))?;
+        if binding
+            .secondary_die_draw
+            .va
+            .checked_sub(helper_va)
+            .is_none_or(|delta| delta >= 0x1000)
+        {
+            return Err(fail(Problem::ChooseRandomItem));
+        }
+        Ok(Self {
+            origin: binding.origin,
+            image_sha256: binding.image_sha256,
+            channel,
+            helper_va,
+            secondary_die_va,
+        })
+    }
+
+    pub fn origin(&self) -> &AssetIdentity {
+        &self.origin
+    }
+    pub fn image_sha256(&self) -> &Sha256Digest {
+        &self.image_sha256
+    }
+    pub fn channel(&self) -> usize {
+        self.channel
+    }
+    pub fn helper_va(&self) -> u32 {
+        self.helper_va
+    }
+    pub fn secondary_die_va(&self) -> u32 {
+        self.secondary_die_va
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture() -> Self {
+        Self {
+            origin: AssetIdentity {
+                edition: "synthetic".into(),
+                version: "fixture".into(),
+                source: "self-authored choose random item".into(),
+            },
+            image_sha256: [0; 32],
+            channel: 35,
+            helper_va: 0,
+            secondary_die_va: 0,
+        }
+    }
+}
+
 /// Complete bundle of source-bound startup RNG policies for campaign/map launch.
 #[derive(Clone, Debug)]
 pub struct StartupRandomPolicies {
@@ -1595,5 +1720,57 @@ mod tests {
         assert_eq!(policy.target_cadence(), 1.0);
         assert_eq!(policy.secondary_real_va(), sec_real_va);
         assert_eq!(policy.mul_va(), mul_va);
+    }
+
+    #[test]
+    fn choose_random_item_policy_reads_wrapper_and_secondary_die_channel() {
+        let base = 0x40_1000u32;
+        let helper_va = base + 0x40;
+        let draw_va = helper_va + 0x20;
+        let sec_die_va = 0x40_11c0u32;
+
+        let mut code = vec![0x90u8; 0x100];
+        let mut wrapper = vec![
+            0x55, 0x8b, 0xec, 0x6a, 0x00, 0x6a, 0x01, 0x6a, 0x00, 0xff, 0x75, 0x0c, 0xff, 0x75,
+            0x08, 0xe8,
+        ];
+        wrapper.extend(rel32(base + wrapper.len() as u32, helper_va));
+        wrapper.extend([0x83, 0xc4, 0x14, 0x5d, 0xc3]);
+        assert_eq!(wrapper.len(), 25);
+        code[0x00..25].copy_from_slice(&wrapper);
+
+        let mut draw = vec![0x52, 0x6a, 35, 0xe8];
+        draw.extend(rel32(draw_va + draw.len() as u32, sec_die_va));
+        assert_eq!(draw.len(), 8);
+        code[0x60..0x68].copy_from_slice(&draw);
+
+        let image = synthetic_pe(&code, &[]);
+        let policy = ChooseRandomItemPolicy::read(
+            &image,
+            ChooseRandomItemBinding {
+                origin: origin(),
+                image_sha256: sha256(&image),
+                choose_ex_wrapper: SourceWindow {
+                    va: base,
+                    len: 25,
+                    digest: sha256(&wrapper),
+                },
+                secondary_die_draw: SourceWindow {
+                    va: draw_va,
+                    len: 8,
+                    digest: sha256(&draw),
+                },
+            },
+            RuleInputBudget {
+                image_bytes: 4096,
+                profile_bytes: 256,
+                sections: 4,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(policy.channel(), 35);
+        assert_eq!(policy.helper_va(), helper_va);
+        assert_eq!(policy.secondary_die_va(), sec_die_va);
     }
 }

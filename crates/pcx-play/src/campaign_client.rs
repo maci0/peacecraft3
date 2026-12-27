@@ -140,6 +140,41 @@ pub fn startup_random(
     })
 }
 
+/// Source-bound `ChooseRandomItemEx` secondary-stream die policy for Legacy 1.29.2.9231.
+pub fn choose_random_item(
+    image: &[u8],
+    origin: AssetIdentity,
+) -> Result<crate::script_random::engine_seed::ChooseRandomItemPolicy, String> {
+    use crate::script_random::engine_seed::{ChooseRandomItemBinding, ChooseRandomItemPolicy};
+    if image.len() > BUDGET.image_bytes || sha256(image) != crate::menu_lighting::REVIEWED_IMAGE {
+        return Err(format!("{}: unsupported item RNG client", origin.source));
+    }
+    let pe = Pe::parse(image, BUDGET).map_err(|e| e.to_string())?;
+    let window = |va, len| -> Result<SourceWindow, String> {
+        let bytes = pe
+            .read_from(va, true)
+            .map_err(|e| e.to_string())?
+            .get(..len as usize)
+            .ok_or("truncated item RNG window")?;
+        Ok(SourceWindow {
+            va,
+            len,
+            digest: sha256(bytes),
+        })
+    };
+    ChooseRandomItemPolicy::read(
+        image,
+        ChooseRandomItemBinding {
+            origin,
+            image_sha256: crate::menu_lighting::REVIEWED_IMAGE,
+            choose_ex_wrapper: window(0x48a7c0, 25)?,
+            secondary_die_draw: window(0x6c4b5d, 8)?,
+        },
+        BUDGET,
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn unit_activity(
     image: &[u8],
     origin: AssetIdentity,
