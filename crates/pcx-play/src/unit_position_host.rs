@@ -766,11 +766,17 @@ impl ObjectHost {
                         _ => 0.0,
                     }));
                 }
-                let position = self
+                let stored = self
                     .executed_unit(id)
                     .map_err(|e| self.inner.error(name, e.failure))?
                     .position
                     .ok_or_else(|| fail("accepted unit position missing"))?;
+                // Exe 0x497d70 / 0x497db0 -> 0x7fcc50 -> 0x7fe810 -> 0x8ae7c0 + 0x613110
+                // extrapolate pos + vel * dt within the physics step period.
+                let position = self
+                    .timer_game_time()
+                    .and_then(|now| self.extrapolated_unit_position(id, now))
+                    .unwrap_or(stored);
                 return Ok(Value::Real(position[usize::from(name == "GetUnitY")]));
             }
             let [group, Value::Handle(subject), Value::Null] = args else {
