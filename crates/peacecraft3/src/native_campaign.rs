@@ -1401,8 +1401,10 @@ fn build_campaign_panel(
     let gap = button_h * 0.25;
     let campaign_left = crate::mainmenu::FRAME_W + CAMPAIGN_LIST_RIGHT_OFFSET - CAMPAIGN_LIST_WIDTH;
     let mission_left = (campaign_left - button_w - gap).max(crate::mainmenu::FRAME_W * 0.04);
-    let top_start =
-        crate::mainmenu::FRAME_H * 0.5 - CAMPAIGN_LIST_CENTER_Y_OFFSET - CAMPAIGN_LIST_HEIGHT * 0.5;
+    let center_y = crate::mainmenu::FRAME_H * 0.5 - CAMPAIGN_LIST_CENTER_Y_OFFSET;
+    let total_h =
+        campaigns.len() as f32 * button_h + campaigns.len().saturating_sub(1) as f32 * gap;
+    let top_start = (center_y - total_h * 0.5).max(center_y - CAMPAIGN_LIST_HEIGHT * 0.5);
     let row = |index: usize, left: f32| crate::fdf::Rect {
         left,
         bottom: crate::mainmenu::FRAME_H
