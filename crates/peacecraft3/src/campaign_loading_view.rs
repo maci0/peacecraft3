@@ -53,8 +53,9 @@ const MELEE_SLOT_BACKDROP: &str = "LoadingPlayerSlotBackdrop";
 /// Composition order of this screen's cameras: above the menu, the campaign view
 /// and the cinematic filter. Not a source asset value.
 const CAMERA_ORDER: isize = 1000;
-/// Render layer of the screen's models, apart from the menu, score and HUD layers.
-const MODEL_LAYER: usize = 10;
+/// Render layer of the screen's models, apart from menu/score (7), fade (8),
+/// portrait (9), time indicator (10), and cursor (11).
+const MODEL_LAYER: usize = 12;
 /// Sprite art is 2D; the recreation draws it without scene lighting.
 const SPRITES_UNLIT: bool = true;
 
@@ -189,9 +190,10 @@ fn apply_loading_font_policy(
     style: &crate::menu_text::TextStyle,
     font_policy: Option<&Arc<pcx_play::font_pair_policy::PairPolicy>>,
 ) {
-    commands
-        .entity(line)
-        .insert(bevy::text::FontHinting::Disabled);
+    commands.entity(line).insert((
+        bevy::text::FontHinting::Disabled,
+        bevy::text::LineHeight::RelativeToFont(1.0),
+    ));
     if let Some(policy) = font_policy {
         commands.entity(line).insert(crate::hud_render::source_font(
             policy,
