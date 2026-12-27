@@ -365,7 +365,18 @@ pub(crate) struct UnitActors {
     /// Source order of the actor geometry and particles; rebuilt only when the actors change.
     order_view: Option<OrderCache>,
     destructables: destructables::Draw,
+    buff_effects: BuffEffects,
     pub last_error: Option<String>,
+}
+
+type BuffEffectKey = (HandleId, [u8; 4], String);
+
+#[derive(Default)]
+struct BuffEffects {
+    models: BTreeMap<String, Result<Arc<pcx_play::unit_model::Model>, String>>,
+    source_bytes: usize,
+    actors: BTreeMap<BuffEffectKey, (Actor, pcx_play::unit_model::Animation)>,
+    failed: BTreeSet<BuffEffectKey>,
 }
 
 impl UnitActors {
@@ -1282,6 +1293,8 @@ enum Visual<'a> {
     Destructable(&'a destructables::Instance),
     /// The sky dome centred on the scene camera eye.
     Sky(&'a pcx_play::unit_model::Animation, Vec3),
+    /// A buff or aura `Targetart` effect anchored at a unit's world origin.
+    Effect(&'a pcx_play::unit_model::Animation, Transform, f32),
 }
 impl<'a> Visual<'a> {
     fn definition_revision(self) -> Option<u64> {
@@ -1296,7 +1309,9 @@ impl<'a> Visual<'a> {
                 .animation
                 .as_ref()
                 .ok_or_else(|| "unit model is unavailable".into()),
-            Self::Item(_, animation) | Self::Sky(animation, _) => Ok(animation),
+            Self::Item(_, animation) | Self::Sky(animation, _) | Self::Effect(animation, ..) => {
+                Ok(animation)
+            }
             Self::Doodad(_, appearance) => Ok(&appearance.animation),
             Self::Destructable(instance) => Ok(&instance.animation),
         }
@@ -1305,6 +1320,7 @@ impl<'a> Visual<'a> {
         match self {
             Self::Unit(unit, ..) => unit.face,
             Self::Item(..) | Self::Sky(..) => 0.0,
+            Self::Effect(_, _, face) => face,
             Self::Doodad(row, _) => row.source.angle.to_degrees(),
             Self::Destructable(instance) => instance.face,
         }
@@ -1312,9 +1328,11 @@ impl<'a> Visual<'a> {
     fn layer(self) -> usize {
         match self {
             Self::Sky(..) => sky::RENDER_LAYER,
-            Self::Unit(..) | Self::Item(..) | Self::Doodad(..) | Self::Destructable(..) => {
-                peacecraft3::campaign_camera::RENDER_LAYER
-            }
+            Self::Unit(..)
+            | Self::Item(..)
+            | Self::Doodad(..)
+            | Self::Destructable(..)
+            | Self::Effect(..) => peacecraft3::campaign_camera::RENDER_LAYER,
         }
     }
     fn transform(
@@ -1327,6 +1345,7 @@ impl<'a> Visual<'a> {
             Self::Sky(_, eye) => {
                 Ok(Transform::from_translation(eye).with_scale(Vec3::splat(scale)))
             }
+            Self::Effect(_, transform, _) => Ok(transform),
             Self::Unit(unit, _, water) => transform_for(unit, terrain, scale, height, water),
             Self::Doodad(row, _) => doodads::transform(row),
             Self::Destructable(instance) => Ok(instance.pose),
@@ -1360,16 +1379,18 @@ impl<'a> Visual<'a> {
             }
             // The dome is authored in world units and carries no script tint, so no channel scale applies.
             Self::Sky(..) => Ok((sky::MODEL_SCALE, 0.0, [1.0; 3])),
+            // Buff/aura Targetart inherits the unit's world scale and carries no unit tint.
+            Self::Effect(_, transform, _) => Ok((transform.scale.x, 0.0, [1.0; 3])),
         }
     }
-    /// Non-unit owner name for the empty replaceable-slot refusal; units and
-    /// the sky dome resolve through the shared unit slot path instead.
+    /// Non-unit owner name for the empty replaceable-slot refusal; units,
+    /// effects, and the sky dome resolve through the shared unit slot path instead.
     fn replaceable_owner(self) -> Option<&'static str> {
         match self {
             Self::Item(..) => Some("item"),
             Self::Doodad(..) => Some("doodad"),
             Self::Destructable(..) => Some("destructable"),
-            Self::Unit(..) | Self::Sky(..) => None,
+            Self::Unit(..) | Self::Sky(..) | Self::Effect(..) => None,
         }
     }
 }
@@ -2354,6 +2375,20 @@ fn advance_unit_and_item_particles(
             state.last_error = Some(format!("item {id:?}: {error}"));
         }
     }
+    for (key, (actor, animation)) in &mut state.buff_effects.actors {
+        let local =
+            Transform::from_rotation(actor.world_transform.rotation.inverse() * camera_rotation);
+        if let Err(error) = actor.advance_particles(
+            animation,
+            now,
+            &local,
+            assets,
+            &mut queries.visibility,
+            parameters,
+        ) {
+            state.last_error = Some(format!("buff effect {key:?}: {error}"));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2557,6 +2592,7 @@ fn project(
     for id in retired {
         retire(&mut commands, &mut state, id);
     }
+    let mut published_units = Vec::new();
     for (id, unit) in objects.executed_units() {
         let decision = match sight {
             Some(viewer) => shown_unit_is_published(unit.shown, unit.position, true, |position| {
@@ -2656,24 +2692,47 @@ fn project(
                 }
             }
         }
-        if let Some(actor) = state.actors.get_mut(&id)
-            && let Err(e) = actor.update(
-                Visual::Unit(unit, look_at, water),
-                now,
-                &mut assets,
-                (&mut queries.visibility, &mut queries.transforms),
-                &context.terrain,
-                UpdateContext {
-                    light: sun.as_ref().map(|s| (s, &*parameters)),
-                    view: view.as_ref(),
-                    camera_rotation,
-                    fog_tint: [1.0; 3],
-                },
-            )
-        {
-            state.last_error = Some(format!("unit {id:?}: {e}"));
+        if let Some(actor) = state.actors.get_mut(&id) {
+            let error = actor
+                .update(
+                    Visual::Unit(unit, look_at, water),
+                    now,
+                    &mut assets,
+                    (&mut queries.visibility, &mut queries.transforms),
+                    &context.terrain,
+                    UpdateContext {
+                        light: sun.as_ref().map(|s| (s, &*parameters)),
+                        view: view.as_ref(),
+                        camera_rotation,
+                        fog_tint: [1.0; 3],
+                    },
+                )
+                .err();
+            published_units.push((id, actor.world_transform, unit.face, color));
+            if let Some(e) = error {
+                state.last_error = Some(format!("unit {id:?}: {e}"));
+            }
         }
     }
+    project_buff_effects(
+        &mut commands,
+        &mut state,
+        &mut assets,
+        &mut queries,
+        BuffEffectDraw {
+            objects,
+            reader: &reader,
+            palette: &palette,
+            terrain: &context.terrain,
+            edition: &context.sources.map.edition,
+            published_units: &published_units,
+            now,
+            sun: sun.as_ref(),
+            parameters: &parameters,
+            view: view.as_ref(),
+            camera_rotation,
+        },
+    );
     let object_fog = sight
         .filter(|viewer| viewer.fog || viewer.mask)
         .zip(state.fog_colors)
@@ -2753,7 +2812,12 @@ fn project(
     let fingerprint = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::new();
-        for actor in state.actors.values().chain(state.doodads.actors.values()) {
+        for actor in state
+            .actors
+            .values()
+            .chain(state.doodads.actors.values())
+            .chain(state.buff_effects.actors.values().map(|(actor, _)| actor))
+        {
             actor.root.hash(&mut hasher);
             actor
                 .particle_orders
@@ -2771,7 +2835,12 @@ fn project(
     {
         let mut owners = Vec::new();
         let mut orders = bevy::render::sync_world::MainEntityHashMap::default();
-        for actor in state.actors.values().chain(state.doodads.actors.values()) {
+        for actor in state
+            .actors
+            .values()
+            .chain(state.doodads.actors.values())
+            .chain(state.buff_effects.actors.values().map(|(actor, _)| actor))
+        {
             let owner = actor.root.into();
             owners.push(owner);
             if let Some(particles) = &actor.particle_orders {
@@ -2942,6 +3011,195 @@ fn project_ground_items<'a>(
             state.last_error = Some(format!("item {id:?}: {error}"));
         }
     }
+}
+
+struct BuffEffectDraw<'a> {
+    objects: &'a pcx_play::playercolor_host::ObjectHost,
+    reader: &'a Resolver,
+    palette: &'a TeamPalette,
+    terrain: &'a pcx_map::Terrain,
+    edition: &'a str,
+    published_units: &'a [(HandleId, Transform, f32, i32)],
+    now: f64,
+    sun: Option<&'a pcx_play::day_night::Sun>,
+    parameters: &'a pcx_play::menu_lighting::Parameters,
+    view: Option<&'a Frustum>,
+    camera_rotation: Option<Quat>,
+}
+
+fn project_buff_effects(
+    commands: &mut Commands,
+    state: &mut UnitActors,
+    assets: &mut DrawAssets,
+    queries: &mut ActorQueries,
+    draw: BuffEffectDraw<'_>,
+) {
+    let BuffEffectDraw {
+        objects,
+        reader,
+        palette,
+        terrain,
+        edition,
+        published_units,
+        now,
+        sun,
+        parameters,
+        view,
+        camera_rotation,
+    } = draw;
+    let mut desired = BTreeSet::new();
+    let (channel_scale, cutout) = (parameters.channel_scale, parameters.cutout_reference);
+    for &(id, unit_transform, unit_face, color) in published_units {
+        let effects = match objects.unit_buff_target_effects(id) {
+            Ok(effects) => effects,
+            Err(error) => {
+                state.last_error = Some(format!("unit {id:?} buffs: {error}"));
+                continue;
+            }
+        };
+        for (raw, art, attach) in effects {
+            let code = String::from_utf8_lossy(&raw);
+            let member = match item_model::model_member(&art) {
+                Ok(member) => member,
+                Err(error) => {
+                    let key = (id, raw, art.to_ascii_lowercase());
+                    desired.insert(key.clone());
+                    if state.buff_effects.failed.insert(key) {
+                        state.last_error =
+                            Some(format!("unit {id:?} buff {code} {art:?}: {error}"));
+                    }
+                    continue;
+                }
+            };
+            let model_key = member.replace('\\', "/").to_ascii_lowercase();
+            let key = (id, raw, model_key.clone());
+            desired.insert(key.clone());
+            if let Some(point) = attach.as_deref()
+                && !point.eq_ignore_ascii_case("origin")
+            {
+                if state.buff_effects.failed.insert(key) {
+                    state.last_error = Some(format!(
+                        "unit {id:?} buff {code}: unsupported Targetattach {point:?}"
+                    ));
+                }
+                continue;
+            }
+            if state.buff_effects.failed.contains(&key) {
+                continue;
+            }
+            if !state.buff_effects.actors.contains_key(&key) {
+                let model = if let Some(cached) = state.buff_effects.models.get(&model_key) {
+                    cached.clone()
+                } else {
+                    let loaded = if state.buff_effects.models.len() >= 512 {
+                        Err("buff effect model count budget exceeded".into())
+                    } else {
+                        match (256usize << 20).checked_sub(state.buff_effects.source_bytes) {
+                            Some(remaining) => item_model::read_model(
+                                reader, edition, member, remaining,
+                            )
+                            .inspect(|model| {
+                                state.buff_effects.source_bytes += model.bytes.len();
+                            }),
+                            None => Err("buff effect model byte budget exceeded".into()),
+                        }
+                    };
+                    state
+                        .buff_effects
+                        .models
+                        .insert(model_key.clone(), loaded.clone());
+                    loaded
+                };
+                let model = match model {
+                    Ok(model) => model,
+                    Err(error) => {
+                        state.buff_effects.failed.insert(key);
+                        state.last_error = Some(format!("unit {id:?} buff {code}: {error}"));
+                        continue;
+                    }
+                };
+                let animation = match pcx_play::unit_model::Animation::new(model, now) {
+                    Ok(animation) => animation,
+                    Err(error) => {
+                        state.buff_effects.failed.insert(key);
+                        state.last_error = Some(format!("unit {id:?} buff {code}: {error}"));
+                        continue;
+                    }
+                };
+                match Actor::spawn(
+                    commands,
+                    assets,
+                    ActorSource {
+                        reader,
+                        palette,
+                        visual: Visual::Effect(&animation, unit_transform, unit_face),
+                        terrain,
+                        color,
+                        now,
+                        channel_scale,
+                        cutout,
+                        particle_parameters: Some(parameters),
+                        available_images: (512usize << 20).saturating_sub(state.image_bytes),
+                        available_vertices: 2_000_000usize.saturating_sub(state.vertices),
+                    },
+                ) {
+                    Ok((actor, bytes, vertices)) => {
+                        if let Some(gap) = &actor.particle_gap {
+                            state.last_error = Some(format!("unit {id:?} buff {code}: {gap}"));
+                        } else if let Some(gap) = &actor.ribbon_gap {
+                            state.last_error = Some(format!("unit {id:?} buff {code}: {gap}"));
+                        }
+                        state.image_bytes += bytes;
+                        state.vertices += vertices;
+                        state
+                            .buff_effects
+                            .actors
+                            .insert(key.clone(), (actor, animation));
+                    }
+                    Err(error) => {
+                        state.buff_effects.failed.insert(key);
+                        state.last_error = Some(format!("unit {id:?} buff {code}: {error}"));
+                        continue;
+                    }
+                }
+            }
+            if let Some((actor, animation)) = state.buff_effects.actors.get_mut(&key)
+                && let Err(error) = actor.update(
+                    Visual::Effect(animation, unit_transform, unit_face),
+                    now,
+                    assets,
+                    (&mut queries.visibility, &mut queries.transforms),
+                    terrain,
+                    UpdateContext {
+                        light: sun.map(|s| (s, parameters)),
+                        view,
+                        camera_rotation,
+                        fog_tint: [1.0; 3],
+                    },
+                )
+            {
+                state.last_error = Some(format!("unit {id:?} buff {code}: {error}"));
+            }
+        }
+    }
+    let retired: Vec<_> = state
+        .buff_effects
+        .actors
+        .keys()
+        .filter(|key| !desired.contains(*key))
+        .cloned()
+        .collect();
+    for key in retired {
+        if let Some((actor, _)) = state.buff_effects.actors.remove(&key) {
+            commands.entity(actor.root).try_despawn();
+            state.image_bytes -= actor.image_bytes;
+            state.vertices -= actor.vertices;
+        }
+    }
+    state
+        .buff_effects
+        .failed
+        .retain(|key| desired.contains(key));
 }
 
 fn retire(commands: &mut Commands, state: &mut UnitActors, id: HandleId) {
