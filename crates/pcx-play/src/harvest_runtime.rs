@@ -1213,6 +1213,7 @@ impl ObjectHost {
             };
             if record.owner != owner
                 || !record.shown
+                || record.construction.is_some()
                 || record.combat.as_ref().is_some_and(|combat| combat.dead)
             {
                 continue;
@@ -1389,7 +1390,9 @@ impl ObjectHost {
     ) -> Result<bool, Error> {
         Ok(self.executed_unit(depot).is_ok_and(|record| {
             // Accepted gold legs survive ShowUnit hiding; new acquisition still requires shown.
-            (record.shown || gold) && !record.combat.as_ref().is_some_and(|combat| combat.dead)
+            (record.shown || gold)
+                && record.construction.is_none()
+                && !record.combat.as_ref().is_some_and(|combat| combat.dead)
         }) && self.depot_accepts(depot, owner, gold)?)
     }
 
@@ -1402,7 +1405,7 @@ impl ObjectHost {
         let Ok(record) = self.executed_unit(depot) else {
             return Ok(false);
         };
-        if record.owner != owner {
+        if record.owner != owner || record.construction.is_some() {
             return Ok(false);
         }
         let rawcode = record.definition.rawcode;
