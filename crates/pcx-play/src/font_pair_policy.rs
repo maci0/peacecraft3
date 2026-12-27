@@ -136,7 +136,7 @@ impl RasterSizing {
     fn read(mut read: impl FnMut(u32, usize) -> Option<Vec<u8>>) -> Result<Self, &'static str> {
         let minimum = read(0x7f0be9, 8).ok_or("missing font minimum instruction")?;
         let maximum = read(0x7f0c3a, 5).ok_or("missing font cap instruction")?;
-        let compact = read(0x7f0c48, 35).ok_or("missing compact font sizing instructions")?;
+        let compact = read(0x7f0c47, 35).ok_or("missing compact font sizing instructions")?;
         let empty = read(0x7f1d8d, 9).ok_or("missing empty glyph instructions")?;
         if minimum.len() != 8
             || minimum[..4] != [0xf3, 0x0f, 0x10, 0x0d]
@@ -437,7 +437,7 @@ impl PairPolicy {
     }
 
     /// Glyph rasterization pixel size (`+0xb4`): matches `pixel_height` except when the
-    /// source font flags select the compact branch (`0x7f0c48..0x7f0c6b`).
+    /// source font flags select the compact branch (`0x7f0c47..0x7f0c6a`).
     pub fn raster_pixel_height(
         &self,
         normalized: f32,
@@ -769,7 +769,7 @@ mod tests {
         let read = |va, _| match va {
             0x7f0be9 => Some(vec![0xf3, 0x0f, 0x10, 0x0d, 0, 0x40, 0, 0]),
             0x7f0c3a => Some(vec![0xb9, 40, 0, 0, 0]),
-            0x7f0c48 => Some(compact.clone()),
+            0x7f0c47 => Some(compact.clone()),
             0x7f1d8d => Some(vec![0x8d, 0x41, 7, 0x89, 0x4d, 0xf8, 0xc1, 0xe8, 3]),
             0x4000 => Some(3f32.to_le_bytes().to_vec()),
             _ => None,
