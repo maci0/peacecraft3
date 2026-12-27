@@ -5,6 +5,8 @@ use crate::{native_game_clock::Point, script_random::real, unit_activity::headin
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Heading {
     pub(crate) state: heading::visual::State,
+    /// Native `CPoPos+0x80/+0x84` linear velocity vector updated by `0x8b01c0`.
+    pub(crate) velocity: [f32; 2],
     pub(crate) speed: f32,
     pub(crate) window: f32,
     pub(crate) selector: usize,
@@ -157,6 +159,7 @@ impl ObjectHost {
                 angle: logical,
                 velocity: profile.zero,
             },
+            velocity: [profile.zero, profile.zero],
             speed,
             window,
             selector,
@@ -735,6 +738,20 @@ impl ObjectHost {
                 .is_some_and(|h| matches!(h.target, Some(Target::Unit(_))))
     }
 
+    /// True when the native physics frame owns velocity-integrated walking (`0x8b0b90` + `0x8b01c0`).
+    pub(crate) fn native_walking_active(&self) -> bool {
+        self.native_clock_driving()
+            && self
+                .unit_activity
+                .as_ref()
+                .is_some_and(|s| s.physics.is_some())
+            && self
+                .unit_activity
+                .as_ref()
+                .and_then(|s| s.rules.heading_rules())
+                .is_some_and(|r| r.timed.is_some())
+    }
+
     pub(crate) fn native_unit_facing(&self, unit: HandleId) -> Result<Option<f32>, Error> {
         if !self.native_clock_driving() {
             return Ok(None);
@@ -927,6 +944,8 @@ impl ObjectHost {
             self.advance_unit_activity_mandatory(now, work)?;
             self.flush_region_motion_positions(work)?;
             let mut updates = Vec::new();
+            let mut walk_updates = Vec::new();
+            let walking_active = self.native_walking_active();
             for (unit, record) in self.executed_units() {
                 *work = work
                     .checked_sub(1)
@@ -934,6 +953,130 @@ impl ObjectHost {
                 let Some(mut heading) = record.activity.as_ref().and_then(|a| a.heading) else {
                     continue;
                 };
+                if walking_active && heading.target.is_none() {
+                    if record.paused_since.is_some()
+                        || record
+                            .activity
+                            .as_ref()
+                            .is_none_or(|a| a.held || a.motion.is_none())
+                    {
+                        if heading.velocity != [0.0, 0.0] {
+                            heading.velocity = [0.0, 0.0];
+                            updates
+                                .try_reserve(1)
+                                .map_err(|_| self.heading_error("physics logical storage"))?;
+                            updates.push((unit, heading, false));
+                        }
+                        continue;
+                    }
+                    let activity = record.activity.as_ref().expect("walking activity");
+                    let motion = activity.motion.as_ref().expect("walking motion");
+                    let Some(speed) = activity.speed().filter(|&s| s > 0.0) else {
+                        if heading.velocity != [0.0, 0.0] {
+                            heading.velocity = [0.0, 0.0];
+                            updates
+                                .try_reserve(1)
+                                .map_err(|_| self.heading_error("physics logical storage"))?;
+                            updates.push((unit, heading, false));
+                        }
+                        continue;
+                    };
+                    let Some(from) = record.position else {
+                        continue;
+                    };
+                    let Some(&target) = motion.path.get(motion.next) else {
+                        heading.velocity = [0.0, 0.0];
+                        walk_updates
+                            .try_reserve(1)
+                            .map_err(|_| self.heading_error("physics walking storage"))?;
+                        walk_updates.push((unit, heading, None, None, true));
+                        continue;
+                    };
+                    let rules = self
+                        .unit_activity
+                        .as_ref()
+                        .and_then(|s| s.rules.heading_rules())
+                        .expect("physics heading rules");
+                    let numeric = self
+                        .numeric
+                        .as_ref()
+                        .ok_or_else(|| self.heading_error("heading numeric source missing"))?;
+                    let profile = rules
+                        .profile
+                        .as_ref()
+                        .ok_or_else(|| self.heading_error("heading profile source missing"))?;
+                    let dx = f32::from_bits(
+                        real::sub(target[0].to_bits(), from[0].to_bits())
+                            .map_err(|e| self.heading_error(e.to_string()))?,
+                    );
+                    let dy = f32::from_bits(
+                        real::sub(target[1].to_bits(), from[1].to_bits())
+                            .map_err(|e| self.heading_error(e.to_string()))?,
+                    );
+                    let goal = rules
+                        .normalize(
+                            numeric,
+                            profile
+                                .direction
+                                .angle(numeric, [dx, dy], rules.full_turn, profile.zero)
+                                .map_err(|e| self.heading_error(e))?,
+                        )
+                        .map_err(|e| self.heading_error(e.to_string()))?;
+                    let (next_kin, _) = rules
+                        .walking_advance(
+                            numeric,
+                            heading::WalkKinematics {
+                                pos: from,
+                                vel: heading.velocity,
+                                logical: heading.state.logical,
+                            },
+                            heading::WalkTurn {
+                                logical: heading.state.logical,
+                                goal,
+                                turn_rate: heading.speed,
+                                prop_window: heading.window,
+                                base_speed: speed,
+                                speed_delta: profile.zero,
+                                force_stop: false,
+                            },
+                            rules.period,
+                        )
+                        .map_err(|e| self.heading_error(e))?;
+                    heading.state.logical = next_kin.logical;
+                    heading.velocity = next_kin.vel;
+                    let step_len = speed * rules.period;
+                    let rem = (f64::from(target[0]) - f64::from(next_kin.pos[0]))
+                        .hypot(f64::from(target[1]) - f64::from(next_kin.pos[1]));
+                    let is_last = motion.next + 1 == motion.path.len();
+                    let reached = rem <= f64::from(motion.reach).max(f64::from(step_len));
+                    let next_pos = if reached && is_last {
+                        target
+                    } else {
+                        next_kin.pos
+                    };
+                    let mut next_motion = motion.clone();
+                    let mut finished = false;
+                    if reached {
+                        if is_last {
+                            heading.velocity = [0.0, 0.0];
+                            finished = true;
+                        } else {
+                            next_motion.next += 1;
+                            next_motion.base = target;
+                        }
+                    }
+                    walk_updates
+                        .try_reserve(1)
+                        .map_err(|_| self.heading_error("physics walking storage"))?;
+                    walk_updates.push((
+                        unit,
+                        heading,
+                        Some((from, next_pos)),
+                        (!finished).then_some(next_motion),
+                        finished,
+                    ));
+                    continue;
+                }
                 let Some(target) = heading.target else {
                     continue;
                 };
@@ -1014,6 +1157,76 @@ impl ObjectHost {
                     .try_reserve(1)
                     .map_err(|_| self.heading_error("physics logical storage"))?;
                 updates.push((unit, heading, spell && step.arrived));
+            }
+            for (unit, mut heading, step, next_motion, finished) in walk_updates {
+                let mut moved_to = None;
+                let mut blocked = false;
+                if let Some((from, to)) = step
+                    && to != from
+                {
+                    let (free, radius) = {
+                        let record = self.executed_unit(unit)?;
+                        (
+                            record.activity.as_ref().is_some_and(|a| a.pathing_off),
+                            record
+                                .collision_radius
+                                .map_err(|e| self.heading_error(e.to_string()))?,
+                        )
+                    };
+                    if free {
+                        moved_to = Some((from, to));
+                    } else if let Some(prepared) = self
+                        .unit_placement
+                        .as_ref()
+                        .and_then(|p| p.prepare_motion(unit, to, radius).ok().flatten())
+                    {
+                        self.unit_placement
+                            .as_mut()
+                            .expect("placement")
+                            .commit(unit, prepared);
+                        moved_to = Some((from, to));
+                    } else {
+                        heading.velocity = [0.0, 0.0];
+                        blocked = true;
+                    }
+                }
+                let goal = if finished {
+                    self.executed_unit(unit)?
+                        .activity
+                        .as_ref()
+                        .and_then(|a| a.motion.as_ref())
+                        .map(|m| m.goal)
+                } else {
+                    None
+                };
+                {
+                    let Entry::Unit { record } = self.inner.entry_mut(unit)? else {
+                        unreachable!("prepared walking unit")
+                    };
+                    if let Some((_, to)) = moved_to {
+                        record.position = Some(to);
+                    }
+                    let activity = record.activity.as_mut().expect("prepared activity");
+                    activity.heading = Some(heading);
+                    if !blocked {
+                        activity.motion = next_motion;
+                    }
+                    if finished
+                        && !blocked
+                        && let Some(animation) = &mut record.animation
+                    {
+                        let _ = animation.select_engine("stand", now, None);
+                    }
+                }
+                if let Some((from, to)) = moved_to {
+                    self.capture_region_motion(unit, from, to, work)?;
+                }
+                if finished && !blocked {
+                    let pending = self.next_patrol_motion(unit, now, goal, work)?;
+                    if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
+                        record.activity.as_mut().expect("prepared activity").motion = pending;
+                    }
+                }
             }
             for &(unit, heading, _) in &updates {
                 let Entry::Unit { record } = self.inner.entry_mut(unit)? else {
@@ -1156,6 +1369,7 @@ mod tests {
                     angle: 0.7,
                     velocity: -0.125,
                 },
+                velocity: [0.0, 0.0],
                 speed: 0.4,
                 window: 0.3,
                 selector: 5,

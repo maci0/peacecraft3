@@ -1265,6 +1265,7 @@ impl ObjectHost {
                         record.activity.as_mut().expect("activity").motion = pending;
                     }
                 }
+                let native_walking = self.native_walking_active();
                 let (speed, mut motion) = match self.inner.entry_mut(unit)? {
                     Entry::Unit { record } => {
                         let record = &mut **record;
@@ -1300,6 +1301,9 @@ impl ObjectHost {
                             }
                         }
                         if activity.held {
+                            continue;
+                        }
+                        if native_walking && activity.heading.is_some() {
                             continue;
                         }
                         let Some(motion) = activity.motion.take() else {
@@ -1831,6 +1835,9 @@ impl ObjectHost {
         if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
             let activity = record.activity.as_mut().expect("activity");
             activity.held = false;
+            if !moving && let Some(heading) = activity.heading.as_mut() {
+                heading.velocity = [0.0, 0.0];
+            }
             activity.motion = prepared.motion;
             record.animation = prepared.animation;
         }

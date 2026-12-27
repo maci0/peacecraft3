@@ -55,6 +55,14 @@ pub struct WalkStep {
     pub speed: f32,
 }
 
+/// Kinematic state for one native `0x8b01c0` velocity-integrated walking frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkKinematics {
+    pub pos: [f32; 2],
+    pub vel: [f32; 2],
+    pub logical: f32,
+}
+
 fn word(bytes: &[u8], at: usize) -> Result<u32, String> {
     bytes
         .get(at..at.saturating_add(4))
@@ -382,6 +390,76 @@ impl Rules {
         })();
         result.map_err(|e: real::MathError| format!("heading walking step: {e}"))
     }
+
+    /// Native `0x8b01c0` velocity-integrated walking frame following `0x8b0b90`:
+    /// 1. Evaluates `(new_heading, speed)` via [`Self::walking_step`].
+    /// 2. Integrates `pos += vel * dt` using the previous frame's velocity (`0x8bc740`).
+    /// 3. If `speed > 0.0`, updates `vel = (speed * cos(new_heading), speed * sin(new_heading))`
+    ///    via native `0x9a0fe0`/`0x9a1da0` (zeroing components with `|v| < self.tolerance`);
+    ///    otherwise sets `vel = [0.0, 0.0]` (`0x8b028c`).
+    pub fn walking_advance(
+        &self,
+        numeric: &NumericPolicy,
+        state: WalkKinematics,
+        input: WalkTurn,
+        dt: f32,
+    ) -> Result<(WalkKinematics, WalkStep), String> {
+        if !dt.is_finite()
+            || dt < 0.0
+            || !state.pos.iter().all(|v| v.is_finite())
+            || !state.vel.iter().all(|v| v.is_finite())
+        {
+            return Err(
+                "walking advance requires finite position, velocity, and nonnegative dt".into(),
+            );
+        }
+        let step = self.walking_step(numeric, input)?;
+        let calculate = || {
+            let dt_bits = real::from_f32(dt)?;
+            let mut pos = state.pos;
+            for (p, v) in pos.iter_mut().zip(state.vel) {
+                let disp = real::mul(real::from_f32(v)?, dt_bits)?;
+                *p = f32::from_bits(real::add(real::from_f32(*p)?, disp)?);
+            }
+            let vel = if step.speed > 0.0 {
+                let math = numeric.math().ok_or(real::MathError::Unsupported)?;
+                let speed_bits = real::from_f32(step.speed)?;
+                let raw = [
+                    f32::from_bits(real::mul(
+                        speed_bits,
+                        real::from_f32(math.cosine_native(step.logical)?)?,
+                    )?),
+                    f32::from_bits(real::mul(
+                        speed_bits,
+                        real::from_f32(math.sine_native(step.logical)?)?,
+                    )?),
+                ];
+                [
+                    if raw[0].abs() < self.tolerance {
+                        0.0
+                    } else {
+                        raw[0]
+                    },
+                    if raw[1].abs() < self.tolerance {
+                        0.0
+                    } else {
+                        raw[1]
+                    },
+                ]
+            } else {
+                [0.0, 0.0]
+            };
+            Ok((
+                WalkKinematics {
+                    pos,
+                    vel,
+                    logical: step.logical,
+                },
+                step,
+            ))
+        };
+        calculate().map_err(|e: real::MathError| format!("heading walking advance: {e}"))
+    }
 }
 
 #[cfg(test)]
@@ -693,6 +771,66 @@ pub(crate) mod tests {
                 logical: 1.0,
                 speed: 150.0,
             }
+        );
+    }
+
+    #[test]
+    fn walking_advance_integrates_previous_velocity_and_zeroes_when_gated() {
+        let rules = decode(&fixture()).unwrap();
+        let num = numeric();
+        // Outside prop_window: integrates prior velocity * dt, then zeroes velocity.
+        let (next, step) = rules
+            .walking_advance(
+                &num,
+                WalkKinematics {
+                    pos: [10.0, 20.0],
+                    vel: [4.0, -8.0],
+                    logical: 0.0,
+                },
+                WalkTurn {
+                    logical: 0.0,
+                    goal: 2.0,
+                    turn_rate: 0.5,
+                    prop_window: 1.0,
+                    base_speed: 190.0,
+                    speed_delta: 0.0,
+                    force_stop: false,
+                },
+                0.25,
+            )
+            .unwrap();
+        assert_eq!(
+            step,
+            WalkStep {
+                logical: 0.5,
+                speed: 0.0,
+            }
+        );
+        assert_eq!(
+            next,
+            WalkKinematics {
+                pos: [11.0, 18.0],
+                vel: [0.0, 0.0],
+                logical: 0.5,
+            }
+        );
+        assert!(
+            rules
+                .walking_advance(
+                    &num,
+                    next,
+                    WalkTurn {
+                        logical: 0.5,
+                        goal: 2.0,
+                        turn_rate: 0.5,
+                        prop_window: 1.0,
+                        base_speed: 190.0,
+                        speed_delta: 0.0,
+                        force_stop: false,
+                    },
+                    -0.025,
+                )
+                .is_err()
         );
     }
 
