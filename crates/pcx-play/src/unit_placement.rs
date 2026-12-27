@@ -2558,11 +2558,14 @@ impl Placement {
         }
         impl Ord for Open {
             fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                // Prefer larger `g` (smaller remaining `h`) on equal `f` so
+                // unobstructed octile routes take diagonal steps instead of
+                // hugging the lowest cell index (`y * width + x`).
                 other
                     .cost
                     .total_cmp(&self.cost)
+                    .then_with(|| self.travelled.total_cmp(&other.travelled))
                     .then_with(|| other.cell.cmp(&self.cell))
-                    .then_with(|| other.travelled.total_cmp(&self.travelled))
             }
         }
         // Exact form: sqrt(s) <= reach iff s <= reach*reach for finite s, reach.

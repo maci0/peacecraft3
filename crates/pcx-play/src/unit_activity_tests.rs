@@ -2392,9 +2392,9 @@ fn successful_replan_defers_its_zero_distance_projection_until_the_next_tick() {
     position_create(&mut vm.host().inner, 48.0, 16.0).unwrap();
     let h = &mut vm.host().inner;
     assert!(h.next_timer_expiry(10.0, &mut 1000).unwrap().is_none());
-    // The blocked segment and successful route use 136 work. The old loop then
+    // The blocked segment and successful route use 127 work. The old loop then
     // spent two more on a zero-time loop/check; those cannot advance the unit.
-    let mut work = 136;
+    let mut work = 127;
     h.advance_unit_activity(10.0, &mut work).unwrap();
     assert_eq!(work, 0);
     assert_eq!(position(&mut vm, a), [42.0, 16.0]);

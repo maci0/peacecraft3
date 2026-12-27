@@ -1993,3 +1993,30 @@ fn unqualified_group_range_operands_do_not_disable_other_placement_queries() {
             .contains("scales differ")
     );
 }
+
+#[test]
+fn route_search_prefers_diagonal_steps_on_equal_octile_cost() {
+    let mut p = placement(
+        Source {
+            install: "synthetic".into(),
+            edition: "test".into(),
+            map: "diagonal tie".into(),
+        },
+        10000,
+    );
+    let start = [14., 50.]; // cell (3, 12) on 4u grid
+    let target = [30., 30.]; // cell (7, 7) on 4u grid
+    let a = p.prepare(start, Some(0.), "_", 0.).unwrap();
+    p.commit(id(1), a);
+    let mut work = 10000;
+    let RouteOutcome::Reached(path) = p
+        .route_search(id(1), start, target, 0., 0., &mut work)
+        .unwrap()
+    else {
+        panic!("expected unobstructed route");
+    };
+    // Highest `g` on equal `f` takes the SE diagonal `(4, 11)` first rather
+    // than hugging lower `y * width + x` via due-south `(3, 11)`.
+    assert_eq!(path.first(), Some(&[18., 46.]));
+    assert_eq!(path.last(), Some(&target));
+}
