@@ -33,6 +33,8 @@ pub struct PlayerSettings {
     pub start_is_forced: bool,
     pub color: Option<HandleId>,
     pub race_preference: Option<HandleId>,
+    /// Native `[player+0x2bc]` bitmask (`0x4a9720` preserves bit `0x40`).
+    pub(crate) race_pref_bits: Option<i32>,
     pub race_selectable: Option<bool>,
     pub controller: Option<HandleId>,
     /// Caller-qualified current slot state; absence is unset, not empty.
@@ -322,6 +324,28 @@ impl ObjectHost {
                 constant,
                 Some("player"),
             )?;
+        }
+        if let Some(native) = self.inner.program.natives().get("IsPlayerRacePrefSet") {
+            let player = self
+                .inner
+                .program
+                .natives()
+                .get("Player")
+                .ok_or_else(|| self.inner.error("IsPlayerRacePrefSet", Failure::Signature))?;
+            Self::contract(
+                &self.inner,
+                "IsPlayerRacePrefSet",
+                &["player", "racepreference"],
+                "boolean",
+                true,
+                Some("player"),
+            )?;
+            if native.source != player.source {
+                return Err(self
+                    .inner
+                    .error("IsPlayerRacePrefSet", Failure::Source)
+                    .into());
+            }
         }
         self.players = Some(Players {
             source,
@@ -633,6 +657,32 @@ impl ObjectHost {
             .player_settings(viewer)
             .map_err(|_| "query player is absent")?;
         Ok(self.effective_alliance(owner, viewer, i32::from(initial.rules.shared_control_kind)))
+    }
+
+    /// `IsPlayerRacePrefSet` (`0x499650` in `Warcraft III.exe` 1.29.2.9231):
+    /// null player returns `false`; otherwise tests `(stored & pref & !0x40) != 0`.
+    fn is_player_race_pref_set(&self, args: &[Value]) -> Result<Value, Error> {
+        let name = "IsPlayerRacePrefSet";
+        let fail = |reason| self.inner.error(name, reason);
+        let [player, pref] = args else {
+            return Err(fail(Failure::PlayerArguments));
+        };
+        let (player, pref) = match (player, pref) {
+            (Value::Null, Value::Handle(_)) | (Value::Null, Value::Null) => {
+                return Ok(Value::Bool(false));
+            }
+            (Value::Handle(player), Value::Handle(pref)) => (*player, *pref),
+            _ => return Err(fail(Failure::PlayerArguments)),
+        };
+        let pref_bits = self
+            .inner
+            .symbolic_value(pref, "racepreference")
+            .map_err(|e| fail(e.failure))?;
+        let settings = self.player_settings(player).map_err(|e| fail(e.failure))?;
+        let stored = settings
+            .race_pref_bits
+            .ok_or_else(|| fail(Failure::PlayerState("race preference is unset")))?;
+        Ok(Value::Bool((stored & pref_bits & !0x40) != 0))
     }
 
     /// `IsPlayerAlly` (`0x499510`) and `IsPlayerEnemy` (`0x499580`) in
@@ -1610,6 +1660,9 @@ impl ObjectHost {
             };
             return Some(self.is_player_ally_or_enemy(static_name, enemy, args));
         }
+        if name == "IsPlayerRacePrefSet" && self.inner.program.natives().get(name).is_some() {
+            return Some(self.is_player_race_pref_set(args));
+        }
         if name == "GetPlayerSlotState" {
             players.slot_states.as_ref()?;
             return Some(self.apply_player_with_strings(name, args, strings));
@@ -1685,6 +1738,7 @@ impl ObjectHost {
                     .as_ref()
                     .map(|colors| colors[*number as usize]),
                 race_preference: None,
+                race_pref_bits: None,
                 race_selectable: None,
                 controller: None,
                 slot_state: players.slot_states.as_ref().and_then(|states| {
@@ -1752,12 +1806,21 @@ impl ObjectHost {
                     "SetPlayerRacePreference" => "racepreference",
                     _ => "mapcontrol",
                 };
-                self.inner
+                let val = self
+                    .inner
                     .symbolic_value(*id, kind)
                     .map_err(|e| fail(e.failure))?;
                 match name {
                     "SetPlayerColor" => players.rows[at].color = Some(*id),
-                    "SetPlayerRacePreference" => players.rows[at].race_preference = Some(*id),
+                    "SetPlayerRacePreference" => {
+                        // Native `0x4a9720`: keep previous bit `0x40`, replace all others.
+                        let stored = match players.rows[at].race_pref_bits {
+                            Some(old) => ((old ^ val) & 0x40) ^ val,
+                            None => val,
+                        };
+                        players.rows[at].race_preference = Some(*id);
+                        players.rows[at].race_pref_bits = Some(stored);
+                    }
                     _ => {
                         players.rows[at].controller = Some(*id);
                         self.invalidate_force_enumeration();

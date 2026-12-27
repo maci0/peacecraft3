@@ -1338,3 +1338,71 @@ endglobals
         (Ok(Value::Real(150.0)), Ok(Value::Real(60.0)))
     );
 }
+
+#[test]
+fn is_player_race_pref_set_masks_bit_0x40_and_handles_null_player() {
+    let common = format!(
+        "{}\n\
+constant native IsPlayerRacePrefSet takes player whichPlayer, racepreference pref returns boolean\n\
+globals\n\
+constant racepreference RP_HUMAN = ConvertRacePref(1)\n\
+constant racepreference RP_ORC = ConvertRacePref(2)\n\
+constant racepreference RP_USER = ConvertRacePref(64)\n\
+constant racepreference RP_ORC_USER = ConvertRacePref(66)\n\
+endglobals\n",
+        COMMON
+    );
+    let ctx = context(300, &common, "// map", "synthetic:race-pref");
+    let mut h = ObjectHost::checked(enums(&ctx, 32))
+        .unwrap()
+        .with_players(Arc::clone(&ctx), slots_rule(301, -3, 9), budget())
+        .unwrap();
+    let p0 = h.native("Player", &[Value::Int(0)]).unwrap();
+    let rp_human = h.native("ConvertRacePref", &[Value::Int(1)]).unwrap();
+    let rp_orc = h.native("ConvertRacePref", &[Value::Int(2)]).unwrap();
+    let rp_user = h.native("ConvertRacePref", &[Value::Int(64)]).unwrap();
+    let rp_orc_user = h.native("ConvertRacePref", &[Value::Int(66)]).unwrap();
+    // Null player returns false (`0x499660`).
+    assert_eq!(
+        h.native("IsPlayerRacePrefSet", &[Value::Null, rp_human.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    // Unset race preference refuses explicitly instead of fabricating 0.
+    assert!(
+        h.native("IsPlayerRacePrefSet", &[p0.clone(), rp_human.clone()])
+            .is_err()
+    );
+    // Set ORC|0x40, then overwrite with HUMAN: bit 0x40 stays preserved (`0x4a9720`),
+    // while `IsPlayerRacePrefSet` masks out bit 0x40 (`0x49966d`).
+    h.native("SetPlayerRacePreference", &[p0.clone(), rp_orc_user])
+        .unwrap();
+    assert_eq!(h.player_settings(id(&p0)).unwrap().race_pref_bits, Some(66));
+    assert_eq!(
+        h.native("IsPlayerRacePrefSet", &[p0.clone(), rp_orc.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        h.native("IsPlayerRacePrefSet", &[p0.clone(), rp_user.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    h.native("SetPlayerRacePreference", &[p0.clone(), rp_human.clone()])
+        .unwrap();
+    assert_eq!(h.player_settings(id(&p0)).unwrap().race_pref_bits, Some(65));
+    assert_eq!(
+        h.native("IsPlayerRacePrefSet", &[p0.clone(), rp_human])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        h.native("IsPlayerRacePrefSet", &[p0.clone(), rp_orc])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsPlayerRacePrefSet", &[p0, rp_user]).unwrap(),
+        Value::Bool(false)
+    );
+}
