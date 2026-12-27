@@ -57,7 +57,7 @@ struct SharedAutocast {
     root: Entity,
     camera: Entity,
     target: Handle<Image>,
-    overlay: Handle<crate::menu_composition::RenderedImage>,
+    overlay: Handle<crate::glue_menu::AdditiveImage>,
     size: UVec2,
     elapsed: Duration,
     particles: ParticleScene,
@@ -133,6 +133,7 @@ struct Inputs<'w, 's> {
 
 #[derive(SystemParam)]
 struct DrawAssets<'w> {
+    additive_overlays: ResMut<'w, Assets<crate::glue_menu::AdditiveImage>>,
     overlays: ResMut<'w, Assets<crate::menu_composition::RenderedImage>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<ParticleMaterial>>,
@@ -145,6 +146,7 @@ pub(crate) fn install(app: &mut App) {
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<MenuMaterial>>()
         .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<crate::glue_menu::AdditiveImage>>()
         .init_resource::<Assets<crate::menu_composition::RenderedImage>>()
         .add_systems(
             Update,
@@ -275,7 +277,9 @@ fn load_and_spawn(
             Camera {
                 order: -1,
                 is_active: false,
-                clear_color: ClearColorConfig::Custom(Color::NONE),
+                // UI-ModalButtonOn.mdx emitters are pure PRE2 Additive; clearing
+                // to opaque black keeps alpha = 1.0 for AdditiveImage.
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
                 ..default()
             },
             RenderTarget::Image(target.clone().into()),
@@ -312,10 +316,9 @@ fn load_and_spawn(
     scene
         .start_at(Duration::ZERO)
         .map_err(|e| format!("{model_path}: {e}"))?;
-    let overlay = assets.overlays.add(crate::menu_composition::RenderedImage {
-        image: target.clone(),
-        factor: 1,
-    });
+    let overlay = assets
+        .additive_overlays
+        .add(crate::glue_menu::AdditiveImage::new(target.clone()));
     Ok(SharedAutocast {
         root,
         camera,
@@ -1020,6 +1023,7 @@ fn resize(
     slots: Query<&ComputedNode>,
     mut cameras: Query<&mut Camera>,
     mut targets: ResMut<Assets<Image>>,
+    mut additive_overlays: ResMut<Assets<crate::glue_menu::AdditiveImage>>,
     mut overlays: ResMut<Assets<crate::menu_composition::RenderedImage>>,
 ) {
     let CommandOverlays {
@@ -1035,15 +1039,37 @@ fn resize(
         if let Some(sample_button) = attached.keys().next().copied()
             && let Ok(node) = slots.get(sample_button)
         {
-            if let Err(error) = resize_target(
-                node.size(),
-                (&mut autocast.size, &autocast.target, &autocast.overlay),
-                &mut camera,
-                &mut targets,
-                &mut overlays,
-                "command autocast",
-            ) {
-                *last_error = Some(error);
+            camera.is_active = false;
+            match target_size(node.size()) {
+                Ok(Some(size)) => {
+                    let mut ok = true;
+                    if size != autocast.size {
+                        if let Some(mut image) = targets.get_mut(&autocast.target) {
+                            *image = Image::new_target_texture(
+                                size.x,
+                                size.y,
+                                TextureFormat::Rgba8UnormSrgb,
+                                None,
+                            );
+                            if let Some(mut overlay_asset) =
+                                additive_overlays.get_mut(&autocast.overlay)
+                            {
+                                overlay_asset.texture = autocast.target.clone();
+                                autocast.size = size;
+                            } else {
+                                *last_error =
+                                    Some("command autocast: display material removed".into());
+                                ok = false;
+                            }
+                        } else {
+                            *last_error = Some("command autocast: render target removed".into());
+                            ok = false;
+                        }
+                    }
+                    camera.is_active = ok;
+                }
+                Ok(None) => {}
+                Err(error) => *last_error = Some(error.into()),
             }
         } else {
             camera.is_active = false;

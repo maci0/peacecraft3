@@ -76,7 +76,7 @@ struct ActiveFlash {
     button: Entity,
     image_node: Entity,
     target: Handle<Image>,
-    overlay: Handle<crate::menu_composition::RenderedImage>,
+    overlay: Handle<crate::glue_menu::AdditiveImage>,
     size: UVec2,
     elapsed: Duration,
     particles: ParticleScene,
@@ -107,7 +107,7 @@ struct Inputs<'w, 's> {
 
 #[derive(SystemParam)]
 struct DrawAssets<'w> {
-    overlays: ResMut<'w, Assets<crate::menu_composition::RenderedImage>>,
+    overlays: ResMut<'w, Assets<crate::glue_menu::AdditiveImage>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<ParticleMaterial>>,
     images: ResMut<'w, Assets<Image>>,
@@ -118,6 +118,7 @@ struct QuestFlashSet;
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<QuestFlash>()
+        .init_resource::<Assets<crate::glue_menu::AdditiveImage>>()
         .add_systems(
             Update,
             (
@@ -246,7 +247,10 @@ fn load_and_spawn(
             Camera {
                 order: -1,
                 is_active: false,
-                clear_color: ClearColorConfig::Custom(Color::NONE),
+                // UI-QuestButtonOn.mdx emitters are pure PRE2 Additive; clearing
+                // to opaque black keeps alpha = 1.0 so AdditiveImage adds the
+                // full particle RGB glow onto the button without losing energy.
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
                 ..default()
             },
             RenderTarget::Image(target.clone().into()),
@@ -283,10 +287,9 @@ fn load_and_spawn(
     scene
         .start_at(Duration::ZERO)
         .map_err(|e| format!("{model_path}: {e}"))?;
-    let overlay = assets.overlays.add(crate::menu_composition::RenderedImage {
-        image: target.clone(),
-        factor: 1,
-    });
+    let overlay = assets
+        .overlays
+        .add(crate::glue_menu::AdditiveImage::new(target.clone()));
     let image_node = commands
         .spawn((
             Node {
@@ -496,7 +499,7 @@ fn resize(
     nodes: Query<&ComputedNode>,
     mut cameras: Query<&mut Camera>,
     mut targets: ResMut<Assets<Image>>,
-    mut overlays: ResMut<Assets<crate::menu_composition::RenderedImage>>,
+    mut overlays: ResMut<Assets<crate::glue_menu::AdditiveImage>>,
 ) {
     let shown = camera_state.active() && state.tracker.flashing;
     let Some(active) = state.active.as_mut() else {
@@ -528,7 +531,7 @@ fn resize(
             state.last_error = Some("quest flash: display material removed".into());
             return;
         };
-        overlay.image = active.target.clone();
+        overlay.texture = active.target.clone();
         active.size = size;
     }
     camera.is_active = true;
