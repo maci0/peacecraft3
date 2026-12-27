@@ -479,6 +479,53 @@ fn playrun_script_trace_map_refuses_invalid_args_and_existing_output() {
             "--escape-at",
             "6",
         ],
+        vec![
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "5",
+            "--step-mode",
+            "bogus",
+        ],
+        vec![
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "5",
+            "--step-mode",
+            "counter",
+            "--step-us",
+            "0",
+        ],
+        vec![
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "5",
+            "--sample-every",
+            "0",
+        ],
     ] {
         let out = Command::new(bin).args(&bad).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "args={bad:?}");
@@ -509,4 +556,31 @@ fn playrun_script_trace_map_refuses_invalid_args_and_existing_output() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert_eq!(std::fs::read(&existing).unwrap(), b"keep\n");
+
+    // Existing --preload-out directory must be refused with exit 2.
+    let existing_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("trace-map-preload-dir");
+    std::fs::create_dir_all(&existing_dir).unwrap();
+    let out = Command::new(bin)
+        .args([
+            "trace-map",
+            "--install",
+            "/nonexistent",
+            "--map",
+            "/nonexistent.w3m",
+            "--addon",
+            "roc",
+            "--seed",
+            "1",
+            "--ticks",
+            "1",
+            "--preload-out",
+            existing_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("preload output directory already exists")
+    );
 }

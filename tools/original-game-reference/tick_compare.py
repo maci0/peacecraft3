@@ -358,18 +358,19 @@ def _load_side_by_side(path, max_ticks, only_diffs, ref):
                 first_diverging_tick = row['tick']
                 break
 
+    all_rows = rows
+    if only_diffs:
+        rows = [row for row in all_rows if row['status'] != 'match']
     truncated = doc['truncated']
     if len(rows) > max_ticks:
         rows = rows[:max_ticks]
         truncated = True
-    if only_diffs:
-        rows = [row for row in rows if row['status'] != 'match']
 
     overall_identical = (
         identical
         and not header_diffs
         and doc['diverging_ticks'] == 0
-        and all(row['status'] == 'match' for row in rows)
+        and all(row['status'] == 'match' for row in all_rows)
     )
     provenance = {
         'mode': 'side-by-side-json',
@@ -377,7 +378,7 @@ def _load_side_by_side(path, max_ticks, only_diffs, ref):
         'caller_provenance': doc.get('provenance'),
         'note': 'Imported side-by-side tick comparison; does not independently attest original-client execution.',
     }
-    divergence_summary = _build_divergence_summary(header_diffs, rows, first_divergence)
+    divergence_summary = _build_divergence_summary(header_diffs, all_rows, first_divergence)
     return {
         'schema': schema,
         'identical': overall_identical,

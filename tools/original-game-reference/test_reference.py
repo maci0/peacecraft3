@@ -440,6 +440,20 @@ class TickCompareTests(unittest.TestCase):
             self.assertEqual([r['tick'] for r in payload['rows']], [1, 2])
             self.assertFalse(payload['truncated'])
 
+            # --only-diffs must filter BEFORE --max-ticks truncation, and summary covers all rows.
+            cap_out = root / 'out-cap'
+            res = self.invoke(
+                'tick-compare', '--side-by-side-json', str(bad_path),
+                '--only-diffs', '--max-ticks', '1', '--output', str(cap_out),
+            )
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertFalse(res.stderr)
+            cap = json.loads(res.stdout)
+            self.assertEqual([r['tick'] for r in cap['rows']], [1])
+            self.assertTrue(cap['truncated'])
+            self.assertEqual(cap['divergence_summary']['first_material']['tick'], 1)
+            self.assertEqual(cap['divergence_summary']['by_category'].get('presence'), 1)
+
             # Global --format text produces human-readable summary on stdout.
             txt_out = root / 'out-txt'
             res = self.invoke('--format', 'text', 'tick-compare', '--side-by-side-json', str(bad_path), '--only-diffs', '--output', str(txt_out))
