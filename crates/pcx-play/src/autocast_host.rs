@@ -579,6 +579,19 @@ impl ObjectHost {
         {
             return rearm();
         }
+        // Native `0xb9d120` also skips acquisition and rearms (`0xb9d22a`) when `+0x3e0`
+        // readiness (`0xb4a530`) sees insufficient mana for the ability's authored `Cost`.
+        if let Some(rank) = caster.abilities.as_ref().map(|a| a.level(alias))
+            && let Some(vitals) = caster.vitals
+            && let Ok(cell) =
+                self.hero_ability_level_cell_including_marker(alias, "Cost", rank, FieldKind::Int)
+            && let Ok(cost) = cell.trim().parse::<f32>()
+            && cost.is_finite()
+            && cost > 0.0
+            && vitals.mana < cost
+        {
+            return rearm();
+        }
         let scan = caster
             .position
             .zip(self.unit_collision_radius(unit, "autocast").ok())
@@ -620,6 +633,11 @@ impl ObjectHost {
                     self.source_constant_enumerand("ALLIANCE_SHARED_SPELLS", "alliancetype")
                         .ok()
                 };
+                let (exclude_structure, require_organic) = if *skip_under_construction {
+                    (false, false)
+                } else {
+                    self.wounded_targs_flags(caster, alias)
+                };
                 for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
@@ -628,6 +646,12 @@ impl ObjectHost {
                         && (candidate.combat.as_ref().is_some_and(|c| c.dead)
                             || candidate.vitals.is_some_and(|v| v.life <= 0.0))
                     {
+                        continue;
+                    }
+                    if exclude_structure && Self::unit_is_building(&candidate.definition) {
+                        continue;
+                    }
+                    if require_organic && Self::unit_is_mechanical(&candidate.definition) {
                         continue;
                     }
                     if out_of_scan_range(candidate_id, candidate.position) {
@@ -972,6 +996,56 @@ impl ObjectHost {
             }
         }
         has_friend && !has_enemy_or_neutral
+    }
+
+    fn wounded_targs_flags(&self, caster: &ExecutedUnit, alias: [u8; 4]) -> (bool, bool) {
+        let Some(rank) = caster.abilities.as_ref().map(|a| a.level(alias)) else {
+            return (false, false);
+        };
+        let Ok(cell) =
+            self.hero_ability_level_cell_including_marker(alias, "targs", rank, FieldKind::Token)
+        else {
+            return (false, false);
+        };
+        let mut has_all = false;
+        let mut has_structure = false;
+        let mut has_organic = false;
+        let mut has_mechanical = false;
+        for raw in cell.split(',') {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "all" => has_all = true,
+                "structure" => has_structure = true,
+                "organic" => has_organic = true,
+                "mechanical" => has_mechanical = true,
+                _ => {}
+            }
+        }
+        (
+            !has_all && !has_structure,
+            !has_all && has_organic && !has_mechanical,
+        )
+    }
+
+    fn unit_is_building(definition: &Definition) -> bool {
+        definition.fields.values().any(|f| {
+            f.metadata.as_ref().is_some_and(|m| {
+                matches!(
+                    &m.source,
+                    FieldSource::Column { slk: SlkId::UnitBalance, column } if column == "isbldg"
+                )
+            }) && matches!(&f.value, Ok(FieldValue::Cell(s)) if s.trim() == "1")
+        })
+    }
+
+    fn unit_is_mechanical(definition: &Definition) -> bool {
+        definition.fields.values().any(|f| {
+            f.metadata.as_ref().is_some_and(|m| {
+                matches!(
+                    &m.source,
+                    FieldSource::Column { slk: SlkId::UnitBalance, column } if column == "type"
+                )
+            }) && matches!(&f.value, Ok(FieldValue::Cell(s)) if s.split(',').any(|t| t.trim().eq_ignore_ascii_case("mechanical")))
+        })
     }
 
     fn alliance_explicitly_is(
