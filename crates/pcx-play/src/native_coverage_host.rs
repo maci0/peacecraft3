@@ -322,6 +322,8 @@ impl ObjectHost {
             "SetGameDifficulty",
             "SetGameSpeed",
             "VersionGet",
+            // terrain_deform_host.rs
+            "TerrainDeformCrater",
             // text_tag_host.rs
             "CreateTextTag",
             "DestroyTextTag",

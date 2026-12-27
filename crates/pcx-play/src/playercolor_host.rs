@@ -337,6 +337,8 @@ enum Entry {
     TimerDialog(Option<objects::TimerDialog>),
     /// `None` after `DestroyTextTag`.
     TextTag(Option<objects::TextTag>),
+    /// `TerrainDeformCrater` handle; `None` if later released.
+    TerrainDeform(Option<objects::TerrainDeform>),
     /// Effect created at a copied location point; later moves of the location do not follow.
     PointEffect {
         model: String,
@@ -865,6 +867,8 @@ impl EnumHost {
             Entry::TimerDialog(None) => return Err(self.error("arena", Failure::Identity)),
             Entry::TextTag(Some(_)) => "texttag",
             Entry::TextTag(None) => return Err(self.error("arena", Failure::Identity)),
+            Entry::TerrainDeform(Some(_)) => "terraindeformation",
+            Entry::TerrainDeform(None) => return Err(self.error("arena", Failure::Identity)),
             Entry::Effect { live: false, .. } | Entry::PointEffect { live: false, .. } => {
                 return Err(self.error("arena", Failure::Identity));
             }
@@ -1042,9 +1046,9 @@ pub use objects::{
     ResearchIcon, ResearchObservation, RestoreLifeBinding, RestoreLifePolicy, ShopCapacity,
     SoundProperties, SoundState, StackedSoundAction, StackedSoundRequest, StartLocation,
     StartPriorities, StartPriority, StartupClockState, StartupSettings, StockBudget,
-    TechLimitBudget, TerrainFog, TextTag, ThematicMusicExRequest, ThematicMusicRequest,
-    ThematicMusicRules, TimedMessage, TimerEventRegistration, TimerExpiry, TimerHost,
-    TriggerActionRecord, TriggerBudget, TriggerConditionRegistration, TriggerDelivery,
+    TechLimitBudget, TerrainDeform, TerrainFog, TextTag, ThematicMusicExRequest,
+    ThematicMusicRequest, ThematicMusicRules, TimedMessage, TimerEventRegistration, TimerExpiry,
+    TimerHost, TriggerActionRecord, TriggerBudget, TriggerConditionRegistration, TriggerDelivery,
     TriggerRuntimeInput, UnitAbilities, UnitActivity, UnitBudget, UnitEffect,
     UnitEventRegistration, UnitGuard, UnitInRangeRegistration, UnitLookAt, UnitMorph,
     UnitRangeEntry, UnitSleep, UnitStateBudget, WeatherEffect,

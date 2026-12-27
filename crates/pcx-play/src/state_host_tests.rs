@@ -9,6 +9,7 @@ const COMMON: &str = "type agent extends handle
 type timer extends agent
 type timerdialog extends agent
 type texttag extends handle
+type terraindeformation extends handle
 type widget extends agent
 type unit extends widget
 type location extends agent
@@ -45,6 +46,7 @@ native SetTextTagSuspended takes texttag t, boolean flag returns nothing
 native SetTextTagText takes texttag t, string s, real height returns nothing
 native SetTextTagVelocity takes texttag t, real xvel, real yvel returns nothing
 native SetTextTagVisibility takes texttag t, boolean flag returns nothing
+native TerrainDeformCrater takes real x, real y, real radius, real depth, integer duration, boolean permanent returns terraindeformation
 native DestroyTimer takes timer t returns nothing
 native TimerStart takes timer t, real timeout, boolean periodic, code handler returns nothing
 native TimerGetElapsed takes timer t returns real
@@ -796,4 +798,48 @@ fn text_tags_retain_state_pack_low_bytes_and_ignore_null_or_destroyed_tags() {
     assert_eq!(h.text_tags().count(), 0);
     call(&mut h, "DestroyTextTag", &[]).unwrap();
     call(&mut h, "SetTextTagAge", &[Value::Real(1.0)]).unwrap();
+}
+
+#[test]
+fn terrain_deform_crater_records_handle_and_refuses_non_finite_parameters() {
+    let mut h = host();
+    let handle = h
+        .native(
+            "TerrainDeformCrater",
+            &[
+                Value::Real(128.0),
+                Value::Real(-256.0),
+                Value::Real(192.0),
+                Value::Real(64.0),
+                Value::Int(500),
+                Value::Bool(true),
+            ],
+        )
+        .unwrap();
+    let Value::Handle(id) = handle else {
+        panic!("terraindeformation handle");
+    };
+    let (live_id, deform) = h.terrain_deformations().next().unwrap();
+    assert_eq!(live_id, id);
+    assert_eq!(deform.x, 128.0);
+    assert_eq!(deform.y, -256.0);
+    assert_eq!(deform.radius, 192.0);
+    assert_eq!(deform.depth, 64.0);
+    assert_eq!(deform.duration_ms, 500);
+    assert!(deform.permanent);
+    assert!(
+        h.native(
+            "TerrainDeformCrater",
+            &[
+                Value::Real(f32::NAN),
+                Value::Real(0.0),
+                Value::Real(100.0),
+                Value::Real(10.0),
+                Value::Int(100),
+                Value::Bool(false),
+            ],
+        )
+        .is_err()
+    );
+    assert_eq!(h.terrain_deformations().count(), 1);
 }

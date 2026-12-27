@@ -1338,6 +1338,9 @@ impl ObjectHost {
         if let Some(result) = self.text_tag_native(name, args, strings) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.terrain_deform_native(name, args) {
+            return result.map_err(|e| e.to_string());
+        }
         if let Some(result) = self.effect_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
@@ -1937,6 +1940,10 @@ pub use timer_dialogs::TimerDialog;
 #[path = "text_tag_host.rs"]
 mod text_tags;
 pub use text_tags::TextTag;
+
+#[path = "terrain_deform_host.rs"]
+mod terrain_deform;
+pub use terrain_deform::TerrainDeform;
 
 #[path = "effect_host.rs"]
 mod effects;
