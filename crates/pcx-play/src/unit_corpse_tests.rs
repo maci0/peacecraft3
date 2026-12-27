@@ -354,18 +354,6 @@ fn suspension_changes_the_shared_decay_clock_but_not_the_animation_or_other_corp
         .native("CreateCorpse", &args(owner.clone(), b"u001"))
         .unwrap();
     let b = h.native("CreateCorpse", &args(owner, b"u002")).unwrap();
-    assert_eq!(phase(h, &a), Dying);
-    h.native("UnitSuspendDecay", &[a.clone(), Value::Bool(true)])
-        .unwrap();
-    assert!(
-        !h.executed_unit(id(&a))
-            .unwrap()
-            .decay
-            .as_ref()
-            .unwrap()
-            .suspended()
-    );
-    decay_step(h, 0.75);
     assert_eq!(phase(h, &a), Flesh);
     assert_eq!(
         h.executed_unit(id(&a))
@@ -373,15 +361,17 @@ fn suspension_changes_the_shared_decay_clock_but_not_the_animation_or_other_corp
             .animation
             .as_ref()
             .unwrap()
-            .sample(0.75)
+            .sample(0.)
             .unwrap()
             .unwrap()
             .frame,
-        5233
+        5000
     );
     h.native("UnitSuspendDecay", &[a.clone(), Value::Bool(true)])
         .unwrap();
     let paused = h.executed_unit(id(&a)).unwrap().decay.clone();
+    assert!(paused.as_ref().unwrap().suspended());
+    assert_eq!(paused.as_ref().unwrap().remaining(), 0.75);
     h.native("UnitSuspendDecay", &[a.clone(), Value::Bool(true)])
         .unwrap();
     assert_eq!(h.executed_unit(id(&a)).unwrap().decay, paused);
@@ -409,11 +399,11 @@ fn suspension_changes_the_shared_decay_clock_but_not_the_animation_or_other_corp
             .as_ref()
             .unwrap()
             .deadline(),
-        Some(4.5)
+        Some(4.75)
     );
     h.native("UnitSuspendDecay", &[a.clone(), Value::Bool(false)])
         .unwrap();
-    decay_step(h, 4.5);
+    decay_step(h, 4.75);
     assert_eq!(phase(h, &a), Bone);
     assert_eq!(
         h.executed_unit(id(&a))
@@ -421,13 +411,13 @@ fn suspension_changes_the_shared_decay_clock_but_not_the_animation_or_other_corp
             .animation
             .as_ref()
             .unwrap()
-            .sample(4.5)
+            .sample(4.75)
             .unwrap()
             .unwrap()
             .frame,
         7000
     );
-    decay_step(h, 5.75);
+    decay_step(h, 6.);
     assert!(h.executed_unit(id(&a)).is_err());
     assert!(h.take_fired_event().is_none());
     h.native("UnitSuspendDecay", &[a, Value::Bool(false)])
@@ -471,12 +461,8 @@ fn structure_and_hero_decay_use_their_source_durations_and_hero_identity_survive
     let building = h
         .native("CreateCorpse", &args(owner.clone(), b"u001"))
         .unwrap();
-    let hero = h.native("CreateCorpse", &args(owner, b"H001")).unwrap();
-    decay_step(h, 0.5);
-    assert_eq!(phase(h, &hero), Dissipating);
-    decay_step(h, 1.25);
-    assert_eq!(phase(h, &hero), Hidden);
-    assert!(!h.executed_unit(id(&hero)).unwrap().shown);
+    let hero = h.native("CreateUnit", &args(owner, b"H001")).unwrap();
+    h.native("KillUnit", std::slice::from_ref(&hero)).unwrap();
     assert_eq!(phase(h, &building), Bone);
     assert_eq!(
         h.executed_unit(id(&building))
@@ -485,9 +471,15 @@ fn structure_and_hero_decay_use_their_source_durations_and_hero_identity_survive
             .as_ref()
             .unwrap()
             .deadline(),
-        Some(3.75)
+        Some(2.5)
     );
-    decay_step(h, 3.75);
+    decay_step(h, 0.5);
+    assert_eq!(phase(h, &hero), Dissipating);
+    decay_step(h, 1.25);
+    assert_eq!(phase(h, &hero), Hidden);
+    assert!(!h.executed_unit(id(&hero)).unwrap().shown);
+    assert_eq!(phase(h, &building), Bone);
+    decay_step(h, 2.5);
     assert!(h.executed_unit(id(&building)).is_err());
     assert!(h.executed_unit(id(&hero)).is_ok());
 }
@@ -535,7 +527,7 @@ fn map_integer_death_type_override_is_the_decay_mask() {
     let corpse = h
         .native("CreateCorpse", &args(owner.clone(), b"u001"))
         .unwrap();
-    assert_eq!(phase(h, &corpse), Dying);
+    assert_eq!(phase(h, &corpse), Flesh);
 
     let flags = FieldValue::Override(pcx_objects::Value::Int(16));
     let mut vm = fixture_with_decay(Some(("0.5", flags, "0")));
@@ -559,17 +551,14 @@ fn bone_deadline_drives_removal_on_the_authored_boundary() {
     let owner = h.native("Player", &[Value::Int(4)]).unwrap();
     let corpse = h.native("CreateCorpse", &args(owner, b"u001")).unwrap();
     let decay_of = |h: &ObjectHost| h.executed_unit(id(&corpse)).unwrap().decay.clone();
-    assert_eq!(phase(h, &corpse), Dying);
-    assert_eq!(decay_of(h).as_ref().unwrap().deadline(), Some(0.5));
-    decay_step(h, 0.5);
     assert_eq!(phase(h, &corpse), Flesh);
-    assert_eq!(decay_of(h).as_ref().unwrap().deadline(), Some(1.25));
-    decay_step(h, 1.25);
+    assert_eq!(decay_of(h).as_ref().unwrap().deadline(), Some(0.75));
+    decay_step(h, 0.75);
     assert_eq!(phase(h, &corpse), Bone);
-    assert_eq!(decay_of(h).as_ref().unwrap().deadline(), Some(2.5));
-    decay_step(h, 2.499);
+    assert_eq!(decay_of(h).as_ref().unwrap().deadline(), Some(2.));
+    decay_step(h, 1.999);
     assert_eq!(phase(h, &corpse), Bone);
-    decay_step(h, 2.5);
+    decay_step(h, 2.);
     assert!(h.executed_unit(id(&corpse)).is_err());
 }
 
@@ -581,7 +570,7 @@ fn suspend_freezes_the_remaining_lifetime_and_resume_shifts_the_deadline() {
     let owner = h.native("Player", &[Value::Int(4)]).unwrap();
     let corpse = h.native("CreateCorpse", &args(owner, b"u001")).unwrap();
     let decay_of = |h: &ObjectHost| h.executed_unit(id(&corpse)).unwrap().decay.clone();
-    decay_step(h, 0.75);
+    decay_step(h, 0.25);
     assert_eq!(phase(h, &corpse), Flesh);
     assert_eq!(decay_of(h).as_ref().unwrap().remaining(), 0.75);
     h.native("UnitSuspendDecay", &[corpse.clone(), Value::Bool(true)])
@@ -619,10 +608,10 @@ fn suspended_bone_corpses_are_retained_as_permanent_corpses() {
         .native("CreateCorpse", &args(owner.clone(), b"u001"))
         .unwrap();
     let other = h.native("CreateCorpse", &args(owner, b"u002")).unwrap();
-    decay_step(h, 0.75);
+    decay_step(h, 0.25);
     h.native("UnitSuspendDecay", &[other.clone(), Value::Bool(true)])
         .unwrap();
-    decay_step(h, 1.25);
+    decay_step(h, 0.75);
     assert_eq!(phase(h, &permanent), Bone);
     h.native("UnitSuspendDecay", &[permanent.clone(), Value::Bool(true)])
         .unwrap();
@@ -642,6 +631,24 @@ fn suspended_bone_corpses_are_retained_as_permanent_corpses() {
     assert!(decay.suspended());
     assert_eq!(decay.deadline(), None);
     assert_eq!(decay.remaining(), 1.25);
+}
+
+#[test]
+fn non_decaying_corpse_is_removed_immediately_inside_create_corpse() {
+    for death_type in ["0", "4"] {
+        let mut vm = fixture_with_decay(Some(("3.0", FieldValue::Cell(death_type.into()), "0")));
+        let h = vm.host();
+        let owner = h.native("Player", &[Value::Int(4)]).unwrap();
+        let corpse = h.native("CreateCorpse", &args(owner, b"u001")).unwrap();
+        assert!(h.executed_unit(id(&corpse)).is_err());
+        assert_eq!(h.executed_units().count(), 0);
+        // Matches Orc01 war3map.j:2180-2181 (UnitSuspendDecayBJ immediately after CreateCorpse).
+        assert_eq!(
+            h.native("UnitSuspendDecay", &[corpse, Value::Bool(true)])
+                .unwrap(),
+            Value::Null
+        );
+    }
 }
 
 fn revive_fixture() -> pcx_script::OwnedVm<ObjectHost> {
@@ -802,8 +809,9 @@ fn resurrection_resets_decay_and_restores_the_canonical_hero() {
     let h = vm.host();
     let owner = h.native("Player", &[Value::Int(4)]).unwrap();
     let hero = h
-        .native("CreateCorpse", &args(owner.clone(), b"H001"))
+        .native("CreateUnit", &args(owner.clone(), b"H001"))
         .unwrap();
+    h.native("KillUnit", std::slice::from_ref(&hero)).unwrap();
     let other = h.native("CreateCorpse", &args(owner, b"u001")).unwrap();
     decay_step(h, 0.5);
     assert_eq!(phase(h, &hero), Dissipating);

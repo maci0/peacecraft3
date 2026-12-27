@@ -96,3 +96,39 @@ menu. Its overall renderer gate remains red for sky illumination and sight
 occlusion; parser and script checks do not establish visual parity. No new
 original-client corpse comparison, resurrection, full objective playthrough or
 exceptional native death/effect behavior is qualified here.
+
+## `CreateCorpse` initial decay phase and non-decaying removal (2026-12-28)
+
+`native-code` evidence from Legacy `Warcraft III.exe` 1.29.2.9231 (SHA-256
+`3f2ed0120d80578bf07e4423296dade1adfb959d59a2d20a7584224559570eed`) corrects the
+initial decay phase of `CreateCorpse` (`0x48dc60`):
+
+- `0x48dcab..0x48dcb1` calls `0x69afe0(0, 0)` (marks dead, clears orders/buffs/regen).
+- `0x699660` pushes onto the unit's LIFO queue (`[unit+0x380]`), so `0x48dc60`
+  enqueues in reverse execution order: `0xd015a` (remove: `0x672d4a` -> `0x6d84f0`
+  + `vtable+0x5c`), then if `[unit+0x164] & 0x200` (`deathType & 2`, decays)
+  pushes `0xd0159` (`0x69fb50`, bone/structure decay), then if
+  `!([unit+0x164] & 0x1000)` (`deathType & 1`, raises) pushes `0xd0158`
+  (`0x69f9d0`, flesh decay).
+- `0x48dcf2` pumps `0x68e090` immediately. Unlike ordinary death (`0x6884f0`),
+  `CreateCorpse` never pushes `0xd0155` (`Phase::Dying`):
+  - `decays && raises` starts directly in `Phase::Flesh` (so immediate
+    `UnitSuspendDecay(GetLastCreatedUnit(), true)` in `Orc01` `war3map.j:2161-2183`
+    now takes effect instead of being ignored in `Phase::Dying`).
+  - `decays && !raises` starts directly in `Phase::Bone`.
+  - `!decays` (e.g. `Orc01` `ncnk`, `UnitData.slk` `deathType = 0` in
+    `War3Patch.mpq`) runs `0xd015a` immediately and removes the unit inside
+    `CreateCorpse`, while `0x48dd19 -> 0x4e72c0` still returns the handle so
+    subsequent `UnitSuspendDecay` hits `Entry::RemovedUnit` cleanly.
+
+`runtime observation` (Orc01 probe `orc01-run2` on Legacy 1.29.2.9231): `ORIG`
+has `171` units at `t=0.000s` with `ncnk` already absent and the 11 `deathType=3`
+corpses retained across `t=0.000s..3.750s`. Previously PC3 retained `ncnk` in
+`Phase::Dying` (`172` units) until `tick=11`.
+
+Open fidelity question (`unverified inference`): in `Orc01` `orig-ticks.json`,
+the 4 `owner=11` corpses (`ncea`, `ncen`, `ncks`) report constant
+`life = 4.99999987e-5` (`0x3851b717`) and the 7 `owner=5` corpses (`oC03`,
+`oC06`, `otau`) report constant `life = 2.49999994e-5` (`0x37d1b717`) across
+`t=0..3.75s`, while PC3 reports `0.0`. The native-code origin of those two values
+is not yet proven, so corpse `life` remains `0.0` pending disassembly.

@@ -2767,9 +2767,26 @@ impl ObjectHost {
             return Ok(Value::Null);
         }
         // Corpses publish already dead: a synthetic KillUnit would fire death/reward callbacks.
+        // Legacy 1.29.2.9231 CreateCorpse (0x48dc60) queues 0xd015a (remove) at the bottom of
+        // the LIFO action stack, pushes 0xd0159 (bone) when 0x200 (decays) is set, pushes
+        // 0xd0158 (flesh) when 0x1000 (!raises) is clear, and immediately pumps 0x68e090.
+        // Non-decaying corpses (e.g. deathType = 0 `ncnk`) are removed inside CreateCorpse
+        // while the handle is still returned (0x48dd19 -> 0x4e72c0).
         // shortcut: resurrection and exceptional effect transitions remain unqualified; preserve this canonical identity when adding them.
-        self.create_unit_with_cache(args, None, Birth::Corpse)
-            .map_err(|e| self.inner.error(CORPSE, e.failure))
+        (|| {
+            let prepared = self.prepare_unit_creation(args, None, Birth::Corpse)?;
+            let remove_immediately = prepared
+                .record
+                .decay
+                .as_ref()
+                .is_some_and(|decay| !decay.decays);
+            let id = self.commit_unit_creation(prepared)?;
+            if remove_immediately {
+                self.remove_unit_canonical(id)?;
+            }
+            Ok(Value::Handle(id))
+        })()
+        .map_err(|e: Error| self.inner.error(CORPSE, e.failure))
     }
 
     pub(super) fn create_summoned_unit(&mut self, args: &[Value]) -> Result<Value, Error> {
@@ -3053,12 +3070,32 @@ impl ObjectHost {
             }
         }
         record.decay = self.prepare_unit_decay(&record)?;
+        let mut corpse_clip = None;
         if birth == Birth::Corpse
+            && let Some(rules) = &self.unit_decay
             && let Some(decay) = &mut record.decay
         {
-            decay
-                .begin(self.timer_game_time().expect("corpse clock"))
-                .map_err(|e| self.inner.error(CORPSE, Failure::UnitAnimation(e)))?;
+            let now = self.timer_game_time().expect("corpse clock");
+            if decay.decays {
+                if decay.raises {
+                    decay.phase = crate::unit_decay::Phase::Flesh;
+                    decay
+                        .schedule(now, rules.flesh)
+                        .map_err(|e| self.inner.error(CORPSE, Failure::UnitAnimation(e)))?;
+                    corpse_clip = Some(("decay flesh", decay.remaining));
+                } else {
+                    decay.phase = crate::unit_decay::Phase::Bone;
+                    let duration = if decay.kind == crate::unit_decay::Kind::Structure {
+                        rules.structure
+                    } else {
+                        rules.bone
+                    };
+                    decay
+                        .schedule(now, duration)
+                        .map_err(|e| self.inner.error(CORPSE, Failure::UnitAnimation(e)))?;
+                    corpse_clip = Some(("decay bone", decay.remaining));
+                }
+            }
         }
         if birth == Birth::Corpse
             && let Some(animation) = &mut record.animation
@@ -3070,7 +3107,11 @@ impl ObjectHost {
                 ));
             }
             let now = self.timer_game_time().expect("model clock");
-            let selected = if let Some(decay) = &record.decay {
+            let selected = if let Some((clip, duration)) = corpse_clip
+                && animation.has_sequence(clip)
+            {
+                animation.select_for_duration(clip, now, duration)
+            } else if let Some(decay) = &record.decay {
                 animation.select_for_duration("death", now, decay.death)
             } else {
                 animation.select("death", now, None)
