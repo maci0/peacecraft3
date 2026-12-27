@@ -1305,6 +1305,7 @@ fn paint(
                     rect: card_bounds.unwrap_or(rect),
                     viewport: source.rules.viewport,
                 },
+                crate::campaign_inventory::FixedUberTooltip,
                 ButtonOrder {
                     unit: view.unit,
                     kind,

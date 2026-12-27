@@ -136,6 +136,10 @@ pub(crate) struct TooltipAnchor {
     pub rect: SourceRect,
     pub viewport: [f32; 2],
 }
+/// Marks a command-card control whose tooltip uses `CUberToolTipWar3`'s fixed
+/// `SimpleConsole` `BOTTOMRIGHT` anchor (`0x5ec95f..0x5ec978`).
+#[derive(Component, Clone, Copy)]
+pub(crate) struct FixedUberTooltip;
 #[derive(Component)]
 pub(crate) struct TooltipFailure(pub String);
 #[derive(Clone, Debug, PartialEq)]
@@ -965,6 +969,7 @@ struct TooltipView {
     cost_text: Option<Entity>,
     description: Option<Entity>,
     slot: SourceRect,
+    fixed_uber: bool,
     width: Option<f32>,
     ready: bool,
 }
@@ -1034,6 +1039,7 @@ type HoveredControls<'w, 's> = Query<
     (
         Entity,
         &'static TooltipAnchor,
+        Has<FixedUberTooltip>,
         Option<&'static ControlTooltip>,
         Option<&'static TooltipFailure>,
         &'static Hovered,
@@ -1049,9 +1055,9 @@ fn refresh_tooltip(
 ) {
     let desired = camera
         .active()
-        .then(|| hovered.iter().find(|(_, _, _, _, hover)| hover.get()))
+        .then(|| hovered.iter().find(|(_, _, _, _, _, hover)| hover.get()))
         .flatten();
-    let Some((owner, anchor, record, failure, _)) = desired else {
+    let Some((owner, anchor, fixed_uber, record, failure, _)) = desired else {
         clear_tooltip(&mut commands, &mut state);
         return;
     };
@@ -1178,6 +1184,7 @@ fn refresh_tooltip(
             cost_text,
             description,
             slot: anchor.rect,
+            fixed_uber,
             width: None,
             ready: false,
         })
@@ -1237,8 +1244,9 @@ fn tooltip_art(
     let child = commands
         .spawn((
             relative(inner, size),
-            // Native 0x622213 backs ToolTipBackground with opaque black (alpha 0xff).
-            BackgroundColor(Color::BLACK),
+            // `CToolTipWar3` (`0x6221e6..0x62224d`) applies no opaque black fill
+            // behind `ToolTipBackground`; `human-tooltip-background.blp` (alpha
+            // 195/255) composites directly over the world/terrain behind it.
             ImageNode::new(background.clone()).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
             ZIndex(-1),
             Pickable::IGNORE,
@@ -1393,7 +1401,11 @@ fn measure_tooltip(
             + cost_block_h
             + description.map_or(0., |size| size.y + t.height_gap)
             + t.outer_padding;
-        let rect = source.rules.tooltip_rect(tip.slot, width, height)?;
+        let rect = if tip.fixed_uber {
+            source.rules.uber_tooltip_rect(width, height)?
+        } else {
+            source.rules.tooltip_rect(tip.slot, width, height)?
+        };
         commands
             .entity(tip.root)
             .insert(node(rect, source.rules.viewport));

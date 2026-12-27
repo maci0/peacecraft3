@@ -42,6 +42,8 @@ pub struct Tooltip {
     /// Descriptor index selected by the native tooltip checkbox read. Its name and
     /// fallback come from `Defaults::discover` on the same image.
     pub preference_index: u32,
+    /// `CUberToolTipWar3` `BOTTOMRIGHT` offset from `SimpleConsole` (`0x5ec95f..0x5ec978`).
+    pub uber_bottom_right: [f32; 2],
     points: [(u32, u32); 2],
 }
 #[derive(Clone, Debug)]
@@ -322,6 +324,18 @@ impl Rules {
             background_repeat,
             edge_repeat,
             preference_index: u32::from(operand(&mut read, 0x6491aa, &[0x6a], 1)?[0]),
+            uber_bottom_right: {
+                let y = immediate(&mut read, 0x5ec95f, &[0xc7, 0x44, 0x24, 0x04])?;
+                let x = immediate(&mut read, 0x5ec967, &[0xc7, 0x04, 0x24])?;
+                let args = read(0x5ec96e, 10, true)?;
+                if args != [0x6a, 0x08, 0xff, 0xb6, 0x68, 0x04, 0x00, 0x00, 0x6a, 0x08] {
+                    return Err("unsupported UberTip SetPoint operands".into());
+                }
+                if !x.is_finite() || !y.is_finite() || y < 0. || y > viewport[1] {
+                    return Err("invalid UberTip bottom-right anchor".into());
+                }
+                [x, y]
+            },
         };
         if [
             tooltip.description_cap,
@@ -519,6 +533,20 @@ impl Rules {
     pub fn cover(&self) -> Rect {
         self.cover
     }
+    /// `CUberToolTipWar3` anchors `BOTTOMRIGHT` to `SimpleConsole`'s `BOTTOMRIGHT`
+    /// with offset `uber_bottom_right` (`0x5ec95f..0x5ec978`), above the stone lip.
+    pub fn uber_tooltip_rect(&self, width: f32, height: f32) -> Result<Rect, String> {
+        if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+            return Err("invalid measured UberTip extent".into());
+        }
+        let [ox, oy] = self.tooltip.uber_bottom_right;
+        Ok(Rect {
+            x: self.viewport[0] + ox - width,
+            y: oy,
+            width,
+            height,
+        })
+    }
     /// The reviewed normal tooltip attaches to the hovered slot and applies the
     /// client's two boundary branches, including its below/left fallback.
     pub fn tooltip_rect(&self, slot: Rect, width: f32, height: f32) -> Result<Rect, String> {
@@ -672,6 +700,7 @@ pub mod fixtures {
                 background_repeat: true,
                 edge_repeat: true,
                 preference_index: 2,
+                uber_bottom_right: [0.0, 0.1625],
                 points: [(6, 2), (2, 6)],
             },
         }
@@ -716,6 +745,10 @@ mod tests {
             .unwrap();
         assert!((edge.x - 0.8).abs() < 0.000001);
         assert!(rules.tooltip_rect(first, f32::NAN, 0.1).is_err());
+        let uber = rules.uber_tooltip_rect(0.2, 0.1).unwrap();
+        assert!((uber.x - (rules.viewport[0] - 0.2)).abs() < 1e-6);
+        assert!((uber.y - 0.1625).abs() < 1e-6);
+        assert!(rules.uber_tooltip_rect(0.0, 0.1).is_err());
     }
     #[test]
     fn sampler_admission_uses_the_source_mask_and_rejects_inconsistent_paths() {
