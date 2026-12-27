@@ -20,6 +20,44 @@ reviewed executable windows (`EngineSeedPolicy`, `RaceResolutionPolicy`,
 addition underflow and refuses zero in `reciprocal`, while preserving native
 `0x99ffe0` multiplication flush-to-zero (required for huge-angle trig inputs).
 
+## Unmodified Human01 startup RNG & CinematicModeExBJ verification (2026-12-27)
+
+Running unmodified `Maps\Campaign\Human01.w3m` through `playrun-script trace-map`
+(`70d5f554`, `--step-mode counter`, includes `c8d42ae0`) reproduces the exact
+startup primary-stream draw count and `CinematicModeExBJ` save/restore sequence
+(evidence labels: `shipped-byte` for `Scripts\Blizzard.j` and `war3map.j`,
+`native-code` for `0x9892a0`/`0x480dd0`/`0x4a99a0`, `runtime observation` for
+the `playrun-script` trace):
+
+- During `main()`, `InitCustomTriggers()` executes 5 unconditional
+  `GetRandomReal` calls (`InitTrig_FarmerJerrett` L3531, `InitTrig_FarmerTed`
+  L3576, `InitTrig_Maria` L3621, `InitTrig_Stephanie` L3666,
+  `InitTrig_Amy_Diane` L3711) before `RunInitializationTriggers()` invokes
+  `CinematicModeBJ(true, ...)` (L1679). The earlier `original-rng-control.md`
+  checkpoint table captured through draw #4 (`InitTrig_Stephanie`).
+- `CinematicModeExBJ(true)` (`Scripts\Blizzard.j` L6537/L6559) saves
+  `bj_cineModeSavedSeed = GetRandomInt(0, 1000000)` and calls `SetRandomSeed(0)`
+  (`0x16be8aa9` after the setter's discard draw, clearing `DrawLog`). That is
+  why `Human01`, `Human02`, `Human03`, and `Undead02` all report
+  `primary_word = 0x16be8aa9` at `t=0`, and why `Human04`'s first four `t=0`
+  `script_real` draws (`0xba39c860`, `0xb1dfd560`, `0x6bbd62df`, `0x900f3784`)
+  immediately follow `0x16be8aa9`.
+- Skipping the `Human01` opening cinematic (`--escape-at 1`) triggers
+  `CinematicModeExBJ(false)` (`SetRandomSeed(bj_cineModeSavedSeed)`):
+  - `--seed 17` restores `0x2ce5aefa` = `SetRandomSeed(626654)`, matching the
+    exact 1-based draw **#43** (`19` race + `18` `Awan` + `5` `InitTrig_*` + `1`
+    `bj_cineModeSavedSeed`).
+  - `--seed 18` restores `0xa8f624fa` = `SetRandomSeed(624910)`, also matching
+    exact 1-based draw **#43**.
+
+With `f3d3a8a3` (Slice 5), `campaign_inputs` / `map_startup_host` also admit
+`attack_timing::Rules::read_image` into campaign startup, and
+`on_unit_created_startup_random` returns the soft-float `0xb1928e` initial scan
+delay (`AttackInitScanPolicy::initial_scan_delay`) ready to seed
+`combat.next_acquire_scan_at` via `seed_initial_acquire_scan` once that helper
+lands (eliminating the lazy duplicate `SecondaryReal(ch=2)` draw in
+`advance_combat`).
+
 ## Explicit new-game input (2026-12-16)
 
 The campaign host now passes the caller's new-game word to
