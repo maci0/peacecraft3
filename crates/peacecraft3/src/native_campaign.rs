@@ -1291,7 +1291,19 @@ fn spawn_campaign_button(
         .id();
     commands.entity(wrapper).insert(Pickable::IGNORE);
     commands.entity(panel).add_child(wrapper);
-    crate::glue_menu::spawn(commands, wrapper, std::slice::from_ref(&item));
+    if options.fill {
+        // Fill-mode rows live inside a row-sized wrapper rather than the full
+        // 0.8 x 0.6 screen panel, so `SourceImageRect` must normalize against
+        // the row's own dimensions.
+        crate::glue_menu::spawn_in(
+            commands,
+            wrapper,
+            std::slice::from_ref(&item),
+            [rect.width, rect.height],
+        );
+    } else {
+        crate::glue_menu::spawn(commands, wrapper, std::slice::from_ref(&item));
+    }
     let frame = "CampaignButtonTemplate".to_string();
     commands.queue(move |world: &mut World| {
         let Some(children) = world.get::<Children>(wrapper) else {
@@ -3038,6 +3050,56 @@ pub(crate) mod tests {
             .single(&world)
             .unwrap();
         assert_eq!(text_node.width, Val::Percent(90.0));
+    }
+
+    #[test]
+    fn fill_mode_backdrop_uses_row_viewport_for_source_image_rect() {
+        let fdf = crate::fdf::Fdf::parse(
+            "Frame \"BACKDROP\" \"Bg\" {\n BackdropBackground \"UI\\\\Widgets\\\\Glues\\\\Button.blp\",\n}\n\
+             Frame \"TEXTBUTTON\" \"CampaignButtonTemplate\" {\n Width 0.2,\n Height 0.04,\n ControlBackdrop \"Bg\",\n}\n",
+        )
+        .unwrap();
+        let rect = crate::fdf::Rect {
+            left: 0.0,
+            bottom: 0.0,
+            width: 0.2,
+            height: 0.04,
+        };
+        let mut world = World::new();
+        let row = world
+            .spawn((
+                Button,
+                MissionButton {
+                    campaign: 0,
+                    mission: 0,
+                },
+                Node {
+                    min_height: Val::Vh(4.0),
+                    width: Val::Percent(100.0),
+                    ..default()
+                },
+            ))
+            .id();
+        spawn_campaign_button(
+            &mut world.commands(),
+            row,
+            &fdf,
+            rect,
+            CampaignLabel::synthetic("Mission", 90.0),
+            (),
+            SpawnOptions {
+                enabled: true,
+                fill: true,
+            },
+        )
+        .unwrap();
+        world.flush();
+        let image_rect = world
+            .query::<&crate::hud_render::SourceImageRect>()
+            .single(&world)
+            .expect("backdrop spawns SourceImageRect");
+        assert_eq!(image_rect.rect.min, Vec2::ZERO);
+        assert_eq!(image_rect.rect.max, Vec2::ONE);
     }
 
     fn mission_scroller_fixture(count: usize) -> (World, Entity, Vec<Entity>) {
