@@ -1856,11 +1856,6 @@ fn variants_share_one_budget_and_absent_or_bad_declarations_stay_isolated() {
     assert!(budget.contains("destructable creation"), "{budget}");
     assert!(host.destructable_creation(id).unwrap().dead);
     assert_eq!(host.inner().handles(), handles + 1);
-    let refused = host
-        .native("RemoveDestructable", &[Value::Handle(id)])
-        .unwrap_err();
-    assert!(refused.contains("unsupported"), "{refused}");
-    assert_eq!(host.destructable_creation(id).unwrap().variation, 3);
     // Without a catalog there is no effective life to kill.
     let unresolved = host
         .native("KillDestructable", &[Value::Handle(id)])
@@ -1870,6 +1865,23 @@ fn variants_share_one_budget_and_absent_or_bad_declarations_stay_isolated() {
         "{unresolved}"
     );
     assert!(host.destructable_state(id).unwrap().dead);
+    // RemoveDestructable (0x4a50d0 -> 0x6d2940): null and repeat removes are no-ops.
+    assert_eq!(
+        host.native("RemoveDestructable", &[Value::Null]).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        host.native("RemoveDestructable", &[Value::Handle(id)])
+            .unwrap(),
+        Value::Null
+    );
+    assert!(host.destructable_creation(id).is_err());
+    assert_eq!(host.destructables_with_handles().count(), 0);
+    assert_eq!(
+        host.native("RemoveDestructable", &[Value::Handle(id)])
+            .unwrap(),
+        Value::Null
+    );
     let broken = declarations.replace(
         "native CreateDestructableZ takes integer objectid, real x, real y, real z, real face, real scale, integer variation returns destructable",
         "native CreateDestructableZ takes integer objectid, real x, real y, real z, real face, real scale, integer variation returns widget",

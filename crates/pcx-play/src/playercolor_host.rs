@@ -319,6 +319,7 @@ enum Entry {
         birth: UnitBirth,
     },
     RemovedItem,
+    RemovedDestructable,
     /// `None` after `DestroyFogModifier`.
     FogModifier(Option<objects::FogModifier>),
     Item {
@@ -850,7 +851,7 @@ impl EnumHost {
                 return Err(self.error("arena", Failure::Identity));
             }
             Entry::CameraSetup { .. } => "camerasetup",
-            Entry::Destructable { .. } => "destructable",
+            Entry::Destructable { .. } | Entry::RemovedDestructable => "destructable",
             Entry::Item { .. } | Entry::RemovedItem => "item",
             Entry::Effect { live: true, .. } => "effect",
             Entry::Weather { live: true, .. } => "weathereffect",

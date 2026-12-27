@@ -732,7 +732,7 @@ pub struct PlacedDestructable {
 /// destructables keep zero (`0x6be8c0`, the mode-1 pool floor).
 const LIVING_LIFE_FLOOR: f32 = 1.0;
 
-const RUNTIME: [(&str, &[&str], &str); 17] = [
+const RUNTIME: [(&str, &[&str], &str); 18] = [
     (
         "SetDestructableInvulnerable",
         &["destructable", "boolean"],
@@ -740,6 +740,7 @@ const RUNTIME: [(&str, &[&str], &str); 17] = [
     ),
     ("IsDestructableInvulnerable", &["destructable"], "boolean"),
     ("KillDestructable", &["destructable"], "nothing"),
+    ("RemoveDestructable", &["destructable"], "nothing"),
     ("ShowDestructable", &["destructable", "boolean"], "nothing"),
     ("GetDestructableX", &["destructable"], "real"),
     ("GetDestructableY", &["destructable"], "real"),
@@ -1390,13 +1391,33 @@ impl ObjectHost {
             }
             _ => return Err(self.inner.error(name, Failure::WrongFamily)),
         };
-        if !matches!(
-            self.inner
-                .entry(id)
-                .map_err(|e| self.inner.error(name, e.failure))?,
-            Entry::Destructable { .. }
-        ) {
-            return Err(self.inner.error(name, Failure::WrongFamily));
+        match self
+            .inner
+            .entry(id)
+            .map_err(|e| self.inner.error(name, e.failure))?
+        {
+            Entry::Destructable { .. } => {}
+            Entry::RemovedDestructable => {
+                return Ok(match name {
+                    "IsDestructableInvulnerable" => Value::Bool(false),
+                    "GetDestructableX"
+                    | "GetDestructableY"
+                    | "GetDestructableLife"
+                    | "GetDestructableMaxLife"
+                    | "GetDestructableOccluderHeight" => Value::Real(0.0),
+                    "GetDestructableTypeId" => Value::Int(0),
+                    _ => Value::Null,
+                });
+            }
+            _ => return Err(self.inner.error(name, Failure::WrongFamily)),
+        }
+        if name == "RemoveDestructable" {
+            self.sync_destructable_collision(id, false);
+            self.end_sentinels_on(id);
+            self.destructable_occluder.remove(&id);
+            self.destructable_animations.remove(&id);
+            *self.inner.entry_mut(id)? = Entry::RemovedDestructable;
+            return Ok(Value::Null);
         }
         if name == "SetDestructableAnimationSpeed" {
             let [Value::Real(factor)] = rest else {
@@ -1713,6 +1734,7 @@ fn runtime_signature(name: &str, rest: &[Value]) -> bool {
             matches!(rest, [Value::Bool(_)])
         }
         "KillDestructable"
+        | "RemoveDestructable"
         | "IsDestructableInvulnerable"
         | "GetDestructableX"
         | "GetDestructableY"

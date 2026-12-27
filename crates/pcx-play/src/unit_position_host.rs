@@ -778,6 +778,7 @@ impl ObjectHost {
                         }
                     }
                     Entry::Destructable { creation, .. } => [creation.x, creation.y][axis],
+                    Entry::RemovedDestructable => 0.0,
                     Entry::Item { record } => [record.x, record.y][axis],
                     Entry::RemovedItem => 0.0,
                     _ => return Err(self.inner.error(name, Failure::WrongFamily)),
