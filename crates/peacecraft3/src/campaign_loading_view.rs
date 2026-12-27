@@ -75,6 +75,7 @@ struct Built {
     bar_text: Entity,
     bar_style: crate::menu_text::TextStyle,
     bar_font: Handle<Font>,
+    font_policy: Option<Arc<pcx_play::font_pair_policy::PairPolicy>>,
     strings: String,
     shown: Phase,
     label: Entity,
@@ -182,12 +183,30 @@ fn bar_origin(fdf: &Fdf, root: Rect) -> Result<(f32, f32), String> {
     Ok((x + a.x, y + a.y))
 }
 
+fn apply_loading_font_policy(
+    commands: &mut Commands,
+    line: Entity,
+    style: &crate::menu_text::TextStyle,
+    font_policy: Option<&Arc<pcx_play::font_pair_policy::PairPolicy>>,
+) {
+    commands
+        .entity(line)
+        .insert(bevy::text::FontHinting::Disabled);
+    if let Some(policy) = font_policy {
+        commands.entity(line).insert(crate::hud_render::source_font(
+            policy,
+            style.height / FRAME_H,
+        ));
+    }
+}
+
 fn bar_label(
     commands: &mut Commands,
     parent: Entity,
     value: &str,
     style: &crate::menu_text::TextStyle,
     font: &Handle<Font>,
+    font_policy: Option<&Arc<pcx_play::font_pair_policy::PairPolicy>>,
 ) -> Result<Entity, String> {
     let line = crate::campaign_script_dialogs::label(commands, parent, value, style, font)?;
     commands.entity(line).insert(Node {
@@ -195,6 +214,7 @@ fn bar_label(
         flex_shrink: 0.,
         ..default()
     });
+    apply_loading_font_policy(commands, line, style, font_policy);
     Ok(line)
 }
 
@@ -561,6 +581,7 @@ fn build(
     request: &Arc<LoadingRequest>,
     window: UVec2,
     stores: &mut Stores,
+    font_policy: Option<Arc<pcx_play::font_pair_policy::PairPolicy>>,
 ) -> Result<Built, String> {
     let (fdf, strings) = load_fdf(request)?;
     let viewport = (FRAME_W, FRAME_H);
@@ -756,6 +777,7 @@ fn build(
         ))
         .id();
     let mut loaded = Vec::new();
+    let policy_ref = font_policy.as_ref();
     let mut label = |commands: &mut Commands,
                      stores: &mut Stores,
                      parent: Entity,
@@ -765,6 +787,7 @@ fn build(
         let style = crate::menu_text::render_style(&fdf, frame)?;
         let font = font_for(request, &skin, &style, stores, &mut loaded)?;
         let line = crate::campaign_script_dialogs::label(commands, parent, value, &style, &font)?;
+        apply_loading_font_policy(commands, line, &style, policy_ref);
         Ok((line, style, font))
     };
     match &request.kind {
@@ -847,7 +870,7 @@ fn build(
     let (line, bar_style, bar_font) = {
         let style = crate::menu_text::render_style(&fdf, BAR_TEXT)?;
         let font = font_for(request, &skin, &style, stores, &mut loaded)?;
-        let line = bar_label(commands, bar_text, &value, &style, &font)?;
+        let line = bar_label(commands, bar_text, &value, &style, &font, policy_ref)?;
         (line, style, font)
     };
     let fonts = loaded.into_iter().map(|(_, handle)| handle).collect();
@@ -860,6 +883,7 @@ fn build(
         bar_text,
         bar_style,
         bar_font,
+        font_policy,
         strings,
         shown: Phase::Loading,
         label: line,
@@ -884,6 +908,7 @@ fn sync_view(
     mut view: ResMut<LoadingView>,
     mut stores: ViewStores,
     windows: Query<&Window>,
+    launcher: Option<Res<crate::launch_gui::Launcher>>,
     #[cfg(feature = "test-fixtures")] capture_extent: Option<Res<CaptureExtent>>,
 ) {
     let mut s = Stores {
@@ -923,7 +948,28 @@ fn sync_view(
             return;
         };
         view.generation = generation;
-        match build(&mut commands, &request, window, &mut s) {
+        let install = launcher
+            .as_deref()
+            .and_then(crate::launch_gui::selected_install);
+        let font_policy =
+            match crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
+                pcx_play::font_pair_policy::PairPolicy::read(
+                    image,
+                    pcx_play::scripts::AssetIdentity {
+                        source: source.into(),
+                        edition: "selected campaign client".into(),
+                        version: "reviewed Legacy 1.29.2.9231 loading screen font image".into(),
+                    },
+                )
+                .map(Arc::new)
+            }) {
+                Ok(policy) => Some(policy),
+                Err(error) => {
+                    warn!("loading screen font policy unavailable: {error}");
+                    None
+                }
+            };
+        match build(&mut commands, &request, window, &mut s, font_policy) {
             Ok(built) => view.built = Some(built),
             Err(error) => {
                 warn!("campaign loading screen refused: {error}");
@@ -949,6 +995,7 @@ fn sync_view(
                 &value,
                 &built.bar_style,
                 &built.bar_font,
+                built.font_policy.as_ref(),
             ) {
                 Ok(line) => built.label = line,
                 Err(error) => warn!("loading screen bar text refused: {error}"),
@@ -1263,7 +1310,7 @@ pub(crate) mod harness {
                         images: &mut stores.images,
                         fonts: &mut stores.fonts,
                     };
-                    build(&mut commands, &request, UVec2::new(1280, 960), &mut s).map(|_| ())
+                    build(&mut commands, &request, UVec2::new(1280, 960), &mut s, None).map(|_| ())
                 }
             })
             .map_err(|e| e.to_string())??;

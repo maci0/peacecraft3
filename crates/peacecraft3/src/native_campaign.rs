@@ -1184,7 +1184,7 @@ fn campaign_label_prototype(
         .ok_or_else(|| format!("campaign label font bytes unavailable: {:?}", binding.file))?;
     let face = fonts.add(Font::from_bytes(bytes));
     let size = bevy::text::FontSize::Vh(style.height / crate::mainmenu::FRAME_H * 100.0);
-    let colour = |c: [f32; 4]| TextColor(Color::srgba(c[0], c[1], c[2], c[3]));
+    let colour = |c: [f32; 4]| TextColor(crate::menu_composition::colour(c));
     Ok(CampaignLabel {
         // A column flex wrapper so `justify_content` (authored vertical
         // justification) acts on the main axis; the text node keeps its natural
