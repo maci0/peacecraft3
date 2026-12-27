@@ -1,11 +1,18 @@
 //! Gold work and campaign assignments use shared harvest tasks and prepared movement.
 use super::*;
 
+/// Legacy `Warcraft III.exe` 1.29.2.9231 `0xac7550` (`0xac757d`): `0x46` = 70 pathing cells.
+pub(super) const AI_TOWN_MAX_CELLS: f32 = 70.0;
+
 impl ObjectHost {
     /// Idle `Ahar` workers owned by `MAP_CONTROL_COMPUTER` players automatically harvest from
-    /// their town's primary gold mine when a completed gold-accepting town hall and live gold
-    /// mine exist, matching Legacy `Warcraft III.exe` 1.29.2.9231 `0x672c72` -> `0xab5e2c` ->
-    /// `0xac4cf0` -> `0xac0dd0` (`AI_IdleAhar` -> `0xac3c70` -> `0xd0032` `harvest`).
+    /// their nearest live gold mine within `AI_TOWN` range (`0x46` = 70 pathing cells),
+    /// matching Legacy `Warcraft III.exe` 1.29.2.9231 `0x672c72` -> `0xab5d90` -> `0xac4cf0` ->
+    /// `0xac0dd0` (`AI_IdleAhar` -> `0xac3c70` -> `0xd0032` `harvest`) and `0xac7550` (`0xac757d`:
+    /// `0x46` pathing cells). Neither `0xac7550` nor `0xac3c70` requires the worker's owner to
+    /// own a gold-accepting town hall, so computer workers near another town's mine (e.g.
+    /// `NightElf01` `Player(0)` `opeo` near `ngol[79]`) still receive `harvest`, while workers
+    /// beyond 70 cells (e.g. `NightElf01` `Player(8)` `hpea` and `Player(7)` `opeo`) stay idle.
     pub(super) fn advance_idle_computer_harvesters(&mut self) -> Result<(), Error> {
         if self.harvest.is_none() {
             return Ok(());
@@ -15,8 +22,7 @@ impl ObjectHost {
         else {
             return Ok(());
         };
-        let mut town_depots: Vec<(HandleId, [f32; 2])> = Vec::new();
-        let mut idle_workers: Vec<(HandleId, HandleId)> = Vec::new();
+        let mut idle_workers: Vec<(HandleId, HandleId, [f32; 2])> = Vec::new();
         let (max_workers, existing_workers, scan_work) = {
             let state = self.harvest.as_ref().expect("checked");
             (
@@ -28,6 +34,10 @@ impl ObjectHost {
         if existing_workers >= max_workers {
             return Ok(());
         }
+        let cell_size = self
+            .unit_placement
+            .as_ref()
+            .map(|placement| placement.rules().cell_size());
         let mut snapshot = Vec::new();
         for (unit, record) in self.executed_units() {
             if snapshot.len() >= scan_work {
@@ -43,27 +53,11 @@ impl ObjectHost {
             if !live {
                 continue;
             }
-            snapshot.push((
-                unit,
-                owner,
-                record.construction.is_none(),
-                record.definition.rawcode,
-                record.position,
-            ));
-        }
-        for (unit, owner, complete, rawcode, pos) in snapshot {
-            if complete
-                && self
-                    .depot_return(rawcode)?
-                    .is_some_and(|depot| depot.accepts_gold)
-                && super::super::unit_types::structure(&self.executed_unit(unit)?.definition)
-                    .map_err(|error| self.harvest_error(error))?
-                && let Some(pos) = pos
-                && !town_depots.iter().any(|(known, _)| *known == owner)
-            {
-                town_depots.push((owner, pos));
-                continue;
+            if let Some(pos) = record.position {
+                snapshot.push((unit, owner, pos));
             }
+        }
+        for (unit, owner, pos) in snapshot {
             if self
                 .harvest
                 .as_ref()
@@ -94,41 +88,28 @@ impl ObjectHost {
                 .map_err(|error| self.harvest_read_error("Ahar", error))?
                 .is_some_and(|rules| rules.gold_capacity > 0)
             {
-                idle_workers.push((unit, owner));
+                idle_workers.push((unit, owner, pos));
             }
         }
-        if town_depots.is_empty() || idle_workers.is_empty() {
+        if idle_workers.is_empty() {
             return Ok(());
         }
-        for (unit, owner) in idle_workers {
+        for (unit, _owner, worker_pos) in idle_workers {
             if self.harvest.as_ref().expect("checked").workers.len() >= max_workers {
                 break;
             }
-            let Some(&(_, depot_pos)) = town_depots.iter().find(|(known, _)| *known == owner)
-            else {
-                continue;
-            };
-            let Some(mine) = self.select_gold_mine(depot_pos)? else {
+            let Some(mine) = self.select_gold_mine(worker_pos)? else {
                 continue;
             };
             let Some((mine_pos, _)) = self.gold_mine(mine)? else {
                 continue;
             };
-            let record = self.executed_unit(unit)?;
-            let Some(setup) = self.harvest_setup(&record.definition, owner)? else {
-                continue;
-            };
-            let worker_pos = record.position.unwrap_or(depot_pos);
-            let has_depot = self
-                .select_depot(unit, owner, worker_pos, &setup.rules, true)?
-                .is_some()
-                || self
-                    .select_depot(unit, owner, mine_pos, &setup.rules, true)?
-                    .is_some();
-            if !has_depot {
+            if let Some(cell_size) = cell_size
+                && !within_ai_town_range(worker_pos, mine_pos, cell_size)
+            {
                 continue;
             }
-            if let Some(prepared) = self.prepare_gold_harvest(unit, mine)? {
+            if let Some(prepared) = self.prepare_gold_harvest_inner(unit, mine, false)? {
                 self.reserve_harvest_tasks(1, 1)?;
                 self.publish_harvest_worker(prepared)?;
             }
@@ -212,6 +193,15 @@ impl ObjectHost {
         unit: HandleId,
         mine: HandleId,
     ) -> Result<Option<PreparedHarvest>, Error> {
+        self.prepare_gold_harvest_inner(unit, mine, true)
+    }
+
+    fn prepare_gold_harvest_inner(
+        &mut self,
+        unit: HandleId,
+        mine: HandleId,
+        require_depot: bool,
+    ) -> Result<Option<PreparedHarvest>, Error> {
         let record = self.executed_unit(unit)?;
         if !record.shown
             || record.paused_since.is_some()
@@ -248,8 +238,15 @@ impl ObjectHost {
         let depot = match self.select_depot(unit, owner, position, &setup.rules, true)? {
             Some(depot) => Some(depot),
             None => self.select_depot(unit, owner, mine_position, &setup.rules, true)?,
-        }
-        .ok_or_else(|| self.harvest_error("no gold-accepting depot for the worker"))?;
+        };
+        let depot = if require_depot {
+            Some(
+                depot
+                    .ok_or_else(|| self.harvest_error("no gold-accepting depot for the worker"))?,
+            )
+        } else {
+            depot
+        };
         let state = self.harvest.as_ref().expect("harvest admitted");
         let existing = state.workers.iter().find(|worker| worker.unit == unit);
         let cargo = state.cargo.get(&unit);
@@ -264,7 +261,9 @@ impl ObjectHost {
             .and_then(|worker| worker.gold.as_ref())
             .or_else(|| cargo.and_then(|cargo| cargo.gold.as_ref()))
             .map_or(0, |gold| gold.carrying);
-        let (target, reach, phase) = if carrying > 0 {
+        let (target, reach, phase) = if carrying > 0
+            && let Some(depot) = depot
+        {
             (
                 self.unit_position(depot)?,
                 self.depot_reach(depot, &setup.rules)?,
@@ -294,7 +293,7 @@ impl ObjectHost {
                 base_rules: setup.base_rules,
                 upgrade_codes: setup.upgrade_codes,
                 tree: Some(mine),
-                depot: Some(depot),
+                depot,
                 carrying: 0.0,
                 gold: Some(Gold {
                     mine,
@@ -497,13 +496,20 @@ impl ObjectHost {
                     Some(depot)
                 }
                 _ => self.select_depot(worker.unit, worker.owner, from, &worker.rules, true)?,
-            }
-            .ok_or_else(|| {
-                self.harvest_error(format!(
-                "no gold-accepting depot at mine exit: worker {:?}, exit {:?}, previous depot {:?}",
-                worker.unit, from, worker.depot,
-            ))
-            })?;
+            };
+            let Some(depot) = depot else {
+                if worker.depot.is_none() {
+                    self.commit_unit_visibility(worker.unit, reveal, HARVEST_ORDER)?;
+                    self.stop_unit(worker.unit)?;
+                    worker.phase = Phase::Seek;
+                    worker.tree = None;
+                    return Ok(());
+                }
+                return Err(self.harvest_error(format!(
+                    "no gold-accepting depot at mine exit: worker {:?}, exit {:?}, previous depot {:?}",
+                    worker.unit, from, worker.depot,
+                )));
+            };
             let target = self.unit_position(depot)?;
             let reach = self.depot_reach(depot, &worker.rules)?;
             let route = self
@@ -792,6 +798,17 @@ impl ObjectHost {
         }
         Ok(())
     }
+}
+
+/// Whether `worker_pos` falls within `AI_TOWN_MAX_CELLS` pathing cells of `mine_pos`
+/// (Legacy `0xac7550` at `0xac757d`: `0x46` = 70 cells).
+pub(crate) fn within_ai_town_range(
+    worker_pos: [f32; 2],
+    mine_pos: [f32; 2],
+    cell_size: f32,
+) -> bool {
+    let radius = cell_size * AI_TOWN_MAX_CELLS;
+    squared_distance(worker_pos, mine_pos) <= radius * radius
 }
 
 /// What a smart order from a worker can harvest.

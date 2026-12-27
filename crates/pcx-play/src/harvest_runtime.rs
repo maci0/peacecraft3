@@ -117,6 +117,9 @@ pub(super) struct State {
 #[path = "gold_harvest_runtime.rs"]
 mod gold;
 
+#[cfg(test)]
+pub(crate) use gold::within_ai_town_range as gold_within_ai_town_range;
+
 #[path = "wisp_harvest_runtime.rs"]
 mod wisp;
 

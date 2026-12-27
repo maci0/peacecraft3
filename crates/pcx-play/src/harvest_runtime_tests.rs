@@ -3447,10 +3447,48 @@ endglobals\n";
     tick(&mut user_vm, 0.25);
     assert_eq!(current_order(&mut user_vm, user_worker), 0);
 
-    // Computer player with a lumber-only depot (NightElf01 Player(8)) stays idle.
-    let (mut lum_vm, lum_worker, _) = setup(true, false);
-    tick(&mut lum_vm, 0.25);
-    assert_eq!(current_order(&mut lum_vm, lum_worker), 0);
+    // Computer player beyond 70 pathing cells (2240u) from the nearest mine stays idle
+    // (NightElf01 Player(8) hpea at 2549.7u / Player(7) opeo at 5001.3u), while workers
+    // within 70 cells (NightElf01 Player(0) opeo at 2034.2..2102.5u / Player(9) hpea at
+    // 2104.2u) join the mine's global AI_TOWN (0xac7550 at 0xac757d: 0x46 cells).
+    assert!(
+        crate::playercolor_host::harvest_runtime::gold_within_ai_town_range(
+            [0.0, 0.0],
+            [2034.2, 0.0],
+            32.0,
+        )
+    );
+    assert!(
+        crate::playercolor_host::harvest_runtime::gold_within_ai_town_range(
+            [0.0, 0.0],
+            [2104.2, 0.0],
+            32.0,
+        )
+    );
+    assert!(
+        !crate::playercolor_host::harvest_runtime::gold_within_ai_town_range(
+            [0.0, 0.0],
+            [2549.7, 0.0],
+            32.0,
+        )
+    );
+    assert!(
+        !crate::playercolor_host::harvest_runtime::gold_within_ai_town_range(
+            [0.0, 0.0],
+            [5001.3, 0.0],
+            32.0,
+        )
+    );
+
+    // Computer player with a lumber-only depot within 70 pathing cells of a live mine still
+    // receives harvest (NightElf01 Player(0) opeo at 2034..2102u from ngol[79], 0xac7550/0xac3c70)
+    // and stops cleanly on mine exit without erroring when no gold depot exists.
+    let (mut no_depot_vm, no_depot_worker, _) = setup(true, false);
+    tick(&mut no_depot_vm, 0.25);
+    assert_ne!(current_order(&mut no_depot_vm, no_depot_worker), 0);
+    for n in 3..=40 {
+        tick(&mut no_depot_vm, f64::from(n) / 10.0);
+    }
 
     // Computer player with a gold-accepting town hall + gold mine auto-harvests gold.
     let (mut ai_vm, ai_worker, mine) = setup(true, true);
