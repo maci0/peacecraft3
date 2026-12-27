@@ -1253,7 +1253,8 @@ impl ObjectHost {
             None => (None, None),
         };
         let (_, hero_armor, armor_bonus) = Self::held_combat_bonus(&natural, &full, held_armor);
-        let armor_bonus = armor_bonus + self.aura_armor_bonus(unit);
+        let armor_bonus =
+            armor_bonus + self.aura_armor_bonus(unit) + self.timed_autocast_armor_bonus(unit);
         let armor = base_armor + hero_armor;
         if !armor.is_finite() || !armor_bonus.is_finite() {
             return Err(self.inner.error(
@@ -2214,7 +2215,9 @@ impl ObjectHost {
                     )
                 })?;
         }
-        Ok(roll as f32 + primary_damage)
+        let base = roll as f32;
+        let frac = self.timed_autocast_damage_fraction(source);
+        Ok(base + base * frac + primary_damage)
     }
 
     /// The victim's armor (with hero and held bonuses) and defense type.
@@ -2227,6 +2230,7 @@ impl ObjectHost {
             + self.hero_combat_bonuses(target)?.armor
             + self.held_armor_bonus(target)? as f32
             + self.aura_armor_bonus(target)
+            + self.timed_autocast_armor_bonus(target)
             - self.orb_armor_penalty(target);
         Ok((armor, combat.defense))
     }
@@ -2674,8 +2678,9 @@ impl ObjectHost {
                     } else {
                         self.prepare_native_unit_look_at(unit, position, target_position)?
                     };
-                    let speed =
-                        self.hero_combat_bonuses(unit)?.speed - self.attack_speed_penalty(unit);
+                    let speed = self.hero_combat_bonuses(unit)?.speed
+                        + self.timed_autocast_attack_speed_bonus(unit)
+                        - self.attack_speed_penalty(unit);
                     if !speed.is_finite() || speed <= 0.0 {
                         return Err(self.inner.error(
                             name,

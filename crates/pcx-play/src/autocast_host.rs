@@ -1,6 +1,9 @@
 //! Ordinary source-bound autocast ON and OFF transitions on canonical ability instances.
 use super::*;
-use crate::playercolor_host::objects::PreparedDefaultAutocast;
+use crate::playercolor_host::objects::unit_buff::{ActiveBuff, BuffTraits};
+use crate::playercolor_host::objects::{
+    PreparedDefaultAutocast, TimedAutocastBuff, TimedBuffEffect,
+};
 use pcx_script::ScriptCall;
 
 struct PreparedToggle {
@@ -32,11 +35,22 @@ struct PreparedCurseCast {
     retry_delay: f32,
 }
 
+struct PreparedTimedBuffCast {
+    caster: HandleId,
+    target: HandleId,
+    rawcode: [u8; 4],
+    new_caster_mana: f32,
+    expires_at: f64,
+    effect: TimedBuffEffect,
+    positive: bool,
+}
+
 struct PreparedAutocastTick {
     next_legacy: f64,
     next_native: Option<crate::native_game_clock::Point>,
     heal: Option<PreparedHealCast>,
     curse: Option<PreparedCurseCast>,
+    timed_buff: Option<PreparedTimedBuffCast>,
 }
 
 /// Flips `alias` away from or back to its `UnitAbilities.auto` default.
@@ -492,21 +506,131 @@ impl ObjectHost {
     }
     pub(crate) fn next_autocast_boundary(&self, until: f64) -> Option<f64> {
         let now = self.timer_game_time()?;
-        self.autocast_ticks
+        let tick_next = self
+            .autocast_ticks
             .iter()
             .filter(|(unit, _, _, _)| matches!(self.inner.entry(*unit), Ok(Entry::Unit { .. })))
             .map(|tick| self.autocast_deadline(tick).max(now))
             .filter(|due| *due <= until)
-            .min_by(f64::total_cmp)
+            .min_by(f64::total_cmp);
+        let buff_next = self
+            .timed_autocast_buffs
+            .iter()
+            .filter(|buff| matches!(self.inner.entry(buff.target), Ok(Entry::Unit { .. })))
+            .map(|buff| buff.expires_at.max(now))
+            .filter(|due| *due <= until)
+            .min_by(f64::total_cmp);
+        match (tick_next, buff_next) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
-    /// Evaluates due automatic-cast ticks. When a class carries a decoded negative-proof filter
-    /// and tick timing and no map unit can satisfy that necessary condition, rearms `0xd01c2` with
-    /// `TickTiming::retry` (matching `0xb9d120` -> `0xb9d22a`). For `CAbilityHeal` /
-    /// `CAbilityNeutralHeal` with a decoded `cooldown_pad`, selects the best wounded candidate per
-    /// `0xbed270`, applies instant heal per `0xbed2f0`, debits mana, and rearms to
-    /// `max(Cool + cooldown_pad, TickTiming::minimum_after_cast)` per `0xb9d1f6..0xb9d22a`.
+    pub(crate) fn timed_autocast_armor_bonus(&self, unit: HandleId) -> f32 {
+        let counts = self
+            .executed_unit(unit)
+            .is_ok_and(|record| record.illusion.is_none());
+        self.timed_autocast_buffs
+            .iter()
+            .filter(|buff| buff.target == unit)
+            .map(|buff| match buff.effect {
+                TimedBuffEffect::FaerieFire { armor_reduction } => -armor_reduction,
+                TimedBuffEffect::InnerFire { armor_bonus, .. } if counts => armor_bonus,
+                _ => 0.0,
+            })
+            .sum()
+    }
+
+    pub(crate) fn timed_autocast_attack_speed_bonus(&self, unit: HandleId) -> f32 {
+        if !self
+            .executed_unit(unit)
+            .is_ok_and(|record| record.illusion.is_none())
+        {
+            return 0.0;
+        }
+        self.timed_autocast_buffs
+            .iter()
+            .filter(|buff| buff.target == unit)
+            .map(|buff| match buff.effect {
+                TimedBuffEffect::Bloodlust { attack_speed, .. } => attack_speed,
+                _ => 0.0,
+            })
+            .sum()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn timed_autocast_move_speed_bonus(&self, unit: HandleId) -> f32 {
+        if !self
+            .executed_unit(unit)
+            .is_ok_and(|record| record.illusion.is_none())
+        {
+            return 0.0;
+        }
+        self.timed_autocast_buffs
+            .iter()
+            .filter(|buff| buff.target == unit)
+            .map(|buff| match buff.effect {
+                TimedBuffEffect::Bloodlust { move_speed, .. } => move_speed,
+                _ => 0.0,
+            })
+            .sum()
+    }
+
+    pub(crate) fn timed_autocast_life_regen(&self, unit: HandleId) -> f64 {
+        if !self
+            .executed_unit(unit)
+            .is_ok_and(|record| record.illusion.is_none())
+        {
+            return 0.0;
+        }
+        self.timed_autocast_buffs
+            .iter()
+            .filter(|buff| buff.target == unit)
+            .map(|buff| match buff.effect {
+                TimedBuffEffect::InnerFire { life_regen, .. } => f64::from(life_regen),
+                _ => 0.0,
+            })
+            .sum()
+    }
+
+    pub(crate) fn timed_autocast_damage_fraction(&self, unit: HandleId) -> f32 {
+        if !self
+            .executed_unit(unit)
+            .is_ok_and(|record| record.illusion.is_none())
+        {
+            return 0.0;
+        }
+        self.timed_autocast_buffs
+            .iter()
+            .filter(|buff| buff.target == unit)
+            .map(|buff| match buff.effect {
+                TimedBuffEffect::InnerFire {
+                    damage_fraction, ..
+                } => damage_fraction,
+                _ => 0.0,
+            })
+            .sum()
+    }
+
+    /// Evaluates due automatic-cast ticks and expires due timed autocast buffs (`Bblo`/`Bfae`/`Binf`).
     pub(crate) fn advance_autocast(&mut self, now: f64) -> Result<(), Error> {
+        let mut expired = Vec::new();
+        let mut kept = Vec::with_capacity(self.timed_autocast_buffs.len());
+        for buff in self.timed_autocast_buffs.drain(..) {
+            let live = matches!(self.inner.entry(buff.target), Ok(Entry::Unit { .. }));
+            if !live {
+                continue;
+            }
+            if buff.expires_at <= now {
+                expired.push((buff.target, buff.rawcode));
+            } else {
+                kept.push(buff);
+            }
+        }
+        self.timed_autocast_buffs = kept;
+        for (target, rawcode) in expired {
+            self.detach_unit_buff(target, rawcode);
+        }
         let inner = &self.inner;
         self.autocast_ticks
             .retain(|&(unit, _, _, _)| matches!(inner.entry(unit), Ok(Entry::Unit { .. })));
@@ -535,6 +659,42 @@ impl ObjectHost {
                     && let Some(vitals) = record.vitals.as_mut()
                 {
                     vitals.life = heal.new_target_life;
+                }
+            }
+            if let Some(tb) = prepared.timed_buff {
+                if let Entry::Unit { record } = self.inner.entry_mut(tb.caster)?
+                    && let Some(vitals) = record.vitals.as_mut()
+                {
+                    vitals.mana = tb.new_caster_mana;
+                }
+                if let Some(existing) = self
+                    .timed_autocast_buffs
+                    .iter_mut()
+                    .find(|b| b.target == tb.target && b.rawcode == tb.rawcode)
+                {
+                    existing.expires_at = tb.expires_at;
+                    existing.effect = tb.effect;
+                } else {
+                    self.timed_autocast_buffs.push(TimedAutocastBuff {
+                        target: tb.target,
+                        rawcode: tb.rawcode,
+                        expires_at: tb.expires_at,
+                        effect: tb.effect,
+                    });
+                    self.attach_unit_buff(
+                        tb.target,
+                        ActiveBuff::new(
+                            tb.rawcode,
+                            BuffTraits {
+                                positive: tb.positive,
+                                negative: !tb.positive,
+                                magic: true,
+                                magic_decoded: true,
+                                auto_dispellable: true,
+                                ..BuffTraits::default()
+                            },
+                        ),
+                    )?;
                 }
             }
             if let Some(curse) = prepared.curse {
@@ -635,6 +795,7 @@ impl ObjectHost {
                 next_native,
                 heal: None,
                 curse: None,
+                timed_buff: None,
             })
         };
         let rearm = || rearm_after(tick.retry);
@@ -957,6 +1118,18 @@ impl ObjectHost {
                     {
                         continue;
                     }
+                    if matches!(code.as_bytes(), b"Ablo" | b"ACbl" | b"Afzy" | b"Ainf")
+                        && candidate.illusion.is_some()
+                    {
+                        continue;
+                    }
+                    if let Some(min_ratio) = class.min_life_ratio
+                        && let Some(vitals) = candidate.vitals
+                        && vitals.max_life > 0.0
+                        && vitals.life / vitals.max_life <= min_ratio
+                    {
+                        continue;
+                    }
                     if buff_ids
                         .iter()
                         .any(|&buff| self.unit_buffs.has_buff(candidate_id, buff))
@@ -1027,6 +1200,92 @@ impl ObjectHost {
                             order,
                             cast_delay: cool.max(tick.minimum_after_cast),
                             retry_delay: tick.retry,
+                        });
+                        return Ok(prepared);
+                    }
+                    if matches!(
+                        code.as_bytes(),
+                        b"Ablo" | b"ACbl" | b"Afzy" | b"Afae" | b"ACff" | b"Ainf"
+                    ) {
+                        let Some(&buff_rawcode) = buff_ids.first() else {
+                            return Err(fail("BuffID is missing for timed autocast buff".into()));
+                        };
+                        let target_is_hero = self.executed_unit(target_id)?.definition.rawcode[0]
+                            .is_ascii_uppercase();
+                        let caster_vitals = caster
+                            .vitals
+                            .ok_or_else(|| fail("caster vitals not admitted".into()))?;
+                        let read_f32 = |stem: &str, kind: FieldKind| -> Result<f32, Error> {
+                            let cell = self
+                                .hero_ability_level_cell_including_marker(alias, stem, rank, kind)
+                                .map_err(fail)?;
+                            match cell.trim() {
+                                "" | "-" | "_" => Ok(0.0),
+                                text => {
+                                    let v = text.parse::<f32>().map_err(|_| {
+                                        fail(format!("{stem}{rank} is not numeric"))
+                                    })?;
+                                    if !v.is_finite() || v < 0.0 {
+                                        return Err(fail(format!(
+                                            "{stem}{rank} must be finite and non-negative"
+                                        )));
+                                    }
+                                    Ok(v)
+                                }
+                            }
+                        };
+                        let mana_cost = read_f32("Cost", FieldKind::Int)?;
+                        if caster_vitals.mana < mana_cost {
+                            return rearm();
+                        }
+                        let cool = read_f32("Cool", FieldKind::Unreal)?;
+                        let dur_stem = if target_is_hero { "HeroDur" } else { "Dur" };
+                        let duration = read_f32(dur_stem, FieldKind::Unreal)?;
+                        if duration <= 0.0 {
+                            return Err(fail(format!("{dur_stem}{rank} must be positive")));
+                        }
+                        let (effect, positive) = match code.as_bytes() {
+                            b"Ablo" | b"ACbl" | b"Afzy" => (
+                                TimedBuffEffect::Bloodlust {
+                                    attack_speed: read_f32("DataA", FieldKind::Unreal)?,
+                                    move_speed: read_f32("DataB", FieldKind::Unreal)?,
+                                },
+                                true,
+                            ),
+                            b"Afae" | b"ACff" => (
+                                TimedBuffEffect::FaerieFire {
+                                    armor_reduction: read_f32("DataA", FieldKind::Unreal)?,
+                                },
+                                false,
+                            ),
+                            b"Ainf" => (
+                                TimedBuffEffect::InnerFire {
+                                    damage_fraction: read_f32("DataA", FieldKind::Unreal)?,
+                                    armor_bonus: read_f32("DataB", FieldKind::Unreal)?,
+                                    life_regen: read_f32("DataC", FieldKind::Unreal)?,
+                                },
+                                true,
+                            ),
+                            _ => unreachable!(),
+                        };
+                        let new_caster_mana = f32::from_bits(
+                            crate::script_random::real::sub(
+                                caster_vitals.mana.to_bits(),
+                                mana_cost.to_bits(),
+                            )
+                            .map_err(|e| fail(format!("timed buff mana debit arithmetic: {e}")))?,
+                        )
+                        .max(0.0);
+                        let delay = cool.max(tick.minimum_after_cast);
+                        let mut prepared = rearm_after(delay)?;
+                        prepared.timed_buff = Some(PreparedTimedBuffCast {
+                            caster: unit,
+                            target: target_id,
+                            rawcode: buff_rawcode,
+                            new_caster_mana,
+                            expires_at: now + f64::from(duration),
+                            effect,
+                            positive,
                         });
                         return Ok(prepared);
                     }

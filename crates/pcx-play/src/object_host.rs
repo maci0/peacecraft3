@@ -7,6 +7,29 @@ type PreparedDefaultAutocast = ([u8; 4], f64, Option<crate::native_game_clock::P
 
 /// Opt-in session objects and authored map/player setup in one bounded arena.
 /// Timer delivery uses explicit game time; world enumeration remains unsupported.
+/// Active timed buff applied by positive autocast (`Bblo`/`Bfae`/`Binf`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TimedAutocastBuff {
+    target: HandleId,
+    rawcode: [u8; 4],
+    expires_at: f64,
+    effect: TimedBuffEffect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TimedBuffEffect {
+    /// `CAbilityBloodlust` / `CAbilityFrenzy` (`0xbfc810`): `DataA` attack speed, `DataB` move speed.
+    Bloodlust { attack_speed: f32, move_speed: f32 },
+    /// `CAbilityFaerieFire` (`0xc3cde0`): `DataA` armor reduction (stored positive, applied negated).
+    FaerieFire { armor_reduction: f32 },
+    /// `CAbilityInnerFire` (`0xbf11c0`): `DataA` damage fraction, `DataB` armor bonus, `DataC` life regen.
+    InnerFire {
+        damage_fraction: f32,
+        armor_bonus: f32,
+        life_regen: f32,
+    },
+}
+
 pub struct ObjectHost {
     cheat_queries: Option<crate::cheat_rules::Rules>,
     fog_modifiers: bool,
@@ -68,6 +91,8 @@ pub struct ObjectHost {
         f64,
         Option<crate::native_game_clock::Point>,
     )>,
+    /// Active timed buffs applied by positive autocast (`Bblo`/`Bfae`/`Binf`), expired in `advance_autocast`.
+    timed_autocast_buffs: Vec<TimedAutocastBuff>,
     order_queue: Option<order_queue::State>,
     order_registry: Option<std::sync::Arc<crate::order_registry::Registry>>,
     script_hash: Option<script_hash::Policy>,
@@ -345,6 +370,7 @@ impl ObjectHost {
             unit_activity: None,
             harvest: None,
             autocast_ticks: Vec::new(),
+            timed_autocast_buffs: Vec::new(),
             order_queue: None,
             locations: false,
             time_of_day: None,

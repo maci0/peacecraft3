@@ -88,6 +88,8 @@ pub struct Class {
     pub negative_filter: Option<NegativeFilter>,
     /// Cooldown additive operand read from `CAbilityHeal`/`CAbilityNeutralHeal` `+0x42c` (`0xbed2f0`).
     pub cooldown_pad: Option<f32>,
+    /// Minimum `life / max_life` ratio read from `CAbilityFaerieFire` (`0xc3ccd6`) / `CAbilityBloodlust` (`0xbfc78e`).
+    pub min_life_ratio: Option<f32>,
 }
 #[derive(Clone, Debug)]
 pub struct Rules {
@@ -164,6 +166,36 @@ fn decode_heal_cooldown_pad(
         return Err("heal cooldown pad is not finite and non-negative".into());
     }
     Ok(pad)
+}
+
+fn decode_min_life_ratio(
+    vtable: &[u8],
+    read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+) -> Result<f32, String> {
+    // `CAbilityFaerieFire` (`0xc3cc90`) `+0x46: movss xmm0, [imm32]` (`0xc3ccd6`).
+    // `CAbilityBloodlust`/`CAbilityFrenzy` (`0xbfc6a0`) `+0xee: movss xmm0, [imm32]` (`0xbfc78e`).
+    let slot = 0x458usize;
+    if vtable.len() < slot + 4 {
+        return Err("autocast filter slot outside vtable".into());
+    }
+    let f458_va = word(vtable, slot)?;
+    for (offset, cmp_bytes) in [
+        (0x46usize, &[0x0f, 0x2f, 0x45, 0x08][..]),
+        (0xeeusize, &[0xf3, 0x0f, 0x10, 0x4d, 0x08][..]),
+    ] {
+        if let Ok(b) = read(f458_va, offset + 8 + cmp_bytes.len(), true)
+            && shape(&b, offset, &[0xf3, 0x0f, 0x10, 0x05]).is_ok()
+            && shape(&b, offset + 8, cmp_bytes).is_ok()
+        {
+            let ratio_va = word(&b, offset + 4)?;
+            let raw = read(ratio_va, 4, true)?;
+            let ratio = f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            if ratio.is_finite() && (0.0..=1.0).contains(&ratio) {
+                return Ok(ratio);
+            }
+        }
+    }
+    Err("no decoded min_life_ratio operand".into())
 }
 
 fn word(b: &[u8], at: usize) -> Result<u32, String> {
@@ -387,6 +419,7 @@ impl Rules {
                 tick: None,
                 negative_filter: None,
                 cooldown_pad: None,
+                min_life_ratio: None,
             };
             if !class.code.iter().all(u8::is_ascii_alphanumeric)
                 || class.on == 0
@@ -435,6 +468,7 @@ impl Rules {
                 tick: TickTiming::read(table, &mut read).ok(),
                 negative_filter: NegativeFilter::read(table, &mut read).ok(),
                 cooldown_pad: decode_heal_cooldown_pad(&vtable, &mut read).ok(),
+                min_life_ratio: decode_min_life_ratio(&vtable, &mut read).ok(),
                 ..class
             });
             if let Some(e) = enable

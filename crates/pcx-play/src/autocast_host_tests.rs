@@ -144,6 +144,7 @@ fn open_setup_vm_with_code(
         tick: None,
         negative_filter: None,
         cooldown_pad: None,
+        min_life_ratio: None,
     };
     let autocast = crate::autocast_rules::Rules {
         origin: registry.binding().origin.clone(),
@@ -1027,6 +1028,7 @@ fn open_autocast_combat_vm_with_targs(
             }),
             negative_filter: Some(filter),
             cooldown_pad: None,
+            min_life_ratio: None,
         }],
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
@@ -1437,6 +1439,7 @@ fn wounded_unit_filter_skips_buildings_and_mechanical_when_targs_is_organic() {
                     reject_dead: false,
                 }),
                 cooldown_pad: None,
+                min_life_ratio: None,
             }],
             groups: vec![(*b"X001", GROUP)],
             alarm_code: Some(*b"X005"),
@@ -1680,6 +1683,7 @@ fn heal_autocast_prefers_lowest_ratio_in_range_debits_mana_and_rearms_padded_coo
                 reject_dead: false,
             }),
             cooldown_pad: Some(0.01),
+            min_life_ratio: None,
         }],
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
@@ -1968,6 +1972,7 @@ fn attacking_unit_skips_candidates_already_carrying_buff_id_and_selects_unbuffed
                 help_response_alliance: None,
             }),
             cooldown_pad: None,
+            min_life_ratio: None,
         }],
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
@@ -2105,4 +2110,296 @@ endfunction
     assert!(vm.host().inner.detach_unit_buff(b, *b"Bslo"));
     let err = advance(&mut vm, first + 3.0).unwrap_err();
     assert!(err.contains("attacking candidate present"), "{err}");
+}
+
+#[test]
+fn bloodlust_faerie_fire_and_inner_fire_apply_timed_buffs_stats_and_expire() {
+    for (
+        class_code,
+        buff_id,
+        data_a,
+        data_b,
+        data_c,
+        min_life_ratio,
+        expect_armor,
+        expect_as,
+        expect_dmg,
+        expect_regen,
+    ) in [
+        (
+            *b"Ablo",
+            "Bblo",
+            "0.40",
+            "0.25",
+            "0",
+            Some(0.1),
+            0.0f32,
+            0.40f32,
+            0.0f32,
+            0.0f64,
+        ),
+        (
+            *b"Afae",
+            "Bfae",
+            "4",
+            "0",
+            "0",
+            Some(0.1),
+            -4.0f32,
+            0.0f32,
+            0.0f32,
+            0.0f64,
+        ),
+        (
+            *b"Ainf", "Binf", "0.10", "5", "2.5", None, 5.0f32, 0.0f32, 0.10f32, 2.5f64,
+        ),
+    ] {
+        let mut fields = armed("64", "normal");
+        fields.push(column(
+            b"M001",
+            SlkId::UnitData,
+            "movetp",
+            FieldKind::Token,
+            "foot",
+        ));
+        fields.push(column(
+            b"A008",
+            SlkId::UnitAbilities,
+            "abilList",
+            FieldKind::Token,
+            "X002",
+        ));
+        fields.push(column(
+            b"A009",
+            SlkId::UnitAbilities,
+            "auto",
+            FieldKind::Token,
+            std::str::from_utf8(&class_code).unwrap(),
+        ));
+        fields.push(column(
+            b"H000",
+            SlkId::UnitBalance,
+            "HP",
+            FieldKind::Int,
+            "200",
+        ));
+        fields.push(column(
+            b"H001",
+            SlkId::UnitBalance,
+            "manaN",
+            FieldKind::Int,
+            "20",
+        ));
+        fields.push(column(
+            b"H002",
+            SlkId::UnitBalance,
+            "mana0",
+            FieldKind::Int,
+            "10",
+        ));
+        fields.push(column(
+            b"H003",
+            SlkId::UnitBalance,
+            "regenMana",
+            FieldKind::Real,
+            "0",
+        ));
+        let (registry, activity) = super::super::activity::rules_with_repair();
+        let autocast = crate::autocast_rules::Rules {
+            origin: registry.binding().origin.clone(),
+            image_sha256: registry.binding().image_sha256,
+            classes: vec![crate::autocast_rules::Class {
+                code: class_code,
+                on: registry.id("repair").unwrap(),
+                off: registry.id("delta").unwrap(),
+                enable: enable(),
+                tick: Some(crate::autocast_rules::TickTiming {
+                    retry: 3.0,
+                    minimum_after_cast: 0.5,
+                }),
+                negative_filter: Some(crate::autocast_rules::NegativeFilter::AttackingUnit {
+                    data_gate: None,
+                    help_response_alliance: None,
+                }),
+                cooldown_pad: None,
+                min_life_ratio,
+            }],
+            groups: vec![(class_code, GROUP)],
+            alarm_code: Some(*b"X005"),
+            mana_minimum: Some(0.0),
+            clock: None,
+            slow: None,
+        };
+        let mut hero = hero_rules().0;
+        hero.binding.image_sha256 = autocast.image_sha256;
+        let hero = hero.with_autocast(Ok(autocast));
+        let data = sylk(
+            &[
+                "alias",
+                "code",
+                "levels",
+                "reqLevel",
+                "levelSkip",
+                "hero",
+                "Rng1",
+                "Cost1",
+                "Cool1",
+                "Dur1",
+                "HeroDur1",
+                "BuffID1",
+                "DataA1",
+                "DataB1",
+                "DataC1",
+            ],
+            &[&[
+                "X002",
+                std::str::from_utf8(&class_code).unwrap(),
+                "1",
+                "0",
+                "0",
+                "0",
+                "150",
+                "6",
+                "1.25",
+                "4.0",
+                "2.0",
+                buff_id,
+                data_a,
+                data_b,
+                data_c,
+            ]],
+        );
+        let tables = DefaultTables::from_bytes(
+            Identity {
+                install: source().install,
+                edition_version: "fixture".into(),
+            },
+            &[(SlkId::AbilityData.path(), &data)],
+            &[("Units\\HumanAbilityFunc.txt", PROFILE)],
+            pcx_objects::editor::EditorReadLimits {
+                max_listed_paths: 4,
+                max_asset_bytes: 65536,
+                max_aggregate_input_bytes: 131072,
+            },
+        )
+        .unwrap();
+        let script = r#"
+globals
+unit A=null
+unit B=null
+endglobals
+function main takes nothing returns nothing
+set A=CreateUnit(Player(4),'u001',16.,16.,0.)
+set B=CreateUnit(Player(5),'u001',60.,16.,0.)
+endfunction
+"#;
+        let extra = format!(
+            "{}\n{}{DECLARATIONS}\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
+            enumeration::TRIGGERS,
+            super::super::activity::ORDERS
+        );
+        let mut h = position_host_admitting(1000, 16, script, &extra, &fields, |h| h)
+            .with_locations()
+            .unwrap()
+            .with_player_unit_events(8)
+            .unwrap()
+            .with_unit_states(crate::playercolor_host::UnitStateBudget { max_records: 8 })
+            .unwrap()
+            .with_player_alliances(crate::playercolor_host::PlayerAllianceBudget { max_records: 8 })
+            .unwrap()
+            .with_unit_explosions(8)
+            .unwrap()
+            .with_player_scores()
+            .unwrap()
+            .with_order_registry(registry)
+            .unwrap()
+            .with_script_random(Arc::new(crate::script_random::profile::fixture()), 64)
+            .unwrap()
+            .with_hero_skills(
+                tables,
+                crate::scripts::AssetIdentity {
+                    source: source().install,
+                    edition: "fixture".into(),
+                    version: "fixture".into(),
+                },
+                Default::default(),
+                hero,
+                crate::playercolor_host::HeroBudget {
+                    abilities_per_unit: 8,
+                    overlay_objects: 0,
+                    modifications_per_ability: 0,
+                },
+            )
+            .unwrap();
+        h.admit_unit_activity(activity, 65536).unwrap();
+        h.admit_unit_vitals(HeroVitals {
+            life_per_strength: 25.0,
+            mana_per_intelligence: 15.0,
+            life_regen_per_strength: 0.0,
+            mana_regen_per_intelligence: 0.0,
+        })
+        .unwrap();
+        h.admit_combat(rules(), "alpha").unwrap();
+        h.set_neutral_passive(15);
+        let context = Arc::clone(h.player_context().unwrap());
+        let mut vm = context.scripts.clone().owned_vm(h);
+        vm.call("main", &[]).unwrap();
+        let (Value::Handle(a), Value::Handle(b)) = (vm.global("A"), vm.global("B")) else {
+            panic!("units");
+        };
+        assert_eq!(
+            vm.host()
+                .inner
+                .native(
+                    "IssueImmediateOrder",
+                    &[Value::Handle(b), Value::Str("delta".into())]
+                )
+                .unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            vm.host()
+                .inner
+                .native(
+                    "IssueTargetOrder",
+                    &[
+                        Value::Handle(b),
+                        Value::Str("alpha".into()),
+                        Value::Handle(a)
+                    ]
+                )
+                .unwrap(),
+            Value::Bool(true)
+        );
+        let start = vm.host().inner.timer_game_time().unwrap();
+        let first = start + f64::from(FIRST_TICK);
+        advance(&mut vm, first).unwrap();
+        let raw: [u8; 4] = buff_id.as_bytes().try_into().unwrap();
+        let h = &vm.host().inner;
+        assert!(
+            h.unit_buffs(b)
+                .unwrap()
+                .iter()
+                .any(|bf| bf.rawcode() == raw)
+        );
+        assert_eq!(h.executed_unit(a).unwrap().vitals.unwrap().mana, 4.0);
+        assert_eq!(h.timed_autocast_armor_bonus(b), expect_armor);
+        assert_eq!(h.timed_autocast_attack_speed_bonus(b), expect_as);
+        assert_eq!(h.timed_autocast_damage_fraction(b), expect_dmg);
+        assert_eq!(h.timed_autocast_life_regen(b), expect_regen);
+        // After Dur1 = 4.0s expires, buff and stat deltas are detached.
+        let exp = first + 4.0;
+        advance(&mut vm, exp).unwrap();
+        let h = &vm.host().inner;
+        assert!(
+            !h.unit_buffs(b)
+                .unwrap()
+                .iter()
+                .any(|bf| bf.rawcode() == raw)
+        );
+        assert_eq!(h.timed_autocast_armor_bonus(b), 0.0);
+        assert_eq!(h.timed_autocast_attack_speed_bonus(b), 0.0);
+        assert_eq!(h.timed_autocast_damage_fraction(b), 0.0);
+        assert_eq!(h.timed_autocast_life_regen(b), 0.0);
+    }
 }

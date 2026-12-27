@@ -963,7 +963,9 @@ impl ObjectHost {
         };
         let mut fraction_base = base_mana;
         let bonus = self.unit_hero_bonus(unit)?;
-        let mut bonus_life = f64::from(bonus.life_regen) + self.aura_life_regen(unit);
+        let mut bonus_life = f64::from(bonus.life_regen)
+            + self.aura_life_regen(unit)
+            + self.timed_autocast_life_regen(unit);
         if let Some(image) = &record.illusion {
             bonus_life += f64::from(image.attributes.strength + image.attributes.strength_bonus)
                 * f64::from(bonuses.life_regen_per_strength);
