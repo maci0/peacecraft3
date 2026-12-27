@@ -24,7 +24,11 @@ established format invariants may be constants; they must not conceal values
 that belong to an asset record.
 
 Original game assets and generated copies of their contents must not be committed
-or uploaded. Runtime imports, including browser ISO imports, stay local.
+or uploaded to public repositories, third-party services, or shared hosts.
+Staging them onto user-owned `sortie` VMs for isolated builds, test sweeps, and
+headless verification is explicitly permitted; keep them out of git and remove
+temporary copies when tearing down VMs. Runtime imports, including browser ISO
+imports, stay local.
 
 ## Collaboration and fidelity
 
