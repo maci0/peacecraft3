@@ -318,7 +318,7 @@ pub fn prepare_new_game(
             sections: 96,
         },
         attack_numeric,
-        &game_profiles,
+        &day_profiles,
     )?;
     inputs.unit_guards = Some(UnitGuardsInput {
         native: crate::unit_guard_rules::Rules::reviewed_legacy(image, client.clone())?,
