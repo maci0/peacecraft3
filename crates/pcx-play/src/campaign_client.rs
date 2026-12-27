@@ -403,6 +403,17 @@ pub fn read(
             sine: window(0x9a1da0, 288, true)?,
             cosine: window(0x9a0fe0, 289, true)?,
         }),
+        pow: Some(crate::script_math::PowBinding {
+            pow_native: window(0x4a4360, 170, true)?,
+            soft_pow: window(0x9a1be0, 186, true)?,
+            int_pow: window(0x9a1ca0, 90, true)?,
+            soft_ln: window(0x9a1960, 290, true)?,
+            ln_poly: window(0x9a0350, 262, true)?,
+            soft_exp: window(0x9a14c0, 96, true)?,
+            exp_pos: window(0x9a0460, 385, true)?,
+            truncate: window(0x9a07b0, 80, true)?,
+            neg_one_initializer: window(0x4017c0, 16, true)?,
+        }),
     };
     let formatting = script_numeric::FormatBinding {
         image_sha256,

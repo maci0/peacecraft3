@@ -192,6 +192,7 @@ impl ObjectHost {
             "IsUnitAlly",
             "IsUnitEnemy",
             "IsUnitInGroup",
+            "Pow",
             "Sin",
             "SquareRoot",
             "TriggerRegisterVariableEvent",

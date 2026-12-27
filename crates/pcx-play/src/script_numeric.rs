@@ -332,6 +332,15 @@ impl NumericPolicy {
     pub(crate) fn addition_va(&self) -> u32 {
         self.binding.math_add.va
     }
+    pub(crate) fn subtraction_va(&self) -> u32 {
+        self.binding.math_sub.va
+    }
+    pub(crate) fn reciprocal_va(&self) -> u32 {
+        self.binding.reciprocal.va
+    }
+    pub(crate) fn leading_zeros_va(&self) -> u32 {
+        self.binding.math_lzcnt.va
+    }
     pub(crate) fn equality_constant_va(&self) -> u32 {
         self.binding.equality_constant.va
     }

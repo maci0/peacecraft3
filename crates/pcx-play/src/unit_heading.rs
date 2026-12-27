@@ -988,6 +988,7 @@ pub(crate) mod tests {
                     sine: window(0x9a1da0, 288, true),
                     cosine: window(0x9a0fe0, 289, true),
                 }),
+                pow: None,
             },
             budget,
         )

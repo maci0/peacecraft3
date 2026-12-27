@@ -914,6 +914,7 @@ impl ObjectHost {
         let real = |v: &Value| v.as_real();
         let result = match (name, args) {
             ("SquareRoot", [x]) => math.square_root_native(numeric, real(x)?),
+            ("Pow", [x, p]) => math.pow_native(numeric, real(x)?, real(p)?),
             ("Atan2", [y, x]) => math.arctangent2_native(numeric, real(y)?, real(x)?),
             ("Sin", [x]) => math.sine_native(real(x)?),
             ("Cos", [x]) => math.cosine_native(real(x)?),

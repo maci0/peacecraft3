@@ -931,6 +931,7 @@ pub(crate) mod tests {
             zero_initializer: zero,
             one_initializer: one,
             trig: None,
+            pow: None,
         };
         let numeric = NumericPolicy::read(&image, numeric_binding, budget, 64)
             .unwrap()
@@ -1765,6 +1766,7 @@ pub(crate) mod tests {
                 zero_initializer: window(0x401300, 16, true),
                 one_initializer: window(0x401460, 16, true),
                 trig: None,
+                pow: None,
             },
             budget,
         )
