@@ -528,3 +528,12 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   (`real::sub`) to form the steering delta. `begin_native_physics` computes the
   same `extrap_pos` via `real::add`/`real::mul` and passes it to both
   `waypoint_reached` and the steering `dx`/`dy`.
+- Initial waypoint selection (`0x8bfe30` -> `0x8bdbe0` -> `0x8a6e39..0x8a6e56`,
+  native-code on 1.29.2.9231): `0x8bffeb` clears `[pathfinder+0xcd] = 0` before
+  A*, and `0x8bdce4`/`0x8bdcf3`/`0x8be05a`/`0x8be404` set `[pathfinder+0xcd] = 1`
+  when any queried cell is blocked. At route start, `0x8a6e39..0x8a6e56` sets
+  `[agent+0x74] = path.len - 2` (the first adjacent cell waypoint) when
+  `[pathfinder+0xcd] != 0`, and `0` (direct to goal) only when no blocked cell
+  was seen. `route_search_with_blocked` records `saw_blocked` on `Motion` and
+  `begin_native_physics` skips route-start `segment_clear` jumping when
+  `saw_blocked` is true; `0x8a7ac0` still runs on subsequent waypoint pops.

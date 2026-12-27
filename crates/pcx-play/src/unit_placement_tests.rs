@@ -2020,3 +2020,34 @@ fn route_search_prefers_diagonal_steps_on_equal_octile_cost() {
     assert_eq!(path.first(), Some(&[18., 46.]));
     assert_eq!(path.last(), Some(&target));
 }
+
+#[test]
+fn route_search_reports_blocked_cell_flag() {
+    let mut p = placement(
+        Source {
+            install: "synthetic".into(),
+            edition: "test".into(),
+            map: "blocked flag".into(),
+        },
+        10000,
+    );
+    let start = [14., 50.]; // cell (3, 12) on 4u grid
+    let target = [30., 30.]; // cell (7, 7) on 4u grid
+    let a = p.prepare(start, Some(0.), "_", 0.).unwrap();
+    p.commit(id(1), a);
+    let mut work = 10000;
+    let (clear, saw_blocked_clear) = p
+        .route_search_with_blocked(id(1), start, target, 0., 0., &mut work)
+        .unwrap();
+    assert!(matches!(clear, RouteOutcome::Reached(_)));
+    assert!(!saw_blocked_clear);
+
+    // Block cell (4, 11) directly adjacent along the diagonal path.
+    p.grid.pathing.cells[11 * 32 + 4] = p.rules.mask;
+    let mut work = 10000;
+    let (detour, saw_blocked_detour) = p
+        .route_search_with_blocked(id(1), start, target, 0., 0., &mut work)
+        .unwrap();
+    assert!(matches!(detour, RouteOutcome::Reached(_)));
+    assert!(saw_blocked_detour);
+}

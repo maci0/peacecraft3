@@ -95,6 +95,9 @@ struct Motion {
     reach: f32,
     path: Vec<[f32; 2]>,
     budget_partial: bool,
+    /// Mirrors native `[pathfinder+0xcd]` (`0x8a6e39..0x8a6e56`): when A* hit a
+    /// blocked cell, start on the first adjacent waypoint instead of skipping.
+    saw_blocked: bool,
     next: usize,
     base: [f32; 2],
     prefix: f64,
@@ -1014,10 +1017,11 @@ impl ObjectHost {
                 })?;
                 let radius = self.unit_collision_radius(unit, name)?;
                 let mut work = route_work;
-                let path = if activity.pathing_off {
-                    vec![[x, y]]
+                let (path, saw_blocked) = if activity.pathing_off {
+                    (vec![[x, y]], false)
                 } else {
-                    self.unit_placement
+                    let (outcome, saw_blocked) = self
+                        .unit_placement
                         .as_ref()
                         .ok_or_else(|| {
                             self.inner.error(
@@ -1025,14 +1029,23 @@ impl ObjectHost {
                                 Failure::UnitActivity("live placement required".into()),
                             )
                         })?
-                        .route(unit, start, [x, y], radius, &mut work)
-                        .map_err(|e| self.inner.error(name, Failure::UnitActivity(e.to_string())))?
+                        .route_outcome_with_blocked(unit, start, [x, y], radius, 0.0, &mut work)
+                        .map_err(|e| {
+                            self.inner.error(name, Failure::UnitActivity(e.to_string()))
+                        })?;
+                    let path = match outcome {
+                        crate::unit_placement::RouteOutcome::Reached(path)
+                        | crate::unit_placement::RouteOutcome::PartialBudget(path)
+                        | crate::unit_placement::RouteOutcome::Blocked(path) => path,
+                    };
+                    (path, saw_blocked)
                 };
                 Some(Box::new(Motion {
                     goal: [x, y],
                     reach: 0.0,
                     path,
                     budget_partial: false,
+                    saw_blocked,
                     next: 0,
                     base: start,
                     prefix: 0.,
@@ -1800,22 +1813,29 @@ impl ObjectHost {
                     .ok_or_else(|| fail("accepted position required"))?;
                 let radius = record.collision_radius.map_err(fail)?;
                 let mut work = route_work;
-                let (path, budget_partial) = if activity.pathing_off {
+                let (path, budget_partial, saw_blocked) = if activity.pathing_off {
                     (
                         vec![crate::unit_placement::approach_point(start, target, reach)],
                         false,
+                        false,
                     )
                 } else {
-                    match self
+                    let (outcome, saw_blocked) = self
                         .unit_placement
                         .as_ref()
                         .ok_or_else(|| fail("live placement required"))?
-                        .route_outcome(unit, start, target, radius, reach, &mut work)
-                        .map_err(|e| self.inner.error(name, Failure::UnitActivity(e.to_string())))?
-                    {
-                        crate::unit_placement::RouteOutcome::PartialBudget(path) => (path, true),
+                        .route_outcome_with_blocked(unit, start, target, radius, reach, &mut work)
+                        .map_err(|e| {
+                            self.inner.error(name, Failure::UnitActivity(e.to_string()))
+                        })?;
+                    match outcome {
+                        crate::unit_placement::RouteOutcome::PartialBudget(path) => {
+                            (path, true, saw_blocked)
+                        }
                         crate::unit_placement::RouteOutcome::Reached(path)
-                        | crate::unit_placement::RouteOutcome::Blocked(path) => (path, false),
+                        | crate::unit_placement::RouteOutcome::Blocked(path) => {
+                            (path, false, saw_blocked)
+                        }
                     }
                 };
                 let target_distance =
@@ -1830,6 +1850,7 @@ impl ObjectHost {
                     reach,
                     path,
                     budget_partial,
+                    saw_blocked,
                     next: 0,
                     base: start,
                     prefix: 0.,
@@ -2036,6 +2057,7 @@ impl ObjectHost {
             reach: 0.0,
             path: Vec::new(),
             budget_partial: false,
+            saw_blocked: false,
             next: 0,
             base: position,
             prefix: 0.0,
@@ -2603,7 +2625,7 @@ impl ObjectHost {
         // shortcut: zero-progress searches restart; retain request-owned search state
         // when progress under repeatedly insufficient allowances is required.
         let path = if construction && defer_exhaustion {
-            placement.route_outcome_streaming(
+            placement.route_outcome_streaming_with_blocked(
                 unit,
                 from,
                 motion.goal,
@@ -2612,15 +2634,25 @@ impl ObjectHost {
                 &mut budget,
             )
         } else {
-            placement.route_outcome(unit, from, motion.goal, radius, motion.reach, &mut budget)
+            placement.route_outcome_with_blocked(
+                unit,
+                from,
+                motion.goal,
+                radius,
+                motion.reach,
+                &mut budget,
+            )
         };
         *work -= allowance - budget;
-        let (path, budget_partial) = match path {
-            Ok(crate::unit_placement::RouteOutcome::PartialBudget(path)) => (path, true),
-            Ok(
+        let (path, budget_partial, saw_blocked) = match path {
+            Ok((crate::unit_placement::RouteOutcome::PartialBudget(path), saw_blocked)) => {
+                (path, true, saw_blocked)
+            }
+            Ok((
                 crate::unit_placement::RouteOutcome::Reached(path)
                 | crate::unit_placement::RouteOutcome::Blocked(path),
-            ) => (path, false),
+                saw_blocked,
+            )) => (path, false, saw_blocked),
             Err(error) if defer_exhaustion && error.work_exhausted() => return Ok(true),
             Err(error) => {
                 return Err(self
@@ -2654,6 +2686,7 @@ impl ObjectHost {
         }
         motion.path = path;
         motion.budget_partial = budget_partial;
+        motion.saw_blocked = saw_blocked;
         motion.next = 0;
         motion.base = from;
         motion.prefix = 0.;

@@ -1162,8 +1162,14 @@ impl ObjectHost {
                     // path to the farthest clear waypoint (stopping before the first blocked
                     // segment). This keeps the final waypoint intact so `reach > 0.0` approaches
                     // still walk all the way into `goal_rem <= reach`.
-                    let needs_segment_pick =
-                        advanced || (next_motion.next == 0 && next_motion.base == from);
+                    // Native `0x8a6e39..0x8a6e56` starts at `wp1` (`path.len - 2`) when
+                    // `0x8bd560` hit any blocked cell (`[pathfinder+0xcd] != 0`, set by
+                    // `0x8bdce4`/`0x8bdcf3`/`0x8be05a`/`0x8be404`), and only skips straight to
+                    // `path[0]` at route start when `[pathfinder+0xcd] == 0`.
+                    let needs_segment_pick = advanced
+                        || (!next_motion.saw_blocked
+                            && next_motion.next == 0
+                            && next_motion.base == from);
                     if needs_segment_pick
                         && next_motion.next + 1 < next_motion.path.len()
                         && let Some(placement) = self.unit_placement.as_ref()

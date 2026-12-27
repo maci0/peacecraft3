@@ -2483,6 +2483,23 @@ impl Placement {
         reach: f32,
         work: &mut usize,
     ) -> Result<RouteOutcome, Error> {
+        Ok(self
+            .route_outcome_with_blocked(unit, start, target, radius, reach, work)?
+            .0)
+    }
+
+    /// Like [`route_outcome`], also returning whether A* encountered any blocked
+    /// cell (matching native `0x8bfe30` clearing `[pathfinder+0xcd]` at `0x8bffeb`
+    /// and `0x8bdbe0`/`0x8be05a`/`0x8be404` setting it to `1` on blockage).
+    pub(crate) fn route_outcome_with_blocked(
+        &self,
+        unit: HandleId,
+        start: [f32; 2],
+        target: [f32; 2],
+        radius: f32,
+        reach: f32,
+        work: &mut usize,
+    ) -> Result<(RouteOutcome, bool), Error> {
         if !reach.is_finite() || reach < 0.0 {
             return Err(fail("invalid route reach"));
         }
@@ -2499,12 +2516,12 @@ impl Placement {
             path.try_reserve_exact(1)
                 .map_err(|_| fail("route storage"))?;
             path.push(approach);
-            return Ok(RouteOutcome::Reached(path));
+            return Ok((RouteOutcome::Reached(path), false));
         }
-        self.route_search(unit, start, target, radius, reach, work)
+        self.route_search_with_blocked(unit, start, target, radius, reach, work)
     }
 
-    pub(crate) fn route_outcome_streaming(
+    pub(crate) fn route_outcome_streaming_with_blocked(
         &self,
         unit: HandleId,
         start: [f32; 2],
@@ -2512,7 +2529,7 @@ impl Placement {
         radius: f32,
         reach: f32,
         work: &mut usize,
-    ) -> Result<RouteOutcome, Error> {
+    ) -> Result<(RouteOutcome, bool), Error> {
         if !reach.is_finite() || reach < 0.0 {
             return Err(fail("invalid route reach"));
         }
@@ -2529,11 +2546,12 @@ impl Placement {
             path.try_reserve_exact(1)
                 .map_err(|_| fail("route storage"))?;
             path.push(approach);
-            return Ok(RouteOutcome::Reached(path));
+            return Ok((RouteOutcome::Reached(path), false));
         }
-        self.route_search(unit, start, target, radius, reach, work)
+        self.route_search_with_blocked(unit, start, target, radius, reach, work)
     }
 
+    #[cfg(test)]
     fn route_search(
         &self,
         unit: HandleId,
@@ -2543,6 +2561,20 @@ impl Placement {
         reach: f32,
         work: &mut usize,
     ) -> Result<RouteOutcome, Error> {
+        Ok(self
+            .route_search_with_blocked(unit, start, target, radius, reach, work)?
+            .0)
+    }
+
+    fn route_search_with_blocked(
+        &self,
+        unit: HandleId,
+        start: [f32; 2],
+        target: [f32; 2],
+        radius: f32,
+        reach: f32,
+        work: &mut usize,
+    ) -> Result<(RouteOutcome, bool), Error> {
         use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
         #[derive(PartialEq)]
         struct Open {
@@ -2586,7 +2618,11 @@ impl Placement {
         if !charge(work) {
             return Err(work_exhausted("movement route work exhausted"));
         }
+        let mut saw_blocked = false;
         let target_clear = reach == 0.0 && self.prepare_motion(unit, target, radius)?.is_some();
+        if reach == 0.0 && !target_clear {
+            saw_blocked = true;
+        }
         let start_cell = self.cell(start)?;
         let target_cell = self.cell(target)?;
         let index = |p: [i32; 2]| {
@@ -2743,6 +2779,7 @@ impl Placement {
                         break 'search;
                     }
                     if self.prepare_motion(unit, centre(p), radius)?.is_none() {
+                        saw_blocked = true;
                         continue;
                     }
                     if dx != 0 && dy != 0 {
@@ -2754,6 +2791,7 @@ impl Placement {
                             .prepare_motion(unit, centre([p[0], point[1]]), radius)?
                             .is_none()
                         {
+                            saw_blocked = true;
                             continue;
                         }
                         if !charge(work) {
@@ -2764,6 +2802,7 @@ impl Placement {
                             .prepare_motion(unit, centre([point[0], p[1]]), radius)?
                             .is_none()
                         {
+                            saw_blocked = true;
                             continue;
                         }
                     }
@@ -2802,13 +2841,14 @@ impl Placement {
                 path.push(start);
             }
         }
-        Ok(if arrived {
+        let outcome = if arrived {
             RouteOutcome::Reached(path)
         } else if exhausted {
             RouteOutcome::PartialBudget(path)
         } else {
             RouteOutcome::Blocked(path)
-        })
+        };
+        Ok((outcome, saw_blocked))
     }
 
     pub(crate) fn commit(&mut self, unit: HandleId, prepared: Prepared) {
