@@ -1728,6 +1728,51 @@ impl ObjectHost {
         self.inner.symbolic_handle("race", race_id, NAME)
     }
 
+    /// `GetUnitName` (`0x497960` -> `0x6935a0` -> `0x5c6b50`).
+    /// Null or removed unit yields `null`; `TRIGSTR_` values resolve via the map string table.
+    pub(super) fn unit_name_native(
+        &self,
+        name: &str,
+        args: &[Value],
+        strings: Option<&pcx_script::text::NativeStringLookup<'_>>,
+    ) -> Option<Result<Value, String>> {
+        if name != "GetUnitName"
+            || self.units.is_none()
+            || self.inner.program.natives().get(name).is_none()
+        {
+            return None;
+        }
+        Some((|| {
+            let definition = match args {
+                [Value::Null] => return Ok(Value::Null),
+                [Value::Handle(unit)] => match self
+                    .inner
+                    .entry(*unit)
+                    .map_err(|e| self.inner.error(name, e.failure).to_string())?
+                {
+                    Entry::Unit { record } => &record.definition,
+                    Entry::RemovedUnit { .. } => return Ok(Value::Null),
+                    _ => return Err(self.inner.error(name, Failure::WrongFamily).to_string()),
+                },
+                _ => {
+                    return Err(self
+                        .inner
+                        .error(
+                            name,
+                            Failure::UnitState(
+                                "arguments do not match the unit native declaration",
+                            ),
+                        )
+                        .to_string());
+                }
+            };
+            let raw = crate::script_numeric::unit_race_table::unit_profile_name(definition)
+                .map_err(|msg| self.inner.error(name, Failure::UnitState(msg)).to_string())?;
+            pcx_script::text::native_map_bytes(raw, strings)
+                .map(|bytes| Value::Str(bytes.into_owned().into()))
+        })())
+    }
+
     /// The current player identity on the same admitted unit.
     fn owning_player(&self, args: &[Value]) -> Result<Value, Error> {
         if matches!(args, [Value::Null]) {

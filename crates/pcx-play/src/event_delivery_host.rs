@@ -31,6 +31,10 @@ pub struct EventSubject {
     pub spell_target: Option<HandleId>,
     pub spell_ability: Option<i32>,
     pub issued_order: Option<i32>,
+    /// Research rawcode when a research event fired (`GetResearched`).
+    pub researched: Option<i32>,
+    /// Reviving hero handle when a hero revive event fired (`GetRevivingUnit`).
+    pub reviving: Option<HandleId>,
     pub autocast: Option<(HandleId, u64)>,
     pub mirror: Option<super::unit_mirror_image::MirrorEventContext>,
     pub slow: Option<super::unit_curse::slow::Context>,
@@ -104,7 +108,7 @@ struct DeliveryContext {
     active: bool,
 }
 
-const RESPONSES: [&str; 36] = [
+const RESPONSES: [&str; 38] = [
     "GetConstructingStructure",
     "GetConstructedStructure",
     "GetCancelledStructure",
@@ -122,6 +126,8 @@ const RESPONSES: [&str; 36] = [
     "GetOrderedUnit",
     "GetChangingUnit",
     "GetChangingUnitPrevOwner",
+    "GetResearched",
+    "GetRevivingUnit",
     "GetSpellAbilityUnit",
     "GetTriggerUnit",
     "GetSellingUnit",
@@ -646,6 +652,18 @@ impl ObjectHost {
             })();
             return Some(result);
         }
+        if name == "GetResearched" {
+            let result = (|| {
+                Self::contract(&self.inner, name, &[], "integer", true, None)?;
+                if let Ok((source, _)) = self.unit_declaration()
+                    && native.source != source
+                {
+                    return Err(self.inner.error(name, Failure::Source));
+                }
+                Ok(Value::Int(subject.researched.unwrap_or(0)))
+            })();
+            return Some(result);
+        }
         if name == "GetSpellAbilityId" {
             return Some(Ok(Value::Int(subject.spell_ability.unwrap_or(0))));
         }
@@ -723,7 +741,7 @@ impl ObjectHost {
         }
         if matches!(
             name,
-            "GetOrderedUnit" | "GetChangingUnit" | "GetChangingUnitPrevOwner"
+            "GetOrderedUnit" | "GetChangingUnit" | "GetChangingUnitPrevOwner" | "GetRevivingUnit"
         ) {
             let result_ty = if name == "GetChangingUnitPrevOwner" {
                 "player"
@@ -751,6 +769,7 @@ impl ObjectHost {
                 .then_some(subject.unit)
                 .flatten(),
             "GetChangingUnitPrevOwner" => subject.prev_owner,
+            "GetRevivingUnit" => subject.reviving,
             "GetTrainedUnit" => subject.trained,
             "GetLevelingUnit" => matches!(subject.hero, Some(HeroEvent::Level))
                 .then_some(subject.unit)

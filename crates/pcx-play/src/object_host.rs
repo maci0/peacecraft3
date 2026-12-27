@@ -1371,6 +1371,9 @@ impl ObjectHost {
         if let Some(result) = self.localized_query_native(name, args, strings) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.unit_name_native(name, args, strings) {
+            return result;
+        }
         if let Some(result) = self.game_pause_native(name, args) {
             return result.map_err(|e| e.to_string());
         }

@@ -193,6 +193,35 @@ pub(crate) fn unit_data_race(definition: &Definition) -> Result<Option<&str>, &'
     }
 }
 
+/// Read `Profile` `Name` bytes for `GetUnitName` (`0x497960` -> `0x6935a0` -> `0x5c6b50`).
+/// Missing `Name` is reported explicitly instead of substituting a placeholder string.
+pub(crate) fn unit_profile_name(definition: &Definition) -> Result<&[u8], &'static str> {
+    let mut fields = definition.fields.iter().filter(|(_, field)| {
+        field.metadata.as_ref().is_some_and(|meta| {
+            matches!(
+                &meta.source,
+                FieldSource::Profile { key, index, .. }
+                    if key.eq_ignore_ascii_case("Name") && matches!(index, -1 | 0)
+            )
+        })
+    });
+    let Some((_, field)) = fields.next() else {
+        return Err("missing Profile Name field");
+    };
+    if fields.next().is_some() {
+        return Err("ambiguous Profile Name field");
+    }
+    match field
+        .value
+        .as_ref()
+        .map_err(|_| "malformed Profile Name field")?
+    {
+        FieldValue::Cell(text) => Ok(text.as_bytes()),
+        FieldValue::Override(pcx_objects::Value::Str(bytes)) => Ok(bytes.as_slice()),
+        _ => Err("unsupported Profile Name value kind"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +347,62 @@ mod tests {
                 FieldValue::Override(pcx_objects::Value::Str(b"beta".to_vec()))
             )),
             Ok(Some("beta"))
+        );
+    }
+
+    #[test]
+    fn unit_profile_name_reads_profile_cell_override_and_refuses_missing() {
+        let empty = Definition {
+            kind: ObjectKind::Unit,
+            rawcode: *b"hfoo",
+            base_rawcode: "hfoo".into(),
+            fields: BTreeMap::new(),
+            modifications: Vec::new(),
+        };
+        assert!(unit_profile_name(&empty).is_err());
+
+        let profile_def = |value: FieldValue| {
+            let mut fields = BTreeMap::new();
+            let fourcc = *b"unam";
+            fields.insert(
+                fourcc,
+                ObjectField {
+                    metadata: Some(FieldDef {
+                        fourcc,
+                        from: SlkId::UnitMetaData,
+                        slk: "Profile".into(),
+                        field: "Name".into(),
+                        index: -1,
+                        kind: FieldKind::Token,
+                        declared: "string".into(),
+                        category: "text".into(),
+                        source: FieldSource::Profile {
+                            key: "Name".into(),
+                            index: -1,
+                            slots: 1,
+                        },
+                        measured: true,
+                    }),
+                    value: Ok(value),
+                },
+            );
+            Definition {
+                kind: ObjectKind::Unit,
+                rawcode: *b"hfoo",
+                base_rawcode: "hfoo".into(),
+                fields,
+                modifications: Vec::new(),
+            }
+        };
+        assert_eq!(
+            unit_profile_name(&profile_def(FieldValue::Cell("Footman".into()))),
+            Ok(b"Footman".as_slice())
+        );
+        assert_eq!(
+            unit_profile_name(&profile_def(FieldValue::Override(pcx_objects::Value::Str(
+                b"TRIGSTR_42".to_vec()
+            )))),
+            Ok(b"TRIGSTR_42".as_slice())
         );
     }
 }
