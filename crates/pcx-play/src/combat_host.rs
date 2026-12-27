@@ -1253,6 +1253,7 @@ impl ObjectHost {
             None => (None, None),
         };
         let (_, hero_armor, armor_bonus) = Self::held_combat_bonus(&natural, &full, held_armor);
+        let armor_bonus = armor_bonus + self.aura_armor_bonus(unit);
         let armor = base_armor + hero_armor;
         if !armor.is_finite() || !armor_bonus.is_finite() {
             return Err(self.inner.error(
