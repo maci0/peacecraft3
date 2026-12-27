@@ -37,6 +37,7 @@ native UnitAddItemToSlotById takes unit whichUnit, integer itemId, integer itemS
 native UnitRemoveItem takes unit u, item i returns nothing
 native UnitUseItem takes unit whichUnit, item whichItem returns boolean
 native UnitUseItemTarget takes unit whichUnit, item whichItem, widget target returns boolean
+native UnitUseItemPoint takes unit whichUnit, item whichItem, real x, real y returns boolean
 native GetItemCharges takes item whichItem returns integer
 native SetItemCharges takes item whichItem, integer count returns nothing
 native UnitHasItem takes unit u, item i returns boolean
@@ -4731,6 +4732,91 @@ fn removed_hero_reads_zero_because_the_native_handle_gate_fails() {
     h.native("RemoveUnit", &[Value::Handle(hero)]).unwrap();
     assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, true), Ok(0));
     assert_eq!(hero_attribute(&mut h, "GetHeroInt", hero, false), Ok(0));
+}
+
+#[test]
+fn unit_use_item_point_guards_handles_pause_ownership_and_coordinates() {
+    let Fixture { mut h, hero, .. } = open();
+    let potion = item(&mut h, b"phea", 0.0);
+    // Unheld item returns false.
+    assert_eq!(
+        h.native(
+            "UnitUseItemPoint",
+            &[
+                Value::Handle(hero),
+                Value::Handle(potion),
+                Value::Real(16.0),
+                Value::Real(32.0),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(add(&mut h, hero, potion), Ok(Value::Bool(true)));
+    // Null unit/item returns false.
+    assert_eq!(
+        h.native(
+            "UnitUseItemPoint",
+            &[
+                Value::Null,
+                Value::Handle(potion),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(
+        h.native(
+            "UnitUseItemPoint",
+            &[
+                Value::Handle(hero),
+                Value::Null,
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
+    // Valid held call returns false until point-targeted item ability effects are decoded.
+    assert_eq!(
+        h.native(
+            "UnitUseItemPoint",
+            &[
+                Value::Handle(hero),
+                Value::Handle(potion),
+                Value::Real(16.0),
+                Value::Real(32.0),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
+    // Non-finite coordinates refuse explicitly.
+    assert!(
+        h.native(
+            "UnitUseItemPoint",
+            &[
+                Value::Handle(hero),
+                Value::Handle(potion),
+                Value::Real(f32::NAN),
+                Value::Real(0.0),
+            ],
+        )
+        .is_err()
+    );
+    // Removed unit returns false.
+    h.native("RemoveUnit", &[Value::Handle(hero)]).unwrap();
+    assert_eq!(
+        h.native(
+            "UnitUseItemPoint",
+            &[
+                Value::Handle(hero),
+                Value::Handle(potion),
+                Value::Real(16.0),
+                Value::Real(32.0),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
 }
 
 #[test]

@@ -165,6 +165,8 @@ impl ObjectHost {
             "IssuePointOrderLoc",
             "IssueTargetOrder",
             "IssueTargetOrderById",
+            // inventory_host.rs
+            "UnitUseItemPoint",
             // item_host.rs
             "IsItemVisible",
             "SetItemPosition",
@@ -319,6 +321,20 @@ impl ObjectHost {
             "SetGameDifficulty",
             "SetGameSpeed",
             "VersionGet",
+            // text_tag_host.rs
+            "CreateTextTag",
+            "DestroyTextTag",
+            "SetTextTagAge",
+            "SetTextTagColor",
+            "SetTextTagFadepoint",
+            "SetTextTagLifespan",
+            "SetTextTagPermanent",
+            "SetTextTagPos",
+            "SetTextTagPosUnit",
+            "SetTextTagSuspended",
+            "SetTextTagText",
+            "SetTextTagVelocity",
+            "SetTextTagVisibility",
             // time_of_day_host.rs
             "GetTimeOfDayScale",
             "SetTimeOfDayScale",

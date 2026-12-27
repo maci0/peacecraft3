@@ -8,6 +8,7 @@ use std::sync::Arc;
 const COMMON: &str = "type agent extends handle
 type timer extends agent
 type timerdialog extends agent
+type texttag extends handle
 type widget extends agent
 type unit extends widget
 type location extends agent
@@ -31,6 +32,19 @@ native TimerDialogSetSpeed takes timerdialog d, real speed returns nothing
 native TimerDialogDisplay takes timerdialog d, boolean display returns nothing
 native IsTimerDialogDisplayed takes timerdialog d returns boolean
 native TimerDialogSetRealTimeRemaining takes timerdialog d, real time returns nothing
+native CreateTextTag takes nothing returns texttag
+native DestroyTextTag takes texttag t returns nothing
+native SetTextTagAge takes texttag t, real age returns nothing
+native SetTextTagColor takes texttag t, integer red, integer green, integer blue, integer alpha returns nothing
+native SetTextTagFadepoint takes texttag t, real fadepoint returns nothing
+native SetTextTagLifespan takes texttag t, real lifespan returns nothing
+native SetTextTagPermanent takes texttag t, boolean flag returns nothing
+native SetTextTagPos takes texttag t, real x, real y, real heightOffset returns nothing
+native SetTextTagPosUnit takes texttag t, unit whichUnit, real heightOffset returns nothing
+native SetTextTagSuspended takes texttag t, boolean flag returns nothing
+native SetTextTagText takes texttag t, string s, real height returns nothing
+native SetTextTagVelocity takes texttag t, real xvel, real yvel returns nothing
+native SetTextTagVisibility takes texttag t, boolean flag returns nothing
 native DestroyTimer takes timer t returns nothing
 native TimerStart takes timer t, real timeout, boolean periodic, code handler returns nothing
 native TimerGetElapsed takes timer t returns real
@@ -693,4 +707,93 @@ fn native_string_timer_titles_and_cinematic_fields_use_distinct_lookups() {
     let scene = h.cinematic_scene().unwrap();
     assert_eq!(scene.speaker, "TRIGSTR_23");
     assert_eq!(scene.text, "^^x^^");
+}
+
+#[test]
+fn text_tags_retain_state_pack_low_bytes_and_ignore_null_or_destroyed_tags() {
+    let mut h = host();
+    let tag = h.native("CreateTextTag", &[]).unwrap();
+    let Value::Handle(id) = tag else {
+        panic!("texttag handle");
+    };
+    let call = |h: &mut ObjectHost, name: &str, tail: &[Value]| {
+        let mut args = vec![tag.clone()];
+        args.extend_from_slice(tail);
+        h.native(name, &args)
+    };
+    assert_eq!(h.text_tags().count(), 1);
+    call(&mut h, "SetTextTagAge", &[Value::Real(0.25)]).unwrap();
+    call(
+        &mut h,
+        "SetTextTagColor",
+        &[
+            Value::Int(0x1ff),
+            Value::Int(0x280),
+            Value::Int(-1),
+            Value::Int(0x100),
+        ],
+    )
+    .unwrap();
+    call(&mut h, "SetTextTagFadepoint", &[Value::Real(1.5)]).unwrap();
+    call(&mut h, "SetTextTagLifespan", &[Value::Real(3.0)]).unwrap();
+    call(&mut h, "SetTextTagPermanent", &[Value::Bool(false)]).unwrap();
+    call(
+        &mut h,
+        "SetTextTagPos",
+        &[Value::Real(10.0), Value::Real(-20.0), Value::Real(50.0)],
+    )
+    .unwrap();
+    call(&mut h, "SetTextTagSuspended", &[Value::Bool(true)]).unwrap();
+    let lookup = |id| Ok(Some(if id == 9 { "Bonus +1" } else { "other" }.into()));
+    h.native_with_strings(
+        "SetTextTagText",
+        &[
+            tag.clone(),
+            Value::Str("TRIGSTR_9".into()),
+            Value::Real(0.023),
+        ],
+        &lookup,
+    )
+    .unwrap();
+    call(
+        &mut h,
+        "SetTextTagVelocity",
+        &[Value::Real(0.0), Value::Real(0.03)],
+    )
+    .unwrap();
+    call(&mut h, "SetTextTagVisibility", &[Value::Bool(false)]).unwrap();
+    // Null unit anchor is a no-op and preserves the world position.
+    call(
+        &mut h,
+        "SetTextTagPosUnit",
+        &[Value::Null, Value::Real(25.0)],
+    )
+    .unwrap();
+    let (live_id, state) = h.text_tags().next().unwrap();
+    assert_eq!(live_id, id);
+    assert_eq!(state.age, Some(0.25));
+    assert_eq!(state.color, Some([0xff, 0x80, 0xff, 0x00]));
+    assert_eq!(state.fadepoint, Some(1.5));
+    assert_eq!(state.lifespan, Some(3.0));
+    assert_eq!(state.permanent, Some(false));
+    assert_eq!(state.pos, Some([10.0, -20.0, 50.0]));
+    assert_eq!(state.unit_anchor, None);
+    assert_eq!(state.suspended, Some(true));
+    assert_eq!(
+        state.text.as_ref().and_then(|s| s.as_utf8().ok()),
+        Some("Bonus +1")
+    );
+    assert_eq!(state.height, Some(0.023));
+    assert_eq!(state.velocity, Some([0.0, 0.03]));
+    assert_eq!(state.visible, Some(false));
+    // Non-finite real arguments refuse explicitly.
+    assert!(call(&mut h, "SetTextTagAge", &[Value::Real(f32::NAN)]).is_err());
+    // Null and destroyed tags are silent no-ops.
+    h.native("SetTextTagVisibility", &[Value::Null, Value::Bool(true)])
+        .unwrap();
+    h.native("DestroyTextTag", &[Value::Null]).unwrap();
+    call(&mut h, "DestroyTextTag", &[]).unwrap();
+    assert_eq!(h.text_tags().count(), 0);
+    call(&mut h, "DestroyTextTag", &[]).unwrap();
+    call(&mut h, "SetTextTagAge", &[Value::Real(1.0)]).unwrap();
 }

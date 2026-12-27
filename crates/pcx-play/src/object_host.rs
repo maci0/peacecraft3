@@ -1335,6 +1335,9 @@ impl ObjectHost {
         if let Some(result) = self.timer_dialog_native(name, args, strings) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.text_tag_native(name, args, strings) {
+            return result.map_err(|e| e.to_string());
+        }
         if let Some(result) = self.effect_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
@@ -1930,6 +1933,10 @@ mod time_of_day;
 #[path = "timer_dialog_host.rs"]
 mod timer_dialogs;
 pub use timer_dialogs::TimerDialog;
+
+#[path = "text_tag_host.rs"]
+mod text_tags;
+pub use text_tags::TextTag;
 
 #[path = "effect_host.rs"]
 mod effects;

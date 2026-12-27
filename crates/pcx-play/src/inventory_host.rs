@@ -128,6 +128,12 @@ const CALLS: &[(&str, &[&str], &str, bool)] = &[
         "boolean",
         false,
     ),
+    (
+        "UnitUseItemPoint",
+        &["unit", "item", "real", "real"],
+        "boolean",
+        false,
+    ),
 ];
 fn gap(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
@@ -1900,6 +1906,48 @@ impl ObjectHost {
         Ok((owner, plan))
     }
 
+    /// `UnitUseItemPoint` (`0x4af9b0`): guards unit liveness/pause (`0x67ec60`), item liveness/
+    /// ownership (`0x694150`), finite coordinates, and `use_items` policy. Point-targeted item
+    /// ability effects are not yet decoded, so valid calls return `false`.
+    fn unit_use_item_point(&self, args: &[Value]) -> Result<Value, Error> {
+        let name = "UnitUseItemPoint";
+        let [unit, item, Value::Real(x), Value::Real(y)] = args else {
+            return Err(self.inner.error(name, Failure::Signature));
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return Err(self
+                .inner
+                .error(name, Failure::ItemUse("finite coordinates required".into())));
+        }
+        let unit = match unit {
+            Value::Null => return Ok(Value::Bool(false)),
+            Value::Handle(id) => *id,
+            _ => return Err(self.inner.error(name, Failure::WrongFamily)),
+        };
+        match self.inner.entry(unit)? {
+            Entry::RemovedUnit { .. } => return Ok(Value::Bool(false)),
+            Entry::Unit { .. } => {}
+            _ => return Err(self.inner.error(name, Failure::WrongFamily)),
+        }
+        if self.executed_unit(unit)?.paused_since.is_some() {
+            return Ok(Value::Bool(false));
+        }
+        let item = match item {
+            Value::Null => return Ok(Value::Bool(false)),
+            Value::Handle(id) => *id,
+            _ => return Err(self.inner.error(name, Failure::WrongFamily)),
+        };
+        let Some(record) = self.live_item(item)? else {
+            return Ok(Value::Bool(false));
+        };
+        if record.held_by.map(|(owner, _)| owner) != Some(unit)
+            || !self.inventory_policy(unit)?.use_items
+        {
+            return Ok(Value::Bool(false));
+        }
+        Ok(Value::Bool(false))
+    }
+
     fn inventory_call(&mut self, name: &str, args: &[Value]) -> Result<Value, Error> {
         let fail = || self.inner.error(name, Failure::Signature);
         let spec = CALLS.iter().find(|c| c.0 == name).ok_or_else(fail)?;
@@ -1908,6 +1956,7 @@ impl ObjectHost {
                 "unit" | "item" | "widget" => !matches!(value, Value::Handle(_) | Value::Null),
                 "integer" => !matches!(value, Value::Int(_)),
                 "boolean" => !matches!(value, Value::Bool(_)),
+                "real" => !matches!(value, Value::Real(_)),
                 _ => true,
             })
         {
@@ -1915,6 +1964,9 @@ impl ObjectHost {
         }
         if matches!(name, "UnitUseItem" | "UnitUseItemTarget") {
             return self.unit_use_item(name, args);
+        }
+        if name == "UnitUseItemPoint" {
+            return self.unit_use_item_point(args);
         }
         let null = || match name {
             "UnitHasItem" | "UnitAddItem" | "UnitAddItemToSlotById" | "IsItemInvulnerable" => {
