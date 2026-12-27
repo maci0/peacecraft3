@@ -1740,6 +1740,8 @@ fn campaign_message_spans_render_and_clear_through_4k() {
             width: 0.5,
             height: 0.25,
             viewport: [0.8, 0.6],
+            shadow_offset: [0.001, -0.001],
+            shadow_colour: 0xff00_0000,
         };
         let root = app
             .world_mut()

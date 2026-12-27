@@ -21,6 +21,8 @@ fn loaded() -> Loaded {
                 width: 0.4,
                 height: 0.06,
                 viewport: [0.8, 0.6],
+                shadow_offset: [0.001, -0.001],
+                shadow_colour: 0xff00_0000,
             },
             height_key: "Synthetic".into(),
             font_key: "SyntheticFont".into(),

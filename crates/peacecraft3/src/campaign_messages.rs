@@ -482,6 +482,15 @@ pub(crate) fn paint(
             font_size: bevy::text::FontSize::Vh(height_vh),
             ..default()
         };
+        let shadow_colour = {
+            let [b, g, r, a] = placement.shadow_colour.to_le_bytes();
+            Color::linear_rgba(
+                f32::from(r) / 255.,
+                f32::from(g) / 255.,
+                f32::from(b) / 255.,
+                f32::from(a) / 255.,
+            )
+        };
         let line = commands
             .spawn((
                 Text::new(""),
@@ -491,6 +500,11 @@ pub(crate) fn paint(
                     bevy::text::Justify::Left,
                     bevy::text::LineBreak::WordBoundary,
                 ),
+                TextShadow {
+                    offset: Vec2::ZERO,
+                    color: shadow_colour,
+                },
+                crate::glue_menu::FrameShadow(Vec2::from(placement.shadow_offset)),
                 // The authored height is the line pitch, as for the other HUD fonts.
                 bevy::text::LineHeight::RelativeToFont(1.0),
                 Pickable::IGNORE,
@@ -589,6 +603,8 @@ mod tests {
                         width: 0.5,
                         height: 0.25,
                         viewport: [0.8, 0.6],
+                        shadow_offset: [0.001, -0.001],
+                        shadow_colour: 0xff00_0000,
                     },
                 )
                 .unwrap();
@@ -617,6 +633,8 @@ mod tests {
                             width: 0.5,
                             height: 0.25,
                             viewport: [0.8, 0.6],
+                            shadow_offset: [0.001, -0.001],
+                            shadow_colour: 0xff00_0000,
                         },
                     )
                     .is_err()
@@ -642,6 +660,8 @@ mod tests {
                             width: 0.5,
                             height: 0.25,
                             viewport: [0., 0.6],
+                            shadow_offset: [0.001, -0.001],
+                            shadow_colour: 0xff00_0000,
                         },
                     )
                     .is_err()
@@ -903,6 +923,8 @@ mod crlf_tests {
                         width: 0.5,
                         height: 0.25,
                         viewport: [0.8, 0.6],
+                        shadow_offset: [0.001, -0.001],
+                        shadow_colour: 0xff00_0000,
                     },
                 )
                 .unwrap();
