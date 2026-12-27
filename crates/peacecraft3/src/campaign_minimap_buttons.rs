@@ -303,8 +303,8 @@ fn load(
             rect: button.rect,
         });
     }
-    let idle_icon = load_key(&rules.idle.art_key, None)?;
-    let badge_art = load_key(&command.badge.art_key, None)?;
+    let idle_icon = load_key(&rules.idle.art_key, Some(rules.texture_filters))?;
+    let badge_art = load_key(&command.badge.art_key, Some(rules.texture_filters))?;
     let idle_tip = tip(&globals, &rules.idle.tip_key, &rules.idle.desc_key);
     let font_path = skin_file(&skin, &sections, &command.badge.font_key)?;
     let font_bytes = read(reader, &font_path, FONT_BYTES, &mut receipts)?;
