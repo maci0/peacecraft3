@@ -10,6 +10,8 @@
 pub(crate) mod quest_flash;
 #[path = "campaign_resource_bar.rs"]
 mod resource_bar;
+#[path = "campaign_text_tags.rs"]
+pub(crate) mod text_tags;
 #[path = "campaign_time_indicator.rs"]
 pub(crate) mod time_indicator;
 #[path = "campaign_upper_buttons.rs"]
@@ -67,6 +69,7 @@ pub(crate) fn install(app: &mut App) {
     resource_bar::install(app);
     time_indicator::install(app);
     quest_flash::install(app);
+    text_tags::install(app);
     crate::campaign_unit_panel::install(app);
     app.init_resource::<CampaignHud>().add_systems(
         Update,
