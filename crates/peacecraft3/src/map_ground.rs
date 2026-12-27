@@ -889,7 +889,7 @@ fn prepare_water(
     use bevy::{
         asset::RenderAssetUsages,
         mesh::{Indices, PrimitiveTopology},
-        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+        render::render_resource::TextureFormat,
     };
     use pcx_tera::{WaterBudget, WaterData, WaterProfile, WaterSelection};
     let read_error = |path: &str, detail: String| MapGroundError::Read {
@@ -943,7 +943,7 @@ fn prepare_water(
         let asset = reader
             .resolve_bounded(path, read_limit)
             .map_err(|e| read_error(path, e.to_string()))?;
-        let loaded = pcx_gfx::load_image_bounded(&asset.bytes, path, 8 << 20)
+        let loaded = pcx_gfx::load_mipmapped_image_bounded(&asset.bytes, path, 8 << 20)
             .map_err(|e| read_error(path, e.to_string()))?;
         if loaded.width == 0 || loaded.height == 0 {
             return Err(read_error(path, "water frame is empty".into()));
@@ -969,19 +969,11 @@ fn prepare_water(
         use bevy::image::{
             ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor,
         };
-        let mut water_image = Image::new(
-            Extent3d {
-                width: loaded.width,
-                height: loaded.height,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            loaded.rgba,
-            // Campaign scene cameras composite in numeric sRGB working channels
-            // (`CompositingSpace::Srgb`), so keep water texels numeric.
-            TextureFormat::Rgba8Unorm,
-            RenderAssetUsages::default(),
-        );
+        // Campaign scene cameras composite in numeric sRGB working channels
+        // (`CompositingSpace::Srgb`), so keep authored water texels and mip
+        // levels numeric.
+        let mut water_image = pcx_gfx::viewer::rgba_image(&loaded);
+        water_image.texture_descriptor.format = TextureFormat::Rgba8Unorm;
         // Water mesh UVs span tile coordinates `[cx, cy]`, so the sampler must
         // repeat across tiles rather than clamping to the border texel.
         water_image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -1627,6 +1619,65 @@ mod tests {
     }
 
     #[test]
+    fn water_frames_preserve_authored_blp_mipmaps() {
+        let mut frame = vec![0u8; pcx_blp::PALETTE_BASE + 256 * 4];
+        frame[..4].copy_from_slice(b"BLP1");
+        for (offset, value) in [(4, 1u32), (8, 8), (12, 4), (16, 2), (20, 4), (24, 1)] {
+            frame[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut expected = Vec::new();
+        for (level, (count, rgba)) in [
+            (8, [10u8, 40, 120, 200]),
+            (2, [20, 60, 140, 210]),
+            (1, [30, 80, 160, 220]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let palette = pcx_blp::PALETTE_BASE + level * 4;
+            frame[palette..palette + 4].copy_from_slice(&[rgba[2], rgba[1], rgba[0], 0]);
+            let offset = pcx_blp::MIP_BASE + level * 4;
+            let start = frame.len() as u32;
+            frame[offset..offset + 4].copy_from_slice(&start.to_le_bytes());
+            frame[offset + 64..offset + 68].copy_from_slice(&(count as u32 * 2).to_le_bytes());
+            frame.extend(std::iter::repeat_n(level as u8, count));
+            frame.extend(std::iter::repeat_n(rgba[3], count));
+            expected.extend(rgba.repeat(count));
+        }
+        let fixture = FixtureDir::new(
+            "water-mips",
+            &[
+                (
+                    "TerrainArt\\Water.slk",
+                    water_slk(r"ReplaceableTextures\Water\Water", Some("1")),
+                ),
+                ("ReplaceableTextures\\Water\\Water00.blp", frame),
+            ],
+        );
+        let mut meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<WaterMaterial>::default();
+        let (_, _, frames, _) = prepare_water(
+            &terrain(0x40),
+            &fixture.resolver(),
+            1 << 20,
+            None,
+            &mut meshes,
+            &mut images,
+            &mut materials,
+        )
+        .unwrap()
+        .expect("wet terrain yields a water surface");
+        let image = images.get(&frames.frames[0]).unwrap();
+        assert_eq!(
+            image.texture_descriptor.format,
+            bevy::render::render_resource::TextureFormat::Rgba8Unorm
+        );
+        assert_eq!(image.texture_descriptor.mip_level_count, 3);
+        assert_eq!(image.data.as_deref(), Some(expected.as_slice()));
+    }
+
+    #[test]
     fn water_depth_lut_interpolates_shallow_and_deep_ramps_from_source_tables() {
         let slk = concat!(
             "ID;PWXL;N;E\r\n",
@@ -1846,7 +1897,7 @@ mod tests {
                     .resolve_bounded(&path, 8 << 20)
                     .map_err(|e| e.to_string())
                     .and_then(|asset| {
-                        pcx_gfx::load_image_bounded(&asset.bytes, &path, 8 << 20)
+                        pcx_gfx::load_mipmapped_image_bounded(&asset.bytes, &path, 8 << 20)
                             .map(|_| ())
                             .map_err(|e| e.to_string())
                     });
