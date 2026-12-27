@@ -697,6 +697,9 @@ pub(crate) fn label(
             },
             Text::new(""),
             font.clone(),
+            // `TextSpan` requires `LineHeight`, defaulting to `1.2` and
+            // overriding the root `Text`'s `LineHeight`.
+            bevy::text::LineHeight::RelativeToFont(1.0),
             TextColor(color(style.colour)),
             TextLayout::new(
                 match style.justify_h {
@@ -719,6 +722,7 @@ pub(crate) fn label(
             .spawn((
                 TextSpan::new(span.text),
                 font.clone(),
+                bevy::text::LineHeight::RelativeToFont(1.0),
                 TextColor(
                     span.colour
                         .map(color)
@@ -1317,6 +1321,46 @@ mod tests {
                 .entities,
             [button]
         );
+    }
+    #[test]
+    fn label_pins_unit_line_height_on_root_and_spans() {
+        let style = menu_text::TextStyle {
+            font: "MasterFont".into(),
+            height: 0.015,
+            colour: [1., 1., 1., 1.],
+            highlight: [1., 1., 0., 1.],
+            disabled: [0.5, 0.5, 0.5, 1.],
+            shadow_colour: [0., 0., 0., 1.],
+            shadow_offset: [0., 0.],
+            justify_h: menu_text::JustifyH::Left,
+            justify_v: menu_text::JustifyV::Top,
+            fixed_size: false,
+        };
+        let mut world = World::new();
+        let parent = world.spawn_empty().id();
+        let font = Handle::<Font>::default();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let root = label(
+            &mut Commands::new(&mut queue, &world),
+            parent,
+            "Choose |cffff0000one|r",
+            &style,
+            &font,
+        )
+        .unwrap();
+        queue.apply(&mut world);
+        assert_eq!(
+            world.get::<bevy::text::LineHeight>(root),
+            Some(&bevy::text::LineHeight::RelativeToFont(1.0))
+        );
+        let children = world.get::<Children>(root).unwrap();
+        assert!(!children.is_empty());
+        for child in children.iter() {
+            assert_eq!(
+                world.get::<bevy::text::LineHeight>(child),
+                Some(&bevy::text::LineHeight::RelativeToFont(1.0))
+            );
+        }
     }
     #[test]
     fn formatting_only_caption_has_no_text_to_shape() {
