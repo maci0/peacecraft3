@@ -725,6 +725,83 @@ class TickCompareTests(unittest.TestCase):
             self.assertIn('First Divergence (tick 1)', html_out)
             self.assertIn('Hart@p0[0]', html_out)
 
+    def test_order_family_bucketing_for_harvest_unroot_and_patrol(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            root = Path(tmp)
+            def make_unit(raw, owner, order):
+                return {'rawcode': raw, 'owner': owner, 'x': 0.0, 'y': 0.0, 'face': 0.0, 'life': 100.0, 'max_life': 100.0, 'mana': 0.0, 'max_mana': 0.0, 'order': order, 'paused': False, 'hidden': False}
+            left_doc = {
+                'schema': 'wc3-tick-snapshot-v1',
+                'provenance': {'label': 'orig'},
+                'header': {'seed': 17},
+                'ticks': [
+                    {'tick': 0, 'state': {'units': [
+                        make_unit('hpea', 9, 852018),
+                        make_unit('hpea', 9, 852021),
+                        make_unit('opeo', 0, 852022),
+                        make_unit('etol', 1, 852166),
+                        make_unit('hkni', 1, 851991),
+                        make_unit('hfoo', 1, 851983),
+                    ]}},
+                    {'tick': 1, 'state': {'units': [
+                        make_unit('hpea', 9, 852018),
+                        make_unit('hpea', 9, 852021),
+                        make_unit('opeo', 0, 852022),
+                        make_unit('etol', 1, 852165),
+                        make_unit('hkni', 1, 851991),
+                        make_unit('hfoo', 1, 851983),
+                    ]}},
+                ],
+            }
+            right_doc = {
+                'schema': 'wc3-tick-snapshot-v1',
+                'provenance': {'label': 'pc3'},
+                'header': {'seed': 17},
+                'ticks': [
+                    {'tick': 0, 'state': {'units': [
+                        make_unit('hpea', 9, 0),
+                        make_unit('hpea', 9, 0),
+                        make_unit('opeo', 0, 0),
+                        make_unit('etol', 1, 0),
+                        make_unit('hkni', 1, 851990),
+                        make_unit('hfoo', 1, 0),
+                    ]}},
+                    {'tick': 1, 'state': {'units': [
+                        make_unit('hpea', 9, 0),
+                        make_unit('hpea', 9, 0),
+                        make_unit('opeo', 0, 0),
+                        make_unit('etol', 1, 0),
+                        make_unit('hkni', 1, 851990),
+                        make_unit('hfoo', 1, 851983),
+                    ]}},
+                ],
+            }
+            left = root / 'left.json'
+            right = root / 'right.json'
+            left.write_text(json.dumps(left_doc))
+            right.write_text(json.dumps(right_doc))
+
+            out_json = root / 'cmp-json'
+            res = self.invoke('tick-compare', '--left', str(left), '--right', str(right), '--output', str(out_json))
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertFalse(res.stderr)
+            ds = json.loads(res.stdout)['divergence_summary']
+            self.assertEqual(ds['by_category']['orders'], 11)
+            self.assertEqual(ds['by_order_family'], {'harvest': 6, 'other': 1, 'patrol': 2, 'unroot': 2})
+            self.assertEqual(ds['earliest_by_order_family']['harvest']['entity'], 'hpea@p9[0]')
+            self.assertEqual(ds['earliest_by_order_family']['unroot']['entity'], 'etol@p1[3]')
+            self.assertEqual(ds['earliest_by_order_family']['patrol']['entity'], 'hkni@p1[4]')
+            self.assertEqual(ds['earliest_by_order_family']['other']['entity'], 'hfoo@p1[5]')
+            html_out = (out_json / 'index.html').read_text()
+            self.assertIn('order.harvest: 6', html_out)
+            self.assertIn('order.unroot: 2', html_out)
+            self.assertIn('order.patrol: 2', html_out)
+
+            out_txt = root / 'cmp-txt'
+            res_txt = self.invoke('--format', 'text', 'tick-compare', '--left', str(left), '--right', str(right), '--output', str(out_txt))
+            self.assertEqual(res_txt.returncode, 1, res_txt.stderr)
+            self.assertIn('order_families: harvest=6 other=1 patrol=2 unroot=2', res_txt.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

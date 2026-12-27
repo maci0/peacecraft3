@@ -101,6 +101,25 @@ def _diff_values(field, left, right, out):
         out.append({'field': field, 'left': _format_scalar(left), 'right': _format_scalar(right)})
 
 
+KNOWN_ORDER_FAMILIES = {
+    852018: 'harvest',  # 0xd0032 harvest
+    852021: 'harvest',  # 0xd0035 autoharvestgold
+    852022: 'harvest',  # 0xd0036 autoharvestlumber
+    852165: 'unroot',   # 0xd00c5 root
+    852166: 'unroot',   # 0xd00c6 unroot
+    851990: 'patrol',   # 0xd0016 patrol
+    851991: 'patrol',   # 0xd0017 patrol active-leg sub-order
+}
+
+
+def _classify_order_family(left_text, right_text):
+    for text in (left_text, right_text):
+        num = _parse_numeric_scalar(text)
+        if type(num) is int and num in KNOWN_ORDER_FAMILIES:
+            return KNOWN_ORDER_FAMILIES[num]
+    return 'other'
+
+
 def _classify_field(field):
     lower = field.lower()
     leaf = lower.rsplit('.', 1)[-1]
@@ -188,6 +207,8 @@ def _is_minor_float_diff(field, left_text, right_text):
 def _build_divergence_summary(header_diffs, rows, first_divergence, left_ticks=None, right_ticks=None):
     by_category = {}
     earliest_by_category = {}
+    by_order_family = {}
+    earliest_by_order_family = {}
     first_material = None
     for diff in header_diffs:
         cat = _classify_field(diff['field'])
@@ -220,21 +241,34 @@ def _build_divergence_summary(header_diffs, rows, first_divergence, left_ticks=N
             by_category[cat] = by_category.get(cat, 0) + 1
             delta = _numeric_delta(diff['left'], diff['right'])
             minor = _is_minor_float_diff(diff['field'], diff['left'], diff['right'])
+            entity = _extract_entity(diff['field'], l_state, r_state)
             if cat not in earliest_by_category or (earliest_by_category[cat].get('_minor') and not minor):
                 earliest_by_category[cat] = {
                     'tick': tick,
-                    'entity': _extract_entity(diff['field'], l_state, r_state),
+                    'entity': entity,
                     'field': diff['field'],
                     'left': diff['left'],
                     'right': diff['right'],
                     'delta': delta,
                     '_minor': minor,
                 }
+            if diff['field'].lower().rsplit('.', 1)[-1] == 'order':
+                family = _classify_order_family(diff['left'], diff['right'])
+                by_order_family[family] = by_order_family.get(family, 0) + 1
+                if family not in earliest_by_order_family:
+                    earliest_by_order_family[family] = {
+                        'tick': tick,
+                        'entity': entity,
+                        'field': diff['field'],
+                        'left': diff['left'],
+                        'right': diff['right'],
+                        'delta': delta,
+                    }
             if first_material is None and not minor:
                 first_material = {
                     'tick': tick,
                     'category': cat,
-                    'entity': _extract_entity(diff['field'], l_state, r_state),
+                    'entity': entity,
                     'field': diff['field'],
                     'left': diff['left'],
                     'right': diff['right'],
@@ -256,6 +290,8 @@ def _build_divergence_summary(header_diffs, rows, first_divergence, left_ticks=N
             'first_material': None,
             'earliest_by_category': {},
             'by_category': dict(sorted(by_category.items())),
+            'by_order_family': dict(sorted(by_order_family.items())),
+            'earliest_by_order_family': dict(sorted(earliest_by_order_family.items())),
         }
     tick = first_divergence.get('tick')
     left_state = left_ticks[tick]['state'] if left_ticks is not None and tick in left_ticks else None
@@ -271,6 +307,8 @@ def _build_divergence_summary(header_diffs, rows, first_divergence, left_ticks=N
         'first_material': first_material,
         'earliest_by_category': cleaned_earliest,
         'by_category': dict(sorted(by_category.items())),
+        'by_order_family': dict(sorted(by_order_family.items())),
+        'earliest_by_order_family': dict(sorted(earliest_by_order_family.items())),
     }
 
 
@@ -683,6 +721,14 @@ def _render_html(result):
             f'<span class="badge cat">{e(cat)}: {count}</span>'
             for cat, count in div_summary.get('by_category', {}).items()
         )
+        order_fam_html = ''
+        by_order_fam = div_summary.get('by_order_family') or {}
+        if by_order_fam:
+            fam_badges = ' '.join(
+                f'<span class="badge cat">order.{e(fam)}: {count}</span>'
+                for fam, count in by_order_fam.items()
+            )
+            order_fam_html = f'<div>{fam_badges}</div>'
         tick_label = 'header' if div_summary['first_tick'] is None else f'tick {div_summary["first_tick"]}'
         entity_part = f' entity=<code>{e(div_summary["first_entity"])}</code>' if div_summary.get('first_entity') else ''
         delta_part = f' delta=<code>{e(str(div_summary["first_delta"]))}</code>' if div_summary.get('first_delta') is not None else ''
@@ -719,7 +765,7 @@ def _render_html(result):
             f'{entity_part} field=<code>{e(div_summary["first_field"])}</code>: '
             f'<code>{e(str(div_summary.get("first_left")))}</code> &ne; '
             f'<code>{e(str(div_summary.get("first_right")))}</code>{delta_part}'
-            f'{mat_html}<div>{cat_badges}</div>{earliest_rows}'
+            f'{mat_html}<div>{cat_badges}</div>{order_fam_html}{earliest_rows}'
             '</section>'
         )
     header_section = ''
@@ -853,6 +899,10 @@ def format_text(result):
                 f'first_material_divergence: tick={mat["tick"]} category={mat["category"]}{m_ent} '
                 f'field={mat["field"]} left={mat["left"]} right={mat["right"]}{m_delta}'
             )
+        by_order_fam = div_summary.get('by_order_family') or {}
+        if by_order_fam:
+            fam_text = ' '.join(f'{fam}={count}' for fam, count in by_order_fam.items())
+            lines.append(f'order_families: {fam_text}')
     if result['first_diverging_tick'] is not None:
         lines.append(f'first_diverging_tick: {result["first_diverging_tick"]}')
     elif result['first_divergence'] is not None:
