@@ -2785,6 +2785,7 @@ fn build_control_layer(
         }
         // In Reign of Chaos the Custom Campaign entry is absent; shift the
         // following Custom Game button into its authored slot.
+        let mut relocated_skirmish = false;
         if navigation.screen == crate::menu_screens::Screen::SinglePlayer
             && (launcher.mode.addon != Addon::Tft || !launcher.allows_addon(Addon::Tft))
             && let Some(pos) = items
@@ -2792,15 +2793,27 @@ fn build_control_layer(
                 .position(|item| item.frame == "CustomCampaignButton")
         {
             let slot = items.remove(pos).rect;
+            // Remove any sibling backdrop/frame authored at Custom Campaign's slot.
+            items.retain(|item| {
+                if item.frame == "SkirmishButton" {
+                    return true;
+                }
+                let same_slot = (item.rect.left - slot.left).abs() < 1e-4
+                    && (item.rect.bottom - slot.bottom).abs() < 1e-4
+                    && (item.rect.width - slot.width).abs() < 1e-4
+                    && (item.rect.height - slot.height).abs() < 1e-4;
+                !(same_slot || item.frame.starts_with("CustomCampaign"))
+            });
             if let Some(skirmish) = items.iter_mut().find(|item| item.frame == "SkirmishButton") {
                 skirmish.rect = slot;
+                relocated_skirmish = true;
             }
         }
-        Ok((items, unsupported))
+        Ok((items, unsupported, relocated_skirmish))
     });
     let mut prepared_preview = None;
     match result {
-        Ok((items, unsupported)) => {
+        Ok((items, unsupported, relocated_skirmish)) => {
             if needs_preview {
                 prepared_preview = Some(prepare_options_preview(
                     &launcher,
@@ -2857,6 +2870,24 @@ fn build_control_layer(
                     .flatten();
                 commands.queue(move |world: &mut World| {
                     configure_spawned_controls(world, root, &order, options_ok);
+                    if relocated_skirmish {
+                        let targets: Vec<Entity> = world
+                            .get::<Children>(root)
+                            .map(|children| {
+                                children
+                                    .iter()
+                                    .filter(|child| {
+                                        world
+                                            .get::<Name>(*child)
+                                            .is_some_and(|name| name.as_str() == "SkirmishButton")
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for target in targets {
+                            crate::glue_menu::detach_source_positioning(world, target);
+                        }
+                    }
                     if let Some((version, style, font_bytes)) = version_label {
                         let face = world
                             .resource_mut::<Assets<Font>>()

@@ -1313,9 +1313,7 @@ fn spawn_campaign_button(
                 height: Val::Percent(100.0),
                 ..default()
             });
-            world
-                .entity_mut(target)
-                .remove::<crate::menu_screens::ScreenPosition>();
+            crate::glue_menu::detach_source_positioning(world, target);
             crate::glue_menu::delegate_button_to_row(world, target, panel);
         } else {
             world.entity_mut(target).insert((
@@ -1327,10 +1325,8 @@ fn spawn_campaign_button(
                 world.entity_mut(target).insert(InteractionDisabled);
             }
             // Dynamic rows own their placement; the generic FDF pass resolves the
-            // template origin.
-            world
-                .entity_mut(target)
-                .remove::<crate::menu_screens::ScreenPosition>();
+            // template origin (and would otherwise drag every button's art to (0, 0)).
+            crate::glue_menu::detach_source_positioning(world, target);
         }
         // The authored label, centred per its own justification inside the art.
         // It is a real `GlueLabel` referencing this button so the shared state

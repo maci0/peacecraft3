@@ -609,6 +609,24 @@ pub(crate) fn source_image_rect(
     }
 }
 
+/// Removes FDF-template re-anchoring components (`ScreenPosition` and
+/// `SourceArtOrigin`) from `root` and all descendants so callers that place or
+/// relocate a control keep their overridden geometry across `position_screen_nodes`.
+pub(crate) fn detach_source_positioning(world: &mut World, root: Entity) {
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        let children: Vec<Entity> = world
+            .get::<Children>(entity)
+            .map(|c| c.iter().collect())
+            .unwrap_or_default();
+        if let Ok(mut e) = world.get_entity_mut(entity) {
+            e.remove::<crate::menu_screens::ScreenPosition>();
+            e.remove::<SourceArtOrigin>();
+        }
+        stack.extend(children);
+    }
+}
+
 /// A scroll row owns input while its nested template keeps the authored art.
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) fn delegate_button_to_row(world: &mut World, art: Entity, row: Entity) {
