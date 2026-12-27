@@ -1345,7 +1345,7 @@ endglobals
 fn is_player_race_pref_set_masks_bit_0x40_and_handles_null_player() {
     let common = format!(
         "{}\n\
-constant native IsPlayerRacePrefSet takes player whichPlayer, racepreference pref returns boolean\n\
+native IsPlayerRacePrefSet takes player whichPlayer, racepreference pref returns boolean\n\
 globals\n\
 constant racepreference RP_HUMAN = ConvertRacePref(1)\n\
 constant racepreference RP_ORC = ConvertRacePref(2)\n\

@@ -337,7 +337,7 @@ impl ObjectHost {
                 "IsPlayerRacePrefSet",
                 &["player", "racepreference"],
                 "boolean",
-                true,
+                false,
                 Some("player"),
             )?;
             if native.source != player.source {
