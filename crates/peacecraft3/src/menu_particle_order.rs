@@ -76,26 +76,18 @@ pub fn order_phase(
         selected.push((slot, item.entity.1, *order, item.distance));
     }
     selected.sort_by(|a, b| {
-        a.2.priority_plane.cmp(&b.2.priority_plane).then_with(|| {
-            match (a.2.sort_far_z, b.2.sort_far_z) {
-                // Far-to-near on the submitted distance; ties keep record order.
-                (true, true) => {
+        a.2.priority_plane
+            .cmp(&b.2.priority_plane)
+            .then_with(|| a.2.sort_far_z.cmp(&b.2.sort_far_z))
+            .then_with(|| {
+                if a.2.sort_far_z {
                     b.3.total_cmp(&a.3)
-                        .then_with(|| a.2.kind.cmp(&b.2.kind))
-                        .then_with(|| a.2.ordinal.cmp(&b.2.ordinal))
+                } else {
+                    std::cmp::Ordering::Equal
                 }
-                (true, false) | (false, true) => {
-                    a.2.kind
-                        .cmp(&b.2.kind)
-                        .then_with(|| a.2.ordinal.cmp(&b.2.ordinal))
-                }
-                (false, false) => {
-                    a.2.kind
-                        .cmp(&b.2.kind)
-                        .then_with(|| a.2.ordinal.cmp(&b.2.ordinal))
-                }
-            }
-        })
+            })
+            .then_with(|| a.2.kind.cmp(&b.2.kind))
+            .then_with(|| a.2.ordinal.cmp(&b.2.ordinal))
     });
     let mut seen = std::collections::HashSet::new();
     for (_, _, order, _) in &selected {
@@ -361,5 +353,22 @@ mod tests {
         assert_eq!(order_phase(&mut phase, e[7], &orders, 2), Ok(2));
         // Declaration ordinals say e[0] first; the authored depth policy wins.
         assert_eq!(ids(&phase), vec![e[1], e[0]]);
+    }
+    #[test]
+    fn mixed_sort_far_z_flags_have_a_transitive_order() {
+        let (_world, e) = entities();
+        let mut phase = SortedRenderPhase::default();
+        phase.add_retained(item(e[0], 10.0));
+        phase.add_retained(item(e[1], 5.0));
+        phase.add_retained(item(e[2], 20.0));
+        let mut orders = MainEntityHashMap::from_iter([
+            (e[0], key(e[7], 0, SourceKind::Particle, 1)),
+            (e[1], key(e[7], 0, SourceKind::Particle, 2)),
+            (e[2], key(e[7], 0, SourceKind::Particle, 3)),
+        ]);
+        orders.get_mut(&e[0]).unwrap().sort_far_z = true;
+        orders.get_mut(&e[2]).unwrap().sort_far_z = true;
+        assert_eq!(order_phase(&mut phase, e[7], &orders, 3), Ok(3));
+        assert_eq!(ids(&phase), vec![e[1], e[2], e[0]]);
     }
 }
