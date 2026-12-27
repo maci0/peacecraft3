@@ -65,6 +65,7 @@ const ALARM_NATIVES: [(&str, &[&str]); 2] = [
 ];
 /// `(unit, integer) returns boolean`: adds a signed delta to a hero's unspent skill points.
 const MODIFY_SKILL_POINTS: &str = "UnitModifySkillPoints";
+const STRIP_HERO_LEVEL: &str = "UnitStripHeroLevel";
 
 #[cfg(test)]
 mod cached_tests {
@@ -553,6 +554,8 @@ pub(crate) struct Admission {
     alarm_natives: [bool; 2],
     /// Admitted `UnitModifySkillPoints`.
     modify_skill_points: bool,
+    /// Admitted `UnitStripHeroLevel`.
+    strip_hero_level: bool,
 }
 
 impl ObjectHost {
@@ -775,6 +778,21 @@ impl ObjectHost {
             }
             modify_skill_points = true;
         }
+        let mut strip_hero_level = false;
+        if let Some(native) = self.inner.program.natives().get(STRIP_HERO_LEVEL) {
+            Self::contract(
+                &self.inner,
+                STRIP_HERO_LEVEL,
+                &["unit", "integer"],
+                "boolean",
+                false,
+                Some(KIND),
+            )?;
+            if native.source != units.declaration_source {
+                return Err(self.inner.error(STRIP_HERO_LEVEL, Failure::Source));
+            }
+            strip_hero_level = true;
+        }
         let mut experience_natives = [false; experience::NATIVES.len()];
         if rules.experience.is_some() {
             for (index, (name, params, result)) in experience::NATIVES.into_iter().enumerate() {
@@ -810,6 +828,7 @@ impl ObjectHost {
             ability_edit,
             alarm_natives,
             modify_skill_points,
+            strip_hero_level,
         });
         Ok(self)
     }
@@ -949,6 +968,11 @@ impl ObjectHost {
             return input
                 .modify_skill_points
                 .then(|| self.unit_modify_skill_points(args));
+        }
+        if name == STRIP_HERO_LEVEL {
+            return input
+                .strip_hero_level
+                .then(|| self.unit_strip_hero_level(args));
         }
         if let Some(index) = [ADD_ABILITY, REMOVE_ABILITY]
             .iter()
@@ -1144,6 +1168,141 @@ impl ObjectHost {
             .as_mut()
             .expect("hero")
             .skill_points = points;
+        Ok(Value::Bool(true))
+    }
+
+    /// Lower a hero's level per Legacy `UnitStripHeroLevel` (`0x4af870` -> `0x69ea60` ->
+    /// `0xb40c10`): clamp `how_many` unsigned to `level`, strip skills whose level requirement
+    /// exceeds each new level, else decrement unspent skill points or the highest-ranked learned
+    /// hero ability, and clamp XP to the new level threshold (or 0 when stripping at level 1).
+    fn unit_strip_hero_level(&mut self, args: &[Value]) -> Result<Value, Error> {
+        let [unit, Value::Int(how_many)] = args else {
+            return Err(self.hero_error(STRIP_HERO_LEVEL, "unit and level count required".into()));
+        };
+        let unit = match unit {
+            Value::Null => return Ok(Value::Bool(false)),
+            Value::Handle(unit) => *unit,
+            _ => return Err(self.hero_error(STRIP_HERO_LEVEL, "unit identity required".into())),
+        };
+        if matches!(self.inner.entry(unit)?, Entry::RemovedUnit { .. }) {
+            return Ok(Value::Bool(false));
+        }
+        let record = self.created_unit(unit, STRIP_HERO_LEVEL)?;
+        if record.illusion.is_some() {
+            return Ok(Value::Bool(false));
+        }
+        let state = record.abilities.as_ref().ok_or_else(|| {
+            self.hero_error(STRIP_HERO_LEVEL, "ability state not admitted".into())
+        })?;
+        let Some(hero) = &state.hero else {
+            return Ok(Value::Bool(false));
+        };
+        if hero.level <= 1 && hero.experience.is_none_or(|xp| xp.xp == 0) {
+            return Ok(Value::Bool(false));
+        }
+        let steps = (*how_many as u32).min(hero.level.max(0) as u32);
+        if steps == 0 {
+            return Ok(Value::Bool(false));
+        }
+        let initial = self.hero_initial_level();
+        let xp_rules = self
+            .admitted_units()?
+            .heroes
+            .as_ref()
+            .and_then(|h| h.rules.experience.as_ref());
+        let mut level = hero.level;
+        let mut skill_points = hero.skill_points;
+        let mut experience = hero.experience;
+        let mut levels = state.levels.clone();
+        let mut changed = false;
+        for _ in 0..steps {
+            if level <= 1 {
+                if let Some(xp) = experience.as_mut() {
+                    xp.xp = 0;
+                    changed = true;
+                }
+                break;
+            }
+            level -= 1;
+            let mut stripped_any = false;
+            for skill in &state.learnable {
+                let Some(pos) = levels.iter().position(|(alias, _)| *alias == skill.alias) else {
+                    continue;
+                };
+                let mut rank = levels[pos].1;
+                let mut removed = 0i32;
+                while rank > 0 {
+                    let req = skill
+                        .required
+                        .saturating_add(rank.saturating_sub(1).saturating_mul(skill.skip));
+                    if level >= req {
+                        break;
+                    }
+                    rank -= 1;
+                    removed += 1;
+                }
+                if removed > 0 {
+                    stripped_any = true;
+                    if rank == 0 {
+                        levels.remove(pos);
+                    } else {
+                        levels[pos].1 = rank;
+                    }
+                }
+            }
+            if !stripped_any {
+                if skill_points > 0 {
+                    skill_points -= 1;
+                } else {
+                    let mut best: Option<(usize, i32)> = None;
+                    for skill in &state.learnable {
+                        let Some(pos) = levels.iter().position(|(alias, _)| *alias == skill.alias)
+                        else {
+                            continue;
+                        };
+                        let rank = levels[pos].1;
+                        if rank > 0 && best.is_none_or(|(_, best_rank)| rank > best_rank) {
+                            best = Some((pos, rank));
+                        }
+                    }
+                    if let Some((pos, rank)) = best {
+                        if rank <= 1 {
+                            levels.remove(pos);
+                        } else {
+                            levels[pos].1 = rank - 1;
+                        }
+                    }
+                }
+            }
+            if let (Some(xp), Some(rules), Some(initial)) = (experience.as_mut(), xp_rules, initial)
+            {
+                xp.xp = rules
+                    .thresholds
+                    .minimum_for(initial, level)
+                    .map_err(|e| self.hero_error(STRIP_HERO_LEVEL, e))?;
+            }
+            changed = true;
+        }
+        if !changed {
+            return Ok(Value::Bool(false));
+        }
+        let vitals = if level != hero.level {
+            self.prepare_hero_vital_level(unit, level)?
+        } else {
+            None
+        };
+        let Entry::Unit { record } = self.inner.entry_mut(unit)? else {
+            unreachable!()
+        };
+        if let Some(vitals) = vitals {
+            record.vitals = Some(vitals);
+        }
+        let abilities = record.abilities.as_mut().expect("admitted");
+        abilities.levels = levels;
+        let hero = abilities.hero.as_mut().expect("hero");
+        hero.level = level;
+        hero.skill_points = skill_points;
+        hero.experience = experience;
         Ok(Value::Bool(true))
     }
 

@@ -1902,3 +1902,87 @@ fn modify_skill_points_returns_false_for_null_and_non_hero_units() {
     );
     assert_eq!(query(&mut vm, "GetHeroSkillPoints", None), 3);
 }
+
+const STRIP_NATIVES: &str = "native SelectHeroSkill takes unit u, integer ability returns nothing\n\
+native SetHeroLevel takes unit u, integer level, boolean showEyeCandy returns nothing\n\
+constant native GetHeroLevel takes unit u returns integer\n\
+constant native GetHeroSkillPoints takes unit u returns integer\n\
+constant native GetUnitAbilityLevel takes unit u, integer ability returns integer\n\
+native UnitStripHeroLevel takes unit whichHero, integer howManyLevels returns boolean\n";
+
+fn strip_levels(
+    vm: &mut pcx_script::OwnedVm<crate::scripts::OwnedLocalizedHost<ObjectHost>>,
+    unit: Value,
+    count: i32,
+) -> bool {
+    match vm
+        .host()
+        .inner
+        .native("UnitStripHeroLevel", &[unit, Value::Int(count)])
+        .unwrap()
+    {
+        Value::Bool(changed) => changed,
+        other => panic!("boolean result expected, got {other:?}"),
+    }
+}
+
+#[test]
+fn strip_hero_level_handles_null_non_hero_unspent_points_and_highest_rank_skills() {
+    let mut vm = host(STRIP_NATIVES, "L001,L002", Overlay::default(), "", 8);
+    vm.call("setup", &[]).unwrap();
+    let hero = vm.global("H");
+    let plain = vm.global("N");
+    assert!(!strip_levels(&mut vm, Value::Null, 1));
+    assert!(!strip_levels(&mut vm, plain, 1));
+    assert!(!strip_levels(&mut vm, hero.clone(), 0));
+    // Starts at level 1 with 3 unspent points and no admitted XP -> false.
+    assert!(!strip_levels(&mut vm, hero.clone(), 1));
+
+    // Raise to level 3; L001 (3 ranks) + L002 (1 rank) cap unspent points at 4.
+    vm.host()
+        .inner
+        .native(
+            "SetHeroLevel",
+            &[hero.clone(), Value::Int(3), Value::Bool(false)],
+        )
+        .unwrap();
+    assert_eq!(query(&mut vm, "GetHeroLevel", None), 3);
+    assert_eq!(query(&mut vm, "GetHeroSkillPoints", None), 4);
+    // Strip 1 level while unspent points > 0 -> decrements unspent points.
+    assert!(strip_levels(&mut vm, hero.clone(), 1));
+    assert_eq!(query(&mut vm, "GetHeroLevel", None), 2);
+    assert_eq!(query(&mut vm, "GetHeroSkillPoints", None), 3);
+    // Raise to level 5 so all 3 ranks of L001 (req=1, skip=2 -> 1, 3, 5) + L002 can be learned.
+    vm.host()
+        .inner
+        .native(
+            "SetHeroLevel",
+            &[hero.clone(), Value::Int(5), Value::Bool(false)],
+        )
+        .unwrap();
+    assert_eq!(query(&mut vm, "GetHeroSkillPoints", None), 4);
+    for _ in 0..3 {
+        learn(&mut vm, *b"L001");
+    }
+    learn(&mut vm, *b"L002");
+    assert_eq!(query(&mut vm, "GetUnitAbilityLevel", Some(*b"L001")), 3);
+    assert_eq!(query(&mut vm, "GetUnitAbilityLevel", Some(*b"L002")), 1);
+    assert_eq!(query(&mut vm, "GetHeroSkillPoints", None), 0);
+    // Strip 5 -> 4: all requirements hold (L001 req=1/skip=0, L002 req=4) and unspent=0,
+    // so highest-ranked skill strips (L001: 3 -> 2, L002 stays 1).
+    assert!(strip_levels(&mut vm, hero.clone(), 1));
+    assert_eq!(query(&mut vm, "GetHeroLevel", None), 4);
+    assert_eq!(query(&mut vm, "GetUnitAbilityLevel", Some(*b"L001")), 2);
+    assert_eq!(query(&mut vm, "GetUnitAbilityLevel", Some(*b"L002")), 1);
+    // Strip 4 -> 3: L002 requires level 4 > 3, so requirement stripping removes L002 (1 -> 0)
+    // and leaves L001 untouched at 2.
+    assert!(strip_levels(&mut vm, hero.clone(), 1));
+    assert_eq!(query(&mut vm, "GetHeroLevel", None), 3);
+    assert_eq!(query(&mut vm, "GetUnitAbilityLevel", Some(*b"L001")), 2);
+    assert_eq!(query(&mut vm, "GetUnitAbilityLevel", Some(*b"L002")), 0);
+    // Strip 5 levels (clamped to level 3 -> 1): strips remaining skills and clamps at 1.
+    assert!(strip_levels(&mut vm, hero.clone(), 5));
+    assert_eq!(query(&mut vm, "GetHeroLevel", None), 1);
+    assert_eq!(query(&mut vm, "GetUnitAbilityLevel", Some(*b"L001")), 0);
+    assert!(!strip_levels(&mut vm, hero, 2));
+}

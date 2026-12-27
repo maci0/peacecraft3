@@ -344,6 +344,8 @@ impl ObjectHost {
             "SetUnitPositionLoc",
             // unit_construction_host.rs
             "IssueBuildOrderById",
+            // unit_hero_host.rs
+            "UnitStripHeroLevel",
             // unit_host.rs
             "AddUnitAnimationProperties",
             "CreateUnit",
