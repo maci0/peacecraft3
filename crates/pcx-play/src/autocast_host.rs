@@ -2,7 +2,7 @@
 use super::*;
 use crate::playercolor_host::objects::unit_buff::{ActiveBuff, BuffTraits};
 use crate::playercolor_host::objects::{
-    PreparedDefaultAutocast, TimedAutocastBuff, TimedBuffEffect,
+    ActiveAutocastRepair, PreparedDefaultAutocast, TimedAutocastBuff, TimedBuffEffect,
 };
 use pcx_script::ScriptCall;
 
@@ -54,12 +54,22 @@ struct PreparedTimedBuffCast {
     positive: bool,
 }
 
+struct PreparedRepairStart {
+    worker: HandleId,
+    owner: HandleId,
+    target: HandleId,
+    life_rate: f32,
+    gold_interval: Option<f64>,
+    lumber_interval: Option<f64>,
+}
+
 struct PreparedAutocastTick {
     next_legacy: f64,
     next_native: Option<crate::native_game_clock::Point>,
     heal: Option<PreparedHealCast>,
     curse: Option<PreparedCurseCast>,
     timed_buff: Option<PreparedTimedBuffCast>,
+    repair: Option<PreparedRepairStart>,
 }
 
 /// Flips `alias` away from or back to its `UnitAbilities.auto` default.
@@ -529,10 +539,22 @@ impl ObjectHost {
             .map(|buff| buff.expires_at.max(now))
             .filter(|due| *due <= until)
             .min_by(f64::total_cmp);
-        match (tick_next, buff_next) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let repair_next = self
+            .autocast_repairs
+            .iter()
+            .filter(|r| {
+                matches!(self.inner.entry(r.worker), Ok(Entry::Unit { .. }))
+                    && matches!(self.inner.entry(r.target), Ok(Entry::Unit { .. }))
+            })
+            .flat_map(|r| [r.next_gold_at, r.next_lumber_at])
+            .flatten()
+            .map(|due| due.max(now))
+            .filter(|due| *due <= until)
+            .min_by(f64::total_cmp);
+        [tick_next, buff_next, repair_next]
+            .into_iter()
+            .flatten()
+            .min_by(f64::total_cmp)
     }
 
     pub(crate) fn timed_autocast_armor_bonus(&self, unit: HandleId) -> f32 {
@@ -640,6 +662,63 @@ impl ObjectHost {
         for (target, rawcode) in expired {
             self.detach_unit_buff(target, rawcode);
         }
+        let mut active_repairs = std::mem::take(&mut self.autocast_repairs);
+        let mut kept_repairs = Vec::with_capacity(active_repairs.len());
+        for mut repair in active_repairs.drain(..) {
+            let worker_ok = self.executed_unit(repair.worker).is_ok_and(|u| {
+                u.shown
+                    && u.paused_since.is_none()
+                    && !u.combat.as_ref().is_some_and(|c| c.dead)
+                    && u.vitals.is_none_or(|v| v.life > 0.0)
+            });
+            let target_vitals = self.executed_unit(repair.target).ok().and_then(|u| {
+                (u.shown && !u.combat.as_ref().is_some_and(|c| c.dead))
+                    .then_some(u.vitals?)
+                    .filter(|v| v.life > 0.0 && v.life < v.max_life)
+            });
+            let (true, Some(vitals)) = (worker_ok, target_vitals) else {
+                continue;
+            };
+            let dt = (now - repair.last_at).max(0.0);
+            repair.last_at = now;
+            let mut charges = [0i32; 2];
+            let mut still_funded = true;
+            if let (Some(interval), Some(next_at)) =
+                (repair.gold_interval, repair.next_gold_at.as_mut())
+                && *next_at <= now
+            {
+                let steps = (((now - *next_at) / interval).floor() as i32).saturating_add(1);
+                charges[0] = steps;
+                *next_at += f64::from(steps) * interval;
+            }
+            if let (Some(interval), Some(next_at)) =
+                (repair.lumber_interval, repair.next_lumber_at.as_mut())
+                && *next_at <= now
+            {
+                let steps = (((now - *next_at) / interval).floor() as i32).saturating_add(1);
+                charges[1] = steps;
+                *next_at += f64::from(steps) * interval;
+            }
+            if charges[0] > 0 || charges[1] > 0 {
+                match self.prepare_construction_debit_after(repair.owner, charges, None) {
+                    Ok(Some(credit)) => self.apply_resource_credit(credit),
+                    Ok(None) | Err(_) => still_funded = false,
+                }
+            }
+            if !still_funded {
+                continue;
+            }
+            let new_life = (vitals.life + repair.life_rate * (dt as f32)).min(vitals.max_life);
+            if let Entry::Unit { record } = self.inner.entry_mut(repair.target)?
+                && let Some(target_vitals) = record.vitals.as_mut()
+            {
+                target_vitals.life = new_life;
+            }
+            if new_life < vitals.max_life {
+                kept_repairs.push(repair);
+            }
+        }
+        self.autocast_repairs = kept_repairs;
         let inner = &self.inner;
         self.autocast_ticks
             .retain(|&(unit, _, _, _)| matches!(inner.entry(unit), Ok(Entry::Unit { .. })));
@@ -704,6 +783,37 @@ impl ObjectHost {
                             },
                         ),
                     )?;
+                }
+            }
+            if let Some(repair) = prepared.repair {
+                let charges = [
+                    i32::from(repair.gold_interval.is_some()),
+                    i32::from(repair.lumber_interval.is_some()),
+                ];
+                let debit = if charges[0] > 0 || charges[1] > 0 {
+                    match self.prepare_construction_debit_after(repair.owner, charges, None) {
+                        Ok(Some(credit)) => {
+                            self.apply_resource_credit(credit);
+                            true
+                        }
+                        Ok(None) | Err(_) => false,
+                    }
+                } else {
+                    true
+                };
+                if debit {
+                    self.autocast_repairs.retain(|r| r.worker != repair.worker);
+                    self.autocast_repairs.push(ActiveAutocastRepair {
+                        worker: repair.worker,
+                        owner: repair.owner,
+                        target: repair.target,
+                        life_rate: repair.life_rate,
+                        gold_interval: repair.gold_interval,
+                        lumber_interval: repair.lumber_interval,
+                        next_gold_at: repair.gold_interval.map(|iv| now + iv),
+                        next_lumber_at: repair.lumber_interval.map(|iv| now + iv),
+                        last_at: now,
+                    });
                 }
             }
             if let Some(curse) = prepared.curse {
@@ -805,6 +915,7 @@ impl ObjectHost {
                 heal: None,
                 curse: None,
                 timed_buff: None,
+                repair: None,
             })
         };
         let rearm = || rearm_after(tick.retry);
@@ -944,6 +1055,27 @@ impl ObjectHost {
                     {
                         continue;
                     }
+                    if *skip_under_construction {
+                        // `0xbb59f6..0xbb5a73` (`CAbilityRepair`): skip when target costs gold or
+                        // lumber and the caster's owner holds less than 1 unit of that resource.
+                        let lacks_resource = |cost_col: &str, resource: &str| -> bool {
+                            let Ok(cost) =
+                                crate::player_unit_cost::amount(&candidate.definition, cost_col)
+                            else {
+                                return false;
+                            };
+                            cost > 0
+                                && matches!(
+                                    self.player_resource_value(caster.owner, resource),
+                                    Ok(Some(amount)) if amount < 1
+                                )
+                        };
+                        if lacks_resource("goldcost", "PLAYER_STATE_RESOURCE_GOLD")
+                            || lacks_resource("lumbercost", "PLAYER_STATE_RESOURCE_LUMBER")
+                        {
+                            continue;
+                        }
+                    }
                     if *skip_under_construction && candidate.construction.is_some() {
                         return Err(fail(
                             "construction candidate present; positive selection is not implemented"
@@ -964,10 +1096,89 @@ impl ObjectHost {
                         continue;
                     }
                     if *skip_under_construction {
-                        return Err(fail(
-                            "wounded candidate present; positive selection is not implemented"
-                                .into(),
-                        ));
+                        // `0xbb5cc0` completed-building repair: only start when already in cast
+                        // range; keep refusing out-of-range moves until walk-to-repair is decoded.
+                        let (_, in_cast_range) =
+                            dist_info.map_or((0.0, true), |(d, in_cast, _)| (d, in_cast));
+                        if !in_cast_range {
+                            return Err(fail(
+                                "wounded candidate present; positive selection is not implemented"
+                                    .into(),
+                            ));
+                        }
+                        if self
+                            .autocast_repairs
+                            .iter()
+                            .any(|r| r.worker == unit && r.target == candidate_id)
+                        {
+                            return rearm();
+                        }
+                        let rank = caster
+                            .abilities
+                            .as_ref()
+                            .ok_or_else(|| fail("ability state not admitted".into()))?
+                            .level(alias);
+                        let read_opt_f32 = |stem: &str| -> Result<f32, Error> {
+                            let cell = self
+                                .hero_ability_level_cell_including_marker(
+                                    alias,
+                                    stem,
+                                    rank,
+                                    FieldKind::Unreal,
+                                )
+                                .map_err(fail)?;
+                            let trimmed = cell.trim();
+                            if trimmed.is_empty() || matches!(trimmed, "-" | "_") {
+                                return Ok(0.0);
+                            }
+                            let v = trimmed
+                                .parse::<f32>()
+                                .map_err(|_| fail(format!("{stem}{rank} is not numeric")))?;
+                            if !v.is_finite() || v < 0.0 {
+                                return Err(fail(format!(
+                                    "{stem}{rank} must be finite and non-negative"
+                                )));
+                            }
+                            Ok(v)
+                        };
+                        let cost_ratio = read_opt_f32("DataA")?;
+                        let time_ratio = read_opt_f32("DataB")?;
+                        let cooldown = read_opt_f32("Cool")?;
+                        let gold_cost =
+                            crate::player_unit_cost::amount(&candidate.definition, "goldcost")
+                                .unwrap_or(0)
+                                .max(0) as f32;
+                        let lumber_cost =
+                            crate::player_unit_cost::amount(&candidate.definition, "lumbercost")
+                                .unwrap_or(0)
+                                .max(0) as f32;
+                        let reptm = crate::player_unit_cost::amount(&candidate.definition, "reptm")
+                            .map_err(fail)?;
+                        // Note: `0x41bb80` floors `repair_time` at `5.0f`; not yet decoded here.
+                        let repair_time = (reptm as f32) * time_ratio;
+                        if !repair_time.is_finite() || repair_time <= 0.0 {
+                            return Err(fail(format!(
+                                "repair duration invalid for {candidate_id:?}"
+                            )));
+                        }
+                        let gold_total = gold_cost * cost_ratio;
+                        let lumber_total = lumber_cost * cost_ratio;
+                        let life_rate = vitals.max_life / repair_time;
+                        let gold_interval =
+                            (gold_total > 0.0).then(|| f64::from(repair_time / gold_total));
+                        let lumber_interval =
+                            (lumber_total > 0.0).then(|| f64::from(repair_time / lumber_total));
+                        let delay = cooldown.max(tick.minimum_after_cast);
+                        let mut prepared = rearm_after(delay)?;
+                        prepared.repair = Some(PreparedRepairStart {
+                            worker: unit,
+                            owner: caster.owner,
+                            target: candidate_id,
+                            life_rate,
+                            gold_interval,
+                            lumber_interval,
+                        });
+                        return Ok(prepared);
                     }
                     if class.cooldown_pad.is_none() {
                         return Err(fail(

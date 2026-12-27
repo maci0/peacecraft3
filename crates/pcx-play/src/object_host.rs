@@ -16,6 +16,19 @@ struct TimedAutocastBuff {
     effect: TimedBuffEffect,
 }
 
+/// Active ordinary completed-unit repair started by `Ahrp`/`Arep` autocast (`0xbb5cc0`).
+struct ActiveAutocastRepair {
+    worker: HandleId,
+    owner: HandleId,
+    target: HandleId,
+    life_rate: f32,
+    gold_interval: Option<f64>,
+    lumber_interval: Option<f64>,
+    next_gold_at: Option<f64>,
+    next_lumber_at: Option<f64>,
+    last_at: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum TimedBuffEffect {
     /// `CAbilityBloodlust` / `CAbilityFrenzy` (`0xbfc810`): `DataA` attack speed, `DataB` move speed.
@@ -106,6 +119,8 @@ pub struct ObjectHost {
     )>,
     /// Active timed buffs applied by positive autocast (`Bblo`/`Bfae`/`Binf`), expired in `advance_autocast`.
     timed_autocast_buffs: Vec<TimedAutocastBuff>,
+    /// Active completed-unit repairs started by `Ahrp`/`Arep` autocast (`0xbb5cc0`).
+    autocast_repairs: Vec<ActiveAutocastRepair>,
     order_queue: Option<order_queue::State>,
     order_registry: Option<std::sync::Arc<crate::order_registry::Registry>>,
     script_hash: Option<script_hash::Policy>,
@@ -390,6 +405,7 @@ impl ObjectHost {
             harvest: None,
             autocast_ticks: Vec::new(),
             timed_autocast_buffs: Vec::new(),
+            autocast_repairs: Vec::new(),
             order_queue: None,
             locations: false,
             time_of_day: None,
