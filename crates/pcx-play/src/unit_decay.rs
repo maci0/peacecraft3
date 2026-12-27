@@ -34,7 +34,7 @@ impl Rules {
             .va_bytes(0x66f1bc, 62)
             .ok_or("unit death-type constructor")?;
         let [raise_mask, decay_mask] = Self::masks(bytes)?;
-        let regen_cancel_delay = Self::regen_cancel_delay(&pe)?;
+        let regen_cancel_delay = Self::regen_cancel_delay(image, &pe)?;
         let ([flesh, bone, structure, dissipate], sources) = Self::durations(profiles, max_bytes)?;
         Ok(Self {
             image_sha256,
@@ -116,13 +116,64 @@ impl Rules {
     }
     /// Decodes the deferred stat-cancel minimum delay from `0x8b8883..0x8b88a4`
     /// (`0x8b8860`, called via `0x6a0090 -> 0x6830d0 (0x683276) -> 0x6a0f20 -> 0x801c90`).
-    fn regen_cancel_delay(pe: &PeSections<'_>) -> Result<f32, String> {
+    fn regen_cancel_delay(image: &[u8], pe: &PeSections<'_>) -> Result<f32, String> {
         let b = pe
             .va_bytes(0x8b8883, 33)
             .ok_or("stat-cancel delay window")?;
         Self::regen_cancel_delay_from_window(b, |va| {
-            let bytes = pe.va_bytes(va, 4).ok_or("stat-cancel float operand")?;
-            Ok(f32::from_le_bytes(bytes.try_into().expect("4 bytes")))
+            if let Some(bytes) = pe.va_bytes(va, 4) {
+                Ok(f32::from_le_bytes(bytes.try_into().expect("4 bytes")))
+            } else if Self::va_in_data_bss(image, pe.image_base, va, 4) {
+                // Uninitialized `.data` tail (e.g. `0x112d88c` on 1.29.2.9231) is zero-filled by the loader.
+                Ok(0.0)
+            } else {
+                Err("stat-cancel float operand".into())
+            }
+        })
+    }
+    /// Returns true when `[va, va + len)` lies inside `.data`'s zero-filled virtual tail
+    /// (`raw_size..virtual_size`).
+    fn va_in_data_bss(image: &[u8], image_base: u32, va: u32, len: u32) -> bool {
+        let Some(pe_at) = image
+            .get(0x3c..0x40)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes)
+            .map(|x| x as usize)
+        else {
+            return false;
+        };
+        let Some(coff) = image.get(pe_at + 4..pe_at + 24) else {
+            return false;
+        };
+        let num_sections = u16::from_le_bytes([coff[2], coff[3]]) as usize;
+        let opt_size = u16::from_le_bytes([coff[16], coff[17]]) as usize;
+        let table_at = pe_at + 24 + opt_size;
+        let Some(end) = va.checked_add(len) else {
+            return false;
+        };
+        (0..num_sections).any(|i| {
+            let Some(hdr) = image.get(table_at + i * 40..table_at + (i + 1) * 40) else {
+                return false;
+            };
+            if &hdr[..8] != b".data\0\0\0" {
+                return false;
+            }
+            let vsize = u32::from_le_bytes(hdr[8..12].try_into().expect("4 bytes"));
+            let rva = u32::from_le_bytes(hdr[12..16].try_into().expect("4 bytes"));
+            let rsize = u32::from_le_bytes(hdr[16..20].try_into().expect("4 bytes"));
+            let Some(raw_end) = image_base
+                .checked_add(rva)
+                .and_then(|b| b.checked_add(rsize))
+            else {
+                return false;
+            };
+            let Some(virt_end) = image_base
+                .checked_add(rva)
+                .and_then(|b| b.checked_add(vsize))
+            else {
+                return false;
+            };
+            va >= raw_end && end <= virt_end
         })
     }
     fn regen_cancel_delay_from_window(
@@ -350,5 +401,23 @@ mod tests {
         assert!(Rules::regen_cancel_delay_from_window(&window, |_| Ok(0.0)).is_err());
         window[29] ^= 1;
         assert!(Rules::regen_cancel_delay_from_window(&window, |_| Ok(0.0)).is_err());
+
+        // Minimal PE32 with one `.data` section: rva=0x2000, rsize=0x100, vsize=0x200.
+        let mut pe = vec![0u8; 0x200];
+        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections
+        pe[0x54..0x56].copy_from_slice(&0x60u16.to_le_bytes()); // SizeOfOptionalHeader
+        let sec = 0x40 + 24 + 0x60;
+        pe[sec..sec + 8].copy_from_slice(b".data\0\0\0");
+        pe[sec + 8..sec + 12].copy_from_slice(&0x200u32.to_le_bytes()); // VirtualSize
+        pe[sec + 12..sec + 16].copy_from_slice(&0x2000u32.to_le_bytes()); // VirtualAddress
+        pe[sec + 16..sec + 20].copy_from_slice(&0x100u32.to_le_bytes()); // SizeOfRawData
+        let base = 0x40_0000u32;
+        assert!(Rules::va_in_data_bss(&pe, base, base + 0x2100, 4));
+        assert!(Rules::va_in_data_bss(&pe, base, base + 0x21fc, 4));
+        assert!(!Rules::va_in_data_bss(&pe, base, base + 0x20fc, 4));
+        assert!(!Rules::va_in_data_bss(&pe, base, base + 0x21fd, 4));
+        pe[sec..sec + 8].copy_from_slice(b".text\0\0\0");
+        assert!(!Rules::va_in_data_bss(&pe, base, base + 0x2100, 4));
     }
 }
