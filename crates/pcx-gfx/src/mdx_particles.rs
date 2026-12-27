@@ -1184,7 +1184,7 @@ fn qualify_parent(joints: &JointPlan, parent: u32, globals: &[u32]) -> Result<Ve
                     ));
                 }
             }
-            if track.kind == TrackKind::Scaling && !identity_scale(track)? {
+            if track.kind == TrackKind::Scaling && !uniform_nonnegative_scale(track)? {
                 return Err(Failure::Unsupported("scaled emitter parent"));
             }
         }
@@ -1198,18 +1198,24 @@ fn qualify_parent(joints: &JointPlan, parent: u32, globals: &[u32]) -> Result<Ve
     Err(Failure::Unsupported("emitter parent cycle"))
 }
 
-fn identity_scale(track: &pcx_mdl::BoneTrack) -> Result<bool, Failure> {
+fn uniform_nonnegative_scale(track: &pcx_mdl::BoneTrack) -> Result<bool, Failure> {
     for index in 0..track.count as usize {
         let value = track
             .value(index)
             .ok_or(Failure::Malformed("track value/tangent"))?;
-        if value[0] != 1. || value[1] != 1. || value[2] != 1. {
+        if !value.iter().all(|v| v.is_finite() && *v >= 0.)
+            || value[0] != value[1]
+            || value[1] != value[2]
+        {
             return Ok(false);
         }
         if track.interpolation.has_tangents() {
             for tangent in [track.in_tangent(index), track.out_tangent(index)] {
                 let tangent = tangent.ok_or(Failure::Malformed("track value/tangent"))?;
-                if tangent[0] != 0. || tangent[1] != 0. || tangent[2] != 0. {
+                if !tangent.iter().all(|v| v.is_finite())
+                    || tangent[0] != tangent[1]
+                    || tangent[1] != tangent[2]
+                {
                     return Ok(false);
                 }
             }
@@ -1253,7 +1259,7 @@ fn joint_pose(
         match track.kind {
             TrackKind::Translation => pose.translation = sampled.translation,
             TrackKind::Rotation => pose.rotation = sampled.rotation,
-            TrackKind::Scaling => {}
+            TrackKind::Scaling => pose.scale = sampled.scale,
         }
     }
     Ok(pose)

@@ -1892,8 +1892,8 @@ fn hierarchy_admission_refuses_missing_scaled_and_flagged_parents() {
             raw: {
                 let mut raw = 0u32.to_le_bytes().to_vec();
                 raw.extend(2f32.to_le_bytes());
-                raw.extend(2f32.to_le_bytes());
-                raw.extend(2f32.to_le_bytes());
+                raw.extend(1f32.to_le_bytes());
+                raw.extend(1f32.to_le_bytes());
                 raw
             },
         }],
@@ -1926,6 +1926,35 @@ fn hierarchy_admission_refuses_missing_scaled_and_flagged_parents() {
         refused.failure,
         Failure::Unsupported("scaled emitter parent")
     ));
+    let mut uniform_scaled = scaled.clone();
+    uniform_scaled.tracks[0].raw = {
+        let mut raw = 0u32.to_le_bytes().to_vec();
+        raw.extend(2f32.to_le_bytes());
+        raw.extend(2f32.to_le_bytes());
+        raw.extend(2f32.to_le_bytes());
+        raw
+    };
+    let uniform_joints = pcx_gfx::mdx_runtime::JointPlan::checked(
+        &[uniform_scaled],
+        &[],
+        &Pivots(vec![[0.; 3], [0.; 3]]),
+    )
+    .unwrap();
+    let uniform_plan = Plan::checked_with_joints(
+        &[node.clone()],
+        &texture(),
+        &[],
+        Clip {
+            interval: [0, 1000],
+            looping: false,
+        },
+        "synthetic:uniform-scaled-parent",
+        limits(),
+        &uniform_joints,
+    )
+    .unwrap();
+    let basis = uniform_plan.sample_emitter(0, 0).unwrap().basis.unwrap();
+    assert_eq!([basis[0], basis[5], basis[10]], [2.0, 2.0, 2.0]);
     scaled.tracks.clear();
     scaled.flags |= 0x8;
     let flagged =
