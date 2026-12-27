@@ -536,6 +536,33 @@ impl ObjectHost {
         }
     }
 
+    /// Sends a stop order matching native `0xab6a50` (`RemoveGuardPosition`), clearing any
+    /// active static timed-facing relation like explicit `Stop` without tripping the internal
+    /// steering guard, and restoring the prior heading state if stopping fails.
+    pub(crate) fn steer_stop_canceling_static_heading(
+        &mut self,
+        unit: HandleId,
+        name: &str,
+    ) -> Result<(), Error> {
+        let saved = if let Ok(Entry::Unit { record }) = self.inner.entry_mut(unit)
+            && let Some(heading) = record.activity.as_mut().and_then(|a| a.heading.as_mut())
+            && matches!(heading.target, Some(Target::Static(_)))
+        {
+            let previous = *heading;
+            heading.target = None;
+            Some(previous)
+        } else {
+            None
+        };
+        let result = self.steer_unit(unit, None, name);
+        if result.is_err()
+            && let Some(previous) = saved
+        {
+            self.commit_native_heading_target(unit, previous);
+        }
+        result.map(|_| ())
+    }
+
     pub(crate) fn prepare_native_heading_target(
         &self,
         unit: HandleId,

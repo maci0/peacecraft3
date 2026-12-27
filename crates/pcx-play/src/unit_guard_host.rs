@@ -728,7 +728,8 @@ impl ObjectHost {
             return Ok(());
         }
         // The native manager sends its stop order even for a repeated release.
-        self.steer_unit(unit, None, name)?;
+        // Like explicit Stop, this cancels any active static timed-facing relation.
+        self.steer_stop_canceling_static_heading(unit, name)?;
         self.release_campaign_guard_post(unit);
         self.cancel_patrol(unit);
         self.cancel_inventory_order(unit);
