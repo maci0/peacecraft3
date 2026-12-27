@@ -81,6 +81,13 @@ pub(super) struct PreparedConstructionMembership {
     life: Option<f32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AutocastConstructionAction {
+    Skip,
+    Enroll,
+    Unsupported,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Site {
     worker: Option<HandleId>,
@@ -622,7 +629,73 @@ impl ObjectHost {
             .map_err(|why| self.construction_error(why.to_string()))
     }
 
-    fn resume_unit_construction(
+    pub(super) fn autocast_construction_action(
+        &self,
+        worker: HandleId,
+        site: HandleId,
+    ) -> Result<AutocastConstructionAction, Error> {
+        let target = self.executed_unit(site)?;
+        let Some(state) = target.construction.as_ref() else {
+            return Ok(AutocastConstructionAction::Skip);
+        };
+        let caster = self.executed_unit(worker)?;
+        if state.canceled
+            || state.initial_pending
+            || state.autonomous
+            || state.worker == Some(worker)
+            || state.assistants.iter().any(|a| a.worker == worker)
+            || target.owner != caster.owner
+            || target.vitals.is_none_or(|v| v.life <= 0.0)
+            || self
+                .unit_construction_order(worker)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return Ok(AutocastConstructionAction::Skip);
+        }
+        if self.construction_rules().is_ok()
+            && self.human_construction_worker(worker).ok() == Some(true)
+        {
+            Ok(AutocastConstructionAction::Enroll)
+        } else {
+            Ok(AutocastConstructionAction::Unsupported)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_construction_site(
+        &mut self,
+        site: HandleId,
+        worker: Option<HandleId>,
+        canceled: bool,
+        autonomous: bool,
+        initial_pending: bool,
+    ) {
+        if let Ok(Entry::Unit { record }) = self.inner.entry_mut(site) {
+            record.construction = Some(Site {
+                worker,
+                assistants: Vec::new(),
+                assistant_rate: 0.0,
+                assistant_period: [None, None],
+                assistant_next: [None, None],
+                duration: 10.0,
+                elapsed: 0.0,
+                through: 0.0,
+                gold: 0,
+                lumber: 0,
+                initial_pending,
+                canceled,
+                autonomous,
+                last_life: 50.0,
+                damaged: false,
+                fault: None,
+                linked_mine: None,
+            });
+        }
+    }
+
+    pub(super) fn resume_unit_construction(
         &mut self,
         worker: HandleId,
         site: HandleId,

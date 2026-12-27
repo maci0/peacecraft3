@@ -1,6 +1,7 @@
 //! Ordinary source-bound autocast ON and OFF transitions on canonical ability instances.
 use super::*;
 use crate::playercolor_host::objects::unit_buff::{ActiveBuff, BuffTraits};
+use crate::playercolor_host::objects::unit_construction::AutocastConstructionAction;
 use crate::playercolor_host::objects::{
     ActiveAutocastRepair, PreparedDefaultAutocast, TimedAutocastBuff, TimedBuffEffect,
 };
@@ -63,6 +64,19 @@ struct PreparedRepairStart {
     lumber_interval: Option<f64>,
 }
 
+struct PreparedRepairWalk {
+    worker: HandleId,
+    target_pos: [f32; 2],
+    reach: f32,
+    retry_delay: f32,
+}
+
+struct PreparedAssistConstruction {
+    worker: HandleId,
+    site: HandleId,
+    retry_delay: f32,
+}
+
 struct PreparedAutocastTick {
     next_legacy: f64,
     next_native: Option<crate::native_game_clock::Point>,
@@ -70,6 +84,8 @@ struct PreparedAutocastTick {
     curse: Option<PreparedCurseCast>,
     timed_buff: Option<PreparedTimedBuffCast>,
     repair: Option<PreparedRepairStart>,
+    repair_walk: Option<PreparedRepairWalk>,
+    assist_construction: Option<PreparedAssistConstruction>,
 }
 
 /// Flips `alias` away from or back to its `UnitAbilities.auto` default.
@@ -816,6 +832,36 @@ impl ObjectHost {
                     });
                 }
             }
+            if let Some(assist) = prepared.assist_construction {
+                let enrolled = self.resume_unit_construction(assist.worker, assist.site)?;
+                if !enrolled {
+                    let (next_legacy, next_native) =
+                        self.compute_autocast_rearm(now, assist.retry_delay)?;
+                    self.autocast_ticks[idx].2 = next_legacy;
+                    self.autocast_ticks[idx].3 = next_native;
+                    continue;
+                }
+            }
+            if let Some(walk) = prepared.repair_walk {
+                let route = self.prepare_steer_unit_in_range(
+                    walk.worker,
+                    Some(walk.target_pos),
+                    walk.reach,
+                    "autocast",
+                )?;
+                if let Some(route) = route {
+                    self.reserve_steer_commits(1, "autocast")?;
+                    self.commit_steer_unit(walk.worker, route, "autocast")?;
+                    self.unit_ordered(walk.worker);
+                    self.clear_combat_target(walk.worker);
+                } else {
+                    let (next_legacy, next_native) =
+                        self.compute_autocast_rearm(now, walk.retry_delay)?;
+                    self.autocast_ticks[idx].2 = next_legacy;
+                    self.autocast_ticks[idx].3 = next_native;
+                    continue;
+                }
+            }
             if let Some(curse) = prepared.curse {
                 let accepted = self.order_curse(curse.caster, curse.target, curse.order)?;
                 let delay = if accepted {
@@ -916,6 +962,8 @@ impl ObjectHost {
                 curse: None,
                 timed_buff: None,
                 repair: None,
+                repair_walk: None,
+                assist_construction: None,
             })
         };
         let rearm = || rearm_after(tick.retry);
@@ -1077,10 +1125,26 @@ impl ObjectHost {
                         }
                     }
                     if *skip_under_construction && candidate.construction.is_some() {
-                        return Err(fail(
-                            "construction candidate present; positive selection is not implemented"
-                                .into(),
-                        ));
+                        match self.autocast_construction_action(unit, candidate_id)? {
+                            AutocastConstructionAction::Skip => {
+                                continue;
+                            }
+                            AutocastConstructionAction::Enroll => {
+                                let mut prepared = rearm_after(tick.minimum_after_cast)?;
+                                prepared.assist_construction = Some(PreparedAssistConstruction {
+                                    worker: unit,
+                                    site: candidate_id,
+                                    retry_delay: tick.retry,
+                                });
+                                return Ok(prepared);
+                            }
+                            AutocastConstructionAction::Unsupported => {
+                                return Err(fail(
+                                    "construction candidate present; positive selection is not implemented"
+                                        .into(),
+                                ));
+                            }
+                        }
                     }
                     let Some(vitals) = candidate.vitals else {
                         return Err(unimplemented());
@@ -1096,22 +1160,36 @@ impl ObjectHost {
                         continue;
                     }
                     if *skip_under_construction {
-                        // `0xbb5cc0` completed-building repair: only start when already in cast
-                        // range; keep refusing out-of-range moves until walk-to-repair is decoded.
-                        let (_, in_cast_range) =
-                            dist_info.map_or((0.0, true), |(d, in_cast, _)| (d, in_cast));
-                        if !in_cast_range {
-                            return Err(fail(
-                                "wounded candidate present; positive selection is not implemented"
-                                    .into(),
-                            ));
-                        }
                         if self
                             .autocast_repairs
                             .iter()
                             .any(|r| r.worker == unit && r.target == candidate_id)
                         {
                             return rearm();
+                        }
+                        let (_, in_cast_range) =
+                            dist_info.map_or((0.0, true), |(d, in_cast, _)| (d, in_cast));
+                        if !in_cast_range {
+                            if let (Some(target_pos), Some((_, caster_col, cast_range)), Ok(tc)) = (
+                                candidate.position,
+                                scan,
+                                self.unit_collision_radius(candidate_id, "autocast"),
+                            ) && tc.is_finite()
+                                && tc >= 0.0
+                            {
+                                let mut prepared = rearm_after(tick.minimum_after_cast)?;
+                                prepared.repair_walk = Some(PreparedRepairWalk {
+                                    worker: unit,
+                                    target_pos,
+                                    reach: cast_range + caster_col + tc,
+                                    retry_delay: tick.retry,
+                                });
+                                return Ok(prepared);
+                            }
+                            return Err(fail(
+                                "wounded candidate present; positive selection is not implemented"
+                                    .into(),
+                            ));
                         }
                         let rank = caster
                             .abilities
@@ -1924,6 +2002,16 @@ impl ObjectHost {
         self.begin_synchronous_events_with_result(events, Value::Bool(true))
             .map(Some)
     }
+    #[cfg(test)]
+    pub(crate) fn test_advance_autocast(&mut self, now: f64) -> Result<(), Error> {
+        self.advance_autocast(now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_collision_radius(&self, unit: HandleId) -> f32 {
+        self.unit_collision_radius(unit, "autocast").unwrap()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_decay(
         &mut self,

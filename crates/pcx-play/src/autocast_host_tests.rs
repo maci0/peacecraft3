@@ -1343,6 +1343,134 @@ fn corpse_target_filter_skips_non_raisable_and_dying_dead_units() {
 }
 
 #[test]
+fn repair_autocast_skips_ineligible_construction_sites_and_refuses_unadmitted_active() {
+    let (mut vm, a, b) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::WoundedUnit {
+            threshold: 1.0,
+            skip_under_construction: true,
+            reject_dead: true,
+        },
+        None,
+        Some("air,ground,organic,mechanical,structure,friend,self,neutral"),
+        "foot",
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    vm.host()
+        .inner
+        .native(
+            "SetUnitPosition",
+            &[Value::Handle(b), Value::Real(40.0), Value::Real(16.0)],
+        )
+        .unwrap();
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    // Different owner site (`b` is Player(5), `a` is Player(4)) skips cleanly.
+    vm.host()
+        .inner
+        .set_test_construction_site(b, None, false, false, false);
+    vm.host().inner.test_advance_autocast(first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    // Same-owner canceled site, autonomous site, and site already built by `a` all skip cleanly.
+    vm.host()
+        .inner
+        .set_test_construction_site(a, None, true, false, false);
+    vm.host().inner.test_advance_autocast(first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+    vm.host()
+        .inner
+        .set_test_construction_site(a, None, false, true, false);
+    vm.host().inner.test_advance_autocast(first + 6.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 15.0),
+        Some(first + 9.0)
+    );
+    vm.host()
+        .inner
+        .set_test_construction_site(a, Some(a), false, false, false);
+    vm.host().inner.test_advance_autocast(first + 9.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 15.0),
+        Some(first + 12.0)
+    );
+    // Active same-owner site with unadmitted construction rules still refuses cleanly.
+    vm.host()
+        .inner
+        .set_test_construction_site(a, None, false, false, false);
+    let err = format!(
+        "{:?}",
+        vm.host()
+            .inner
+            .test_advance_autocast(first + 12.0)
+            .unwrap_err()
+    );
+    assert!(err.contains("construction candidate present"), "{err}");
+}
+
+#[test]
+fn repair_autocast_walks_toward_out_of_range_completed_unit() {
+    let (mut vm, a, b) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::WoundedUnit {
+            threshold: 1.0,
+            skip_under_construction: true,
+            reject_dead: true,
+        },
+        None,
+        Some("air,ground,organic,mechanical,structure,friend,enemy,self,neutral"),
+        "foot",
+    );
+    let a_pos = vm.host().inner.executed_unit(a).unwrap().position.unwrap();
+    let a_col = vm.host().inner.test_collision_radius(a);
+    let b_col = vm.host().inner.test_collision_radius(b);
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    // Place `b` 0.5u outside cast range (Rng1=50 + a_col + b_col) so it stays inside scan range (+1.0u).
+    let offset = 50.0 + a_col + b_col + 0.5;
+    vm.host()
+        .inner
+        .native(
+            "SetUnitPosition",
+            &[
+                Value::Handle(b),
+                Value::Real(a_pos[0] + offset),
+                Value::Real(a_pos[1]),
+            ],
+        )
+        .unwrap();
+    vm.host().inner.set_test_life(b, 10.0);
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    // Should commit a walk-to-repair route and rearm at `minimum_after_cast` (1.0s) instead of refusing.
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 1.0)
+    );
+}
+
+#[test]
 fn air_unit_filter_retries_when_ground_only_and_refuses_for_flyer_or_ground_targs() {
     let (mut vm, _, _) = open_autocast_combat_vm_with_targs(
         crate::autocast_rules::NegativeFilter::AirUnit,
