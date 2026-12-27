@@ -649,6 +649,7 @@ pub(crate) mod tests {
             }
         );
         // force_stop suppresses speed even inside prop_window, while still turning.
+        // Fixture's nonstock reciprocal table wraps 12.0 to 6.0 (see normalization test above).
         assert_eq!(
             rules
                 .walking_step(
@@ -665,7 +666,7 @@ pub(crate) mod tests {
                 )
                 .unwrap(),
             WalkStep {
-                logical: 0.0,
+                logical: 6.0,
                 speed: 0.0,
             }
         );
