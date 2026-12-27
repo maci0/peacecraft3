@@ -2259,7 +2259,15 @@ fn parasite_target_filter_skips_hidden_and_already_parasited_targets() {
         .inner
         .native("ShowUnit", &[Value::Handle(b), Value::Bool(true)])
         .unwrap();
-    let err = advance(&mut vm, first + 6.0).unwrap_err();
+    // Marking `b` summoned (`UNIT_TYPE_SUMMONED`, `0xc99e70`) skips it cleanly.
+    vm.host().inner.test_set_summoned(b, true);
+    advance(&mut vm, first + 6.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 15.0),
+        Some(first + 9.0)
+    );
+    vm.host().inner.test_set_summoned(b, false);
+    let err = advance(&mut vm, first + 9.0).unwrap_err();
     assert!(err.contains("parasite candidate present"), "{err}");
 }
 

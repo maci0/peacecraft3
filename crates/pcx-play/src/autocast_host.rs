@@ -1856,6 +1856,11 @@ impl ObjectHost {
                     {
                         continue;
                     }
+                    // `0xc99e70` rejects `[target+0x454] & 0x04` (`UNIT_TYPE_SUMMONED`, table
+                    // `0xe6eae0`) with error `0x9f`.
+                    if candidate.summoned {
+                        continue;
+                    }
                     // `0xc99e3f..0xc99e55`: skip targets already carrying `BNpa`.
                     if self.unit_buffs.has_buff(candidate_id, *b"BNpa") {
                         continue;

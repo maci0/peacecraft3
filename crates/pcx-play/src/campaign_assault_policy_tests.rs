@@ -162,7 +162,9 @@ fn fixture(numeric: &NumericPolicy, scale: i8, weight: i32) -> BTreeMap<u32, Vec
         &[
             (4, &[0x8b, 0xbf]),
             (10, &[0xff, 0x90, 0xec, 0, 0, 0, 0x3b, 0xc7]),
+            (20, &[0xf6, 0x86, 0x54, 0x04, 0, 0, 0x40]),
             (32, &u32::from_be_bytes(*b"q123").to_le_bytes()),
+            (66, &[0xf6, 0x86, 0x54, 0x04, 0, 0, 0x40]),
             (78, &u32::from_be_bytes(*b"q123").to_le_bytes()),
             (47, &[0xf7, 0xd8, 0x1b, 0xc0, 0x83, 0xc0]),
             (53, &[3]),

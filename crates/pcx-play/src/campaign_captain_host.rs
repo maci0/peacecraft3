@@ -1014,9 +1014,13 @@ impl ObjectHost {
                 let other = usize::from(record.owner != requested_owner);
                 let structure = super::unit_types::structure(&record.definition)
                     .map_err(|why| self.inner.error("assault", Failure::UnitActivity(why)))?;
-                // shortcut: special-category ranking is unmapped beyond the source mine alias;
-                // replace after the native flag classification is qualified.
-                let tier = if record.definition.rawcode == rules.gold_mine {
+                // `0xad086b` / `0xad0899`: special tier applies to `UNIT_TYPE_TOWNHALL`
+                // (`[unit+0x454] & 0x40`, table `0xe6eae0`) and the decoded Haunted Gold Mine
+                // alias (`rules.gold_mine`, `'ugol'`).
+                let is_townhall =
+                    super::unit_types::class(&record.definition, "UNIT_TYPE_TOWNHALL")
+                        .map_err(|why| self.inner.error("assault", Failure::UnitActivity(why)))?;
+                let tier = if is_townhall || record.definition.rawcode == rules.gold_mine {
                     rules.special_tiers[other]
                 } else {
                     rules.owner_tiers[other][usize::from(structure)]

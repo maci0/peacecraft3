@@ -1,5 +1,4 @@
-//! First-captain assault operands and ordinary-member readiness.
-//! Special target-category flags and exact native target ranking remain unqualified.
+//! First-captain assault operands, target-category classification and ordinary-member readiness.
 use crate::{
     menu_lighting::REVIEWED_IMAGE,
     neutral_player::{RuleInputBudget, Sha256Digest, sha256},
@@ -21,7 +20,7 @@ pub struct Rules {
     pub gold_mine: [u8; 4],
     /// Ordinary nonstructure/structure priority tiers, requested owner first.
     pub owner_tiers: [[i32; 2]; 2],
-    /// Native special-category/explicit mine tiers; no invented canonical flag mapping.
+    /// Special-category (`UNIT_TYPE_TOWNHALL` via `[unit+0x454] & 0x40` and `gold_mine` alias) tiers.
     pub special_tiers: [i32; 2],
 }
 
@@ -197,6 +196,18 @@ impl Rules {
             &requested_owner,
             10,
             &[0xff, 0x90, 0xec, 0x00, 0x00, 0x00, 0x3b, 0xc7],
+        )?;
+        // Both `0xad086b` (requested owner) and `0xad0899` (other owner) test `[unit+0x454] & 0x40`
+        // (`UNIT_TYPE_TOWNHALL` in `0xe6eae0`) alongside `gold_mine` (`'ugol'`).
+        shape(
+            &requested_owner,
+            20,
+            &[0xf6, 0x86, 0x54, 0x04, 0x00, 0x00, 0x40],
+        )?;
+        shape(
+            &requested_owner,
+            66,
+            &[0xf6, 0x86, 0x54, 0x04, 0x00, 0x00, 0x40],
         )?;
         let gold_mine = word(&requested_owner, 32)?.to_be_bytes();
         if word(&requested_owner, 78)? != u32::from_be_bytes(gold_mine) {
