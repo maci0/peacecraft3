@@ -123,7 +123,7 @@ pub fn startup_random(
     let attack_init_scan = AttackInitScanPolicy::read(
         image,
         AttackInitScanBinding {
-            origin,
+            origin: origin.clone(),
             image_sha256,
             init_scan: window(0xb1928e, 53)?,
             idle_cadence_init: window(0x4166c0, 53)?,
@@ -132,11 +132,13 @@ pub fn startup_random(
         BUDGET,
     )
     .map_err(|e| e.to_string())?;
+    let item_policy = choose_random_item(image, origin)?;
     Ok(StartupRandomPolicies {
         engine_seed: std::sync::Arc::new(engine_seed),
         race_resolution: std::sync::Arc::new(race_resolution),
         wander_delay: std::sync::Arc::new(wander_delay),
         attack_init_scan: std::sync::Arc::new(attack_init_scan),
+        choose_random_item: std::sync::Arc::new(item_policy),
     })
 }
 

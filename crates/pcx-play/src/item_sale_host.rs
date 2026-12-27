@@ -3,8 +3,9 @@
 //! `IsItemIdSellable` answers the `sellable` field of the item row. An id with no row
 //! answers false, which is what the native's null lookup yields. A row whose sellable
 //! value is absent refuses. `ChooseRandomItemEx` picks uniformly among rows whose class
-//! ordinal and level match. The native's own candidate order and random draw are not
-//! reproduced: candidates are in ascending id order and the draw is one script RNG draw.
+//! ordinal and level match using the source-bound `ChooseRandomItemPolicy` secondary
+//! stream (`ch=35` on Legacy 1.29.2.9231, `0x48a7c0` -> `0x6c4940` -> `0x6c4b5d`).
+//! The native's own candidate order is not reproduced: candidates are in ascending id order.
 //! The `ITEM_TYPE_UNKNOWN` (7) branch is unread, so it refuses rather than guess.
 use super::super::{Error, Failure};
 use super::{Entry, EventSubject, ObjectHost, SaleContext};
@@ -88,9 +89,19 @@ impl ObjectHost {
         if candidates.is_empty() {
             return Ok(Value::Int(0));
         }
-        let last = i32::try_from(candidates.len() - 1)
+        let sides = u32::try_from(candidates.len())
             .map_err(|_| self.inner.error(CHOOSE, Failure::Capacity))?;
-        let pick = self.draw_random_integer(0, last, CHOOSE)?;
+        let channel = self
+            .startup_random_policies()
+            .ok_or_else(|| {
+                self.inner.error(
+                    CHOOSE,
+                    Failure::RandomSetup("ChooseRandomItemEx secondary RNG policy not admitted"),
+                )
+            })?
+            .choose_random_item
+            .channel();
+        let pick = self.draw_random_secondary_die(channel, sides, CHOOSE)?;
         let index =
             usize::try_from(pick).map_err(|_| self.inner.error(CHOOSE, Failure::Capacity))?;
         Ok(Value::Int(candidates[index]))

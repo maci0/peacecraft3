@@ -1220,6 +1220,7 @@ pub struct StartupRandomPolicies {
     pub race_resolution: Arc<RaceResolutionPolicy>,
     pub wander_delay: Arc<WanderDelayPolicy>,
     pub attack_init_scan: Arc<AttackInitScanPolicy>,
+    pub choose_random_item: Arc<ChooseRandomItemPolicy>,
 }
 
 impl StartupRandomPolicies {
@@ -1230,6 +1231,7 @@ impl StartupRandomPolicies {
             race_resolution: Arc::new(RaceResolutionPolicy::fixture()),
             wander_delay: Arc::new(WanderDelayPolicy::fixture()),
             attack_init_scan: Arc::new(AttackInitScanPolicy::fixture()),
+            choose_random_item: Arc::new(ChooseRandomItemPolicy::fixture()),
         }
     }
 }

@@ -13,6 +13,9 @@ native DestroyTimer takes timer t returns nothing
 type itemtype extends handle
 native IsItemIdSellable takes integer itemId returns boolean
 native ChooseRandomItemEx takes itemtype whichType, integer level returns integer
+native GetRandomInt takes integer lowBound, integer highBound returns integer
+native GetRandomReal takes real lowBound, real highBound returns real
+native SetRandomSeed takes integer seed returns nothing
 constant native ConvertItemType takes integer i returns itemtype
 globals
 constant itemtype ITEM_TYPE_PERMANENT = ConvertItemType(0)
@@ -125,4 +128,44 @@ fn the_unknown_type_branch_refuses_instead_of_guessing() {
         .native("ChooseRandomItemEx", &[Value::Int(7), Value::Int(3)])
         .unwrap_err();
     assert!(refused.contains("ITEM_TYPE_UNKNOWN"), "{refused}");
+}
+
+#[test]
+fn choose_uses_secondary_channel_35_and_leaves_primary_untouched() {
+    use crate::script_random::{
+        engine_seed::StartupRandomPolicies, order::CallSite, profile, state,
+    };
+    let mut h_unadmitted = host(table());
+    let refused = h_unadmitted
+        .native("ChooseRandomItemEx", &[Value::Int(0), Value::Int(3)])
+        .unwrap_err();
+    assert!(refused.contains("secondary RNG policy"), "{refused}");
+
+    let mut policy = profile::fixture();
+    policy.secondary_count = 36;
+    let policy = std::sync::Arc::new(policy);
+    let mut h = host(table())
+        .with_script_random(std::sync::Arc::clone(&policy), 36)
+        .unwrap();
+    h.initialize_game_random(0x1357_2468).unwrap();
+    h.admit_startup_random_policies(StartupRandomPolicies::fixture())
+        .unwrap();
+
+    let mut expected = h.script_random_state().cloned();
+    let primary_before = expected.as_ref().unwrap().primary_word();
+    let expected_pick = state::secondary_die(&policy, &mut expected, 35, 3).unwrap() as usize;
+    let expected_item = [SHIELD, SWORD, UNSOLD][expected_pick];
+
+    let picked = h
+        .native("ChooseRandomItemEx", &[Value::Int(0), Value::Int(3)])
+        .unwrap();
+    assert_eq!(picked, Value::Int(expected_item));
+    assert_eq!(
+        h.script_random_state().unwrap().primary_word(),
+        primary_before
+    );
+    assert_eq!(
+        h.script_random_calls().unwrap()[0].site,
+        CallSite::SecondaryDie { channel: 35 }
+    );
 }
