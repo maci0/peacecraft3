@@ -3247,6 +3247,7 @@ impl ObjectHost {
         if let Some(binding) = binding {
             self.commit_guard_binding(id, binding)?;
         }
+        self.sync_unit_auras(id)?;
         Ok(id)
     }
 

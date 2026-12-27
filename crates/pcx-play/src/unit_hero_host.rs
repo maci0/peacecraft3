@@ -1645,6 +1645,9 @@ impl ObjectHost {
             Ok(state.withdraw(alias))
         };
         let changed = outcome.map_err(|detail| self.hero_error(name, detail.into()))?;
+        if changed {
+            self.sync_unit_auras(unit)?;
+        }
         Ok(Value::Bool(changed))
     }
 
@@ -1803,6 +1806,7 @@ impl ObjectHost {
             state.levels.push((alias, first_rank));
         }
         state.hero.as_mut().expect("hero").skill_points -= 1;
+        self.sync_unit_auras(*unit)?;
         self.push_hero_events(
             events,
             *unit,

@@ -387,6 +387,79 @@ impl Rules {
             timing: classes.timing,
         })
     }
+
+    /// Build a [`HeldAura`] from already-resolved ranked ability fields (for hero/unit aura
+    /// abilities across levels 1..=N). Returns `Ok(None)` if `code` is not one of the decoded
+    /// aura classes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn aura_from_ranked_fields(
+        &self,
+        code: &str,
+        alias: &str,
+        area: f32,
+        data_a: f32,
+        data_b: f32,
+        data_c: f32,
+        data_d: f32,
+        targs: &str,
+        buff: &str,
+    ) -> Result<Option<HeldAura>, String> {
+        let Some(classes) = self.auras.as_ref() else {
+            return Ok(None);
+        };
+        if !self.is_aura_class(code) {
+            return Ok(None);
+        }
+        if let Some(key) = classes.misc.ok_or_else(|| {
+            format!("aura {alias} reads Misc keys, which this rule set was not given")
+        })? {
+            return Err(format!(
+                "aura {alias}: Misc/{key} is set, which changes the target test; that is not modelled"
+            ));
+        }
+        if !area.is_finite() || area <= 0.0 {
+            return Err(format!("Area of aura {alias} is not positive"));
+        }
+        let effect = if code == classes.command {
+            AuraEffect::Command {
+                amount: data_a,
+                melee: data_b != 0.0,
+                ranged: data_c != 0.0,
+                flat: data_d != 0.0,
+            }
+        } else if code == classes.unholy {
+            if data_c != 0.0 {
+                return Err(format!(
+                    "aura {alias} DataC is set: the percent mode of the unholy aura is not modelled"
+                ));
+            }
+            if data_b < 0.0 {
+                return Err(format!("aura {alias} DataB is negative"));
+            }
+            AuraEffect::Unholy {
+                speed: data_a,
+                regen: data_b,
+            }
+        } else {
+            if data_b != 0.0 {
+                return Err(format!(
+                    "aura {alias} DataB is set: the percent mode is not decoded"
+                ));
+            }
+            if code == classes.devotion {
+                AuraEffect::Devotion { armor: data_a }
+            } else {
+                AuraEffect::Brilliance { mana: data_a }
+            }
+        };
+        Ok(Some(HeldAura {
+            effect,
+            area,
+            targets: aura_targets(alias, targs)?,
+            buff: fourcc(alias, "BuffID", buff)?,
+            timing: classes.timing,
+        }))
+    }
 }
 
 /// Class tokens of an aura row's `targs1`. The relationship and state tokens the shipped rows

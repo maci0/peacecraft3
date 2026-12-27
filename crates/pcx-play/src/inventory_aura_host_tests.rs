@@ -612,3 +612,41 @@ fn an_attack_that_targets_only_trees_or_has_no_dice_is_not_covered() {
         assert_eq!(!buffs(&f.h, f.hero).is_empty(), covered);
     }
 }
+
+#[test]
+fn unit_devotion_aura_ability_applies_self_buff_armor_and_stops_on_removal() {
+    let mut f = open();
+    assert_eq!(f.h.aura_armor_bonus(f.hero), 0.0);
+    assert!(buffs(&f.h, f.hero).is_empty());
+    assert_eq!(
+        f.h.native(
+            "UnitAddAbility",
+            &[
+                Value::Handle(f.hero),
+                Value::Int(i32::from_be_bytes(*b"AIad"))
+            ],
+        ),
+        Ok(Value::Bool(true))
+    );
+    assert_eq!(f.h.aura_armor_bonus(f.hero), ARMOR);
+    assert_eq!(buffs(&f.h, f.hero), [*b"BHad"]);
+    let ally = at(&mut f.h, b"u001", 4, NEAR);
+    let start = f.h.timer_game_time().unwrap();
+    run(&mut f.h, start + 1.0);
+    assert_eq!(f.h.aura_armor_bonus(ally), ARMOR);
+    assert_eq!(
+        f.h.native(
+            "UnitRemoveAbility",
+            &[
+                Value::Handle(f.hero),
+                Value::Int(i32::from_be_bytes(*b"AIad"))
+            ],
+        ),
+        Ok(Value::Bool(true))
+    );
+    let removed = f.h.timer_game_time().unwrap();
+    run(&mut f.h, removed + BUFF_LIFE + 0.1);
+    assert_eq!(f.h.aura_armor_bonus(f.hero), 0.0);
+    assert_eq!(f.h.aura_armor_bonus(ally), 0.0);
+    assert!(buffs(&f.h, f.hero).is_empty());
+}

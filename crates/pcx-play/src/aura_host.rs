@@ -88,9 +88,16 @@ struct AppliedBuff {
 /// (`0x10db0a8`, read by `0xb1dbf0` and `0xc25050`).
 const HALF: f32 = 0.5;
 
+/// Identity of one running aura source: either a held item or an active unit/hero ability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SourceKey {
+    Item(HandleId),
+    UnitAbility(HandleId, [u8; 4]),
+}
+
 #[derive(Default)]
 pub(super) struct State {
-    sources: BTreeMap<HandleId, Source>,
+    sources: BTreeMap<SourceKey, Source>,
     buffs: BTreeMap<(HandleId, [u8; 4]), AppliedBuff>,
 }
 
@@ -103,8 +110,8 @@ impl State {
 /// Which event of the clocks runs next.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Due {
-    Tick(f64, HandleId),
-    Scan(f64, HandleId),
+    Tick(f64, SourceKey),
+    Scan(f64, SourceKey),
     Expiry(f64, HandleId, [u8; 4]),
 }
 
@@ -158,8 +165,9 @@ impl ObjectHost {
     ) -> Result<(), Error> {
         self.require_aura_host(holder)?;
         let now = self.timer_game_time().expect("checked clock");
+        let key = SourceKey::Item(item);
         self.auras.sources.insert(
-            item,
+            key,
             Source {
                 holder,
                 aura,
@@ -169,12 +177,140 @@ impl ObjectHost {
                 report_stay: false,
             },
         );
-        self.aura_report(item, holder, now)
+        self.aura_report(key, holder, now)
     }
 
     /// Stops the aura of `item`: its timers and scan end. Buffs it applied are not removed.
     pub(super) fn stop_item_aura(&mut self, item: HandleId) {
-        self.auras.sources.remove(&item);
+        self.auras.sources.remove(&SourceKey::Item(item));
+    }
+
+    /// Reconciles active aura-ability sources carried by `unit` (e.g. hero `AHad`, `AHab`,
+    /// `AUau`, `AOac`). Safe no-op when aura rules, hero tables, clock, or position are absent.
+    /// Applies/refreshes the holder's buff immediately when a source starts or changes rank.
+    pub(super) fn sync_unit_auras(&mut self, unit: HandleId) -> Result<(), Error> {
+        let Some(now) = self.timer_game_time() else {
+            return Ok(());
+        };
+        let Some(rules) = self.powerup_rules() else {
+            return Ok(());
+        };
+        let Ok(record) = self.executed_unit(unit) else {
+            return Ok(());
+        };
+        if record.position.is_none() || record.combat.as_ref().is_some_and(|c| c.dead) {
+            return Ok(());
+        }
+        let levels: Vec<([u8; 4], i32)> = record
+            .abilities
+            .iter()
+            .flat_map(|abilities| abilities.levels())
+            .filter(|(_, rank)| *rank > 0)
+            .collect();
+        let mut active: Vec<([u8; 4], HeldAura)> = Vec::new();
+        for (alias, rank) in levels {
+            let Ok(code) = self.ability_data_text(alias, "code") else {
+                continue;
+            };
+            let code = code.trim();
+            if !rules.is_aura_class(code) {
+                continue;
+            }
+            let alias_str = match std::str::from_utf8(&alias) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let read_opt_f32 = |stem: &str| -> f32 {
+                self.hero_ability_level_cell_including_marker(
+                    alias,
+                    stem,
+                    rank,
+                    pcx_objects::editor::FieldKind::Unreal,
+                )
+                .ok()
+                .and_then(|text| {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() || matches!(trimmed, "-" | "_") {
+                        Some(0.0)
+                    } else {
+                        trimmed.parse::<f32>().ok()
+                    }
+                })
+                .unwrap_or(0.0)
+            };
+            let area = read_opt_f32("Area");
+            let data_a = read_opt_f32("DataA");
+            let data_b = read_opt_f32("DataB");
+            let data_c = read_opt_f32("DataC");
+            let data_d = read_opt_f32("DataD");
+            let targs = self
+                .hero_ability_level_cell_including_marker(
+                    alias,
+                    "targs",
+                    rank,
+                    pcx_objects::editor::FieldKind::Token,
+                )
+                .unwrap_or_default();
+            let buff = self
+                .hero_ability_level_cell_including_marker(
+                    alias,
+                    "BuffID",
+                    rank,
+                    pcx_objects::editor::FieldKind::Token,
+                )
+                .unwrap_or_default();
+            let Some(rules) = self.powerup_rules() else {
+                break;
+            };
+            if let Ok(Some(aura)) = rules.aura_from_ranked_fields(
+                code, alias_str, area, data_a, data_b, data_c, data_d, &targs, &buff,
+            ) {
+                active.push((alias, aura));
+            }
+        }
+        let stale: Vec<SourceKey> = self
+            .auras
+            .sources
+            .keys()
+            .copied()
+            .filter(|key| match key {
+                SourceKey::UnitAbility(owner, alias) => {
+                    *owner == unit && !active.iter().any(|(a, _)| a == alias)
+                }
+                SourceKey::Item(_) => false,
+            })
+            .collect();
+        for key in stale {
+            self.auras.sources.remove(&key);
+        }
+        for (alias, aura) in active {
+            let key = SourceKey::UnitAbility(unit, alias);
+            let changed = match self.auras.sources.get_mut(&key) {
+                Some(existing) if existing.aura == aura => false,
+                Some(existing) => {
+                    existing.aura = aura;
+                    true
+                }
+                None => {
+                    self.auras.sources.insert(
+                        key,
+                        Source {
+                            holder: unit,
+                            aura,
+                            next_tick: now + aura.timing.tick,
+                            next_scan: now + aura.timing.scan,
+                            listed: BTreeSet::new(),
+                            report_stay: false,
+                        },
+                    );
+                    true
+                }
+            };
+            if changed {
+                self.aura_report(key, unit, now)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn aura_active(&self, holder: HandleId) -> bool {
@@ -280,9 +416,9 @@ impl ObjectHost {
         }
     }
 
-    /// One report of `target` to the source of `item`: applies or refreshes the buff.
-    fn aura_report(&mut self, item: HandleId, target: HandleId, now: f64) -> Result<(), Error> {
-        let Some(source) = self.auras.sources.get(&item) else {
+    /// One report of `target` to the source `key`: applies or refreshes the buff.
+    fn aura_report(&mut self, key: SourceKey, target: HandleId, now: f64) -> Result<(), Error> {
+        let Some(source) = self.auras.sources.get(&key) else {
             return Ok(());
         };
         let (holder, aura) = (source.holder, source.aura);
@@ -521,25 +657,25 @@ impl ObjectHost {
         Ok(())
     }
 
-    fn aura_tick(&mut self, item: HandleId, now: f64) -> Result<(), Error> {
-        let Some(source) = self.auras.sources.get_mut(&item) else {
+    fn aura_tick(&mut self, key: SourceKey, now: f64) -> Result<(), Error> {
+        let Some(source) = self.auras.sources.get_mut(&key) else {
             return Ok(());
         };
         source.next_tick += source.aura.timing.tick;
         source.report_stay = true;
         let holder = source.holder;
-        self.aura_report(item, holder, now)
+        self.aura_report(key, holder, now)
     }
 
-    fn aura_scan(&mut self, item: HandleId, now: f64) -> Result<(), Error> {
-        let Some(source) = self.auras.sources.get_mut(&item) else {
+    fn aura_scan(&mut self, key: SourceKey, now: f64) -> Result<(), Error> {
+        let Some(source) = self.auras.sources.get_mut(&key) else {
             return Ok(());
         };
         source.next_scan += source.aura.timing.scan;
         let stay = std::mem::take(&mut source.report_stay);
         let (holder, aura) = (source.holder, source.aura);
         let in_range = self.aura_in_range(holder, &aura)?;
-        let Some(source) = self.auras.sources.get_mut(&item) else {
+        let Some(source) = self.auras.sources.get_mut(&key) else {
             return Ok(());
         };
         let reported: Vec<HandleId> = in_range
@@ -549,7 +685,7 @@ impl ObjectHost {
             .collect();
         source.listed = in_range;
         for unit in reported {
-            self.aura_report(item, unit, now)?;
+            self.aura_report(key, unit, now)?;
         }
         Ok(())
     }
@@ -668,8 +804,12 @@ impl ObjectHost {
         Ok(())
     }
 
-    /// A dead or removed unit keeps no aura buff.
+    /// A dead or removed unit keeps no aura buff or unit-ability aura source.
     pub(super) fn forget_aura_unit(&mut self, unit: HandleId) -> Result<(), Error> {
+        self.auras.sources.retain(|key, _| match key {
+            SourceKey::UnitAbility(owner, _) => *owner != unit,
+            SourceKey::Item(_) => true,
+        });
         let now = self.timer_game_time().unwrap_or(0.0);
         let buffs: Vec<[u8; 4]> = self
             .auras
