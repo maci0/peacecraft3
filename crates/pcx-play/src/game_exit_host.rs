@@ -20,6 +20,10 @@ const TUTORIAL_CLEARED: &str = "SetTutorialCleared";
 const OP_CINEMATIC: &str = "SetOpCinematicAvailable";
 const ED_CINEMATIC: &str = "SetEdCinematicAvailable";
 const SAVE_GAME_EXISTS: &str = "SaveGameExists";
+const SAVE_GAME: &str = "SaveGame";
+const LOAD_GAME: &str = "LoadGame";
+const COPY_SAVE_GAME: &str = "CopySaveGame";
+const REMOVE_SAVE_DIR: &str = "RemoveSaveDirectory";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameExitRequest {
@@ -30,7 +34,7 @@ pub struct GameExitRequest {
 }
 
 pub(super) struct GameExits {
-    admitted: [bool; 11],
+    admitted: [bool; 15],
     max_pending: usize,
     requests: Vec<GameExitRequest>,
     progress: Option<(Progress, Arc<dyn Storage>)>,
@@ -50,7 +54,7 @@ impl ObjectHost {
         }
         std::alloc::Layout::array::<GameExitRequest>(max_pending)
             .map_err(|_| self.inner.error(END_GAME, Failure::Capacity))?;
-        let mut admitted = [false; 11];
+        let mut admitted = [false; 15];
         for (index, (name, args, result, is_constant)) in [
             (END_GAME, &["boolean"][..], "nothing", false),
             (
@@ -68,6 +72,10 @@ impl ObjectHost {
             (OP_CINEMATIC, &["integer", "boolean"][..], "nothing", false),
             (ED_CINEMATIC, &["integer", "boolean"][..], "nothing", false),
             (SAVE_GAME_EXISTS, &["string"][..], "boolean", false),
+            (SAVE_GAME, &["string"][..], "nothing", false),
+            (LOAD_GAME, &["string", "boolean"][..], "nothing", false),
+            (COPY_SAVE_GAME, &["string", "string"][..], "boolean", false),
+            (REMOVE_SAVE_DIR, &["string"][..], "boolean", false),
         ]
         .into_iter()
         .enumerate()
@@ -251,6 +259,18 @@ impl ObjectHost {
         if name == SAVE_GAME_EXISTS && state.admitted[10] {
             return Some(self.save_game_exists(args));
         }
+        if name == SAVE_GAME && state.admitted[11] {
+            return Some(self.refuse_script_save(SAVE_GAME, args, 1));
+        }
+        if name == LOAD_GAME && state.admitted[12] {
+            return Some(self.refuse_script_save(LOAD_GAME, args, 2));
+        }
+        if name == COPY_SAVE_GAME && state.admitted[13] {
+            return Some(self.missing_save_bool(COPY_SAVE_GAME, args, 2));
+        }
+        if name == REMOVE_SAVE_DIR && state.admitted[14] {
+            return Some(self.missing_save_bool(REMOVE_SAVE_DIR, args, 1));
+        }
         if name != END_GAME || !state.admitted[0] {
             return None;
         }
@@ -397,6 +417,57 @@ impl ObjectHost {
                 Failure::ClockState("SaveGameExists expects one string"),
             )),
         }
+    }
+
+    /// `SaveGame` (`0x4a5c50`) / `LoadGame` (`0x4a2690`): refuse explicitly instead of
+    /// pretending to persist or reload game state (`docs/re-notes/script-saved-games.md`).
+    fn refuse_script_save(
+        &self,
+        name: &str,
+        args: &[Value],
+        expected_args: usize,
+    ) -> Result<Value, Error> {
+        let shape_ok = matches!(
+            (expected_args, args),
+            (1, [Value::Str(_) | Value::Null]) | (2, [Value::Str(_) | Value::Null, Value::Bool(_)])
+        );
+        if !shape_ok {
+            return Err(self.inner.error(
+                name,
+                Failure::CampaignProgress("unexpected argument shape".into()),
+            ));
+        }
+        Err(self.inner.error(
+            name,
+            Failure::CampaignProgress(
+                "script saved-game store is not admitted by this host".into(),
+            ),
+        ))
+    }
+
+    /// `CopySaveGame` (`0x48ae30`) / `RemoveSaveDirectory` (`0x4a5220`): without an admitted
+    /// script-saved-game store, report `false` without probing or modifying the host filesystem.
+    fn missing_save_bool(
+        &self,
+        name: &str,
+        args: &[Value],
+        expected_args: usize,
+    ) -> Result<Value, Error> {
+        let shape_ok = matches!(
+            (expected_args, args),
+            (1, [Value::Str(_) | Value::Null])
+                | (
+                    2,
+                    [Value::Str(_) | Value::Null, Value::Str(_) | Value::Null]
+                )
+        );
+        if !shape_ok {
+            return Err(self.inner.error(
+                name,
+                Failure::CampaignProgress("unexpected argument shape".into()),
+            ));
+        }
+        Ok(Value::Bool(false))
     }
 
     fn change_level(&mut self, args: &[Value]) -> Result<Value, Error> {

@@ -84,7 +84,9 @@ constant native GetCameraTargetPositionX takes nothing returns real
 constant native GetCameraTargetPositionY takes nothing returns real
 constant native GetCameraField takes camerafield f returns real
 native CameraSetSourceNoise takes real mag, real velocity returns nothing
+native CameraSetSourceNoiseEx takes real mag, real velocity, boolean vertOnly returns nothing
 native CameraSetTargetNoise takes real mag, real velocity returns nothing
+native CameraSetTargetNoiseEx takes real mag, real velocity, boolean vertOnly returns nothing
 globals
 constant fgamestate CLOCK = ConvertFGameState(2)
 constant fgamestate OTHER = ConvertFGameState(1)
@@ -559,6 +561,37 @@ fn camera_getters_report_live_target_and_fields_with_angles_in_radians() {
         .is_err()
     );
     assert_eq!(h.camera_source_noise(), Some([0.0, 0.0]));
+    h.native(
+        "CameraSetSourceNoiseEx",
+        &[Value::Real(12.0), Value::Real(500.0), Value::Bool(true)],
+    )
+    .unwrap();
+    assert_eq!(h.camera_source_noise(), Some([12.0, 500.0]));
+    assert_eq!(h.camera_source_noise_vert_only(), Some(true));
+    h.native(
+        "CameraSetTargetNoiseEx",
+        &[Value::Real(8.0), Value::Real(250.0), Value::Bool(true)],
+    )
+    .unwrap();
+    assert_eq!(h.camera_target_noise(), Some([8.0, 250.0]));
+    assert_eq!(h.camera_target_noise_vert_only(), Some(true));
+    h.native(
+        "CameraSetSourceNoise",
+        &[Value::Real(4.0), Value::Real(100.0)],
+    )
+    .unwrap();
+    assert_eq!(h.camera_source_noise_vert_only(), Some(false));
+    assert!(
+        h.native(
+            "CameraSetTargetNoiseEx",
+            &[
+                Value::Real(f32::INFINITY),
+                Value::Real(1.0),
+                Value::Bool(false)
+            ],
+        )
+        .is_err()
+    );
 }
 
 #[test]

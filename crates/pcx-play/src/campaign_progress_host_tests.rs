@@ -195,6 +195,10 @@ fn tutorial_cinematics_persist_in_v4_and_save_queries_stay_safe() {
         "native SetOpCinematicAvailable takes integer c, boolean a returns nothing\n",
         "native SetEdCinematicAvailable takes integer c, boolean a returns nothing\n",
         "native SaveGameExists takes string saveName returns boolean\n",
+        "native SaveGame takes string saveFileName returns nothing\n",
+        "native LoadGame takes string saveFileName, boolean doScoreScreen returns nothing\n",
+        "native CopySaveGame takes string sourceSaveName, string destSaveName returns boolean\n",
+        "native RemoveSaveDirectory takes string sourceDirName returns boolean\n",
         "constant native GetSaveBasicFilename takes nothing returns string\n",
     );
     let memory = Arc::new(Memory::default());
@@ -213,6 +217,31 @@ fn tutorial_cinematics_persist_in_v4_and_save_queries_stay_safe() {
     );
     assert_eq!(
         h.native("SaveGameExists", &[Value::Null]).unwrap(),
+        Value::Bool(false)
+    );
+    assert!(
+        h.native("SaveGame", &[Value::Str("slot1".into())]).is_err(),
+        "SaveGame must refuse instead of faking a write"
+    );
+    assert!(
+        h.native(
+            "LoadGame",
+            &[Value::Str("slot1".into()), Value::Bool(false)]
+        )
+        .is_err(),
+        "LoadGame must refuse instead of faking a load"
+    );
+    assert_eq!(
+        h.native(
+            "CopySaveGame",
+            &[Value::Str("src".into()), Value::Str("dst".into())],
+        )
+        .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("RemoveSaveDirectory", &[Value::Str("dir".into())])
+            .unwrap(),
         Value::Bool(false)
     );
     assert_eq!(h.native("GetSaveBasicFilename", &[]).unwrap(), Value::Null);

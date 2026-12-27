@@ -7,7 +7,7 @@ use pcx_objects::editor::camera::GameCamera;
 use pcx_script::{HandleId, Value};
 use std::collections::BTreeMap;
 
-const NATIVES: [(&str, &[&str], &str, bool); 14] = [
+const NATIVES: [(&str, &[&str], &str, bool); 16] = [
     (
         "PanCameraToTimed",
         &["real", "real", "real"],
@@ -29,7 +29,19 @@ const NATIVES: [(&str, &[&str], &str, bool); 14] = [
     ("GetCameraTargetPositionY", &[], "real", true),
     ("GetCameraField", &["camerafield"], "real", true),
     ("CameraSetSourceNoise", &["real", "real"], "nothing", false),
+    (
+        "CameraSetSourceNoiseEx",
+        &["real", "real", "boolean"],
+        "nothing",
+        false,
+    ),
     ("CameraSetTargetNoise", &["real", "real"], "nothing", false),
+    (
+        "CameraSetTargetNoiseEx",
+        &["real", "real", "boolean"],
+        "nothing",
+        false,
+    ),
     (
         TARGET_CONTROLLER,
         &["unit", "real", "real", "boolean"],
@@ -124,10 +136,12 @@ pub(super) struct CameraView {
     smoothing: Option<f32>,
     quick: Option<[f32; 2]>,
     scroll_rates: [f32; 2],
-    /// Last `CameraSetSourceNoise` magnitude and velocity. No shake samples.
+    /// Last `CameraSetSourceNoise`/`Ex` magnitude and velocity. No shake samples.
     source_noise: Option<[f32; 2]>,
-    /// Last `CameraSetTargetNoise` magnitude and velocity. No shake samples.
+    source_noise_vert_only: bool,
+    /// Last `CameraSetTargetNoise`/`Ex` magnitude and velocity. No shake samples.
     target_noise: Option<[f32; 2]>,
+    target_noise_vert_only: bool,
     /// Last `SetCameraTargetController` call. The camera does not follow it yet.
     controller: Option<TargetController>,
 }
@@ -181,7 +195,9 @@ impl ObjectHost {
             quick: None,
             scroll_rates: [camera.forward_rate, camera.strafe_rate],
             source_noise: None,
+            source_noise_vert_only: false,
             target_noise: None,
+            target_noise_vert_only: false,
             controller: None,
         });
         Ok(())
@@ -276,6 +292,18 @@ impl ObjectHost {
     /// Last executed source-noise magnitude and velocity, if any call stored one.
     pub fn camera_source_noise(&self) -> Option<[f32; 2]> {
         self.camera_view.as_ref()?.source_noise
+    }
+
+    /// Whether the last source-noise call requested vertical-only shaking.
+    pub fn camera_source_noise_vert_only(&self) -> Option<bool> {
+        let view = self.camera_view.as_ref()?;
+        view.source_noise.map(|_| view.source_noise_vert_only)
+    }
+
+    /// Whether the last target-noise call requested vertical-only shaking.
+    pub fn camera_target_noise_vert_only(&self) -> Option<bool> {
+        let view = self.camera_view.as_ref()?;
+        view.target_noise.map(|_| view.target_noise_vert_only)
     }
 
     /// `SetCameraField` (`0x4a71a0`) calls `0x5e30e0(field, value, duration, 1)` on the
@@ -476,6 +504,26 @@ impl ObjectHost {
             if name == SET_FIELD {
                 return self.set_camera_field(args);
             }
+            if matches!(name, "CameraSetSourceNoiseEx" | "CameraSetTargetNoiseEx") {
+                let [magnitude, velocity, Value::Bool(vert_only)] = args else {
+                    return Err(self.inner.error(name, Failure::Signature));
+                };
+                let (Some(magnitude), Some(velocity)) = (
+                    magnitude.as_real().filter(|r| r.is_finite()),
+                    velocity.as_real().filter(|r| r.is_finite()),
+                ) else {
+                    return Err(fail("finite reals required"));
+                };
+                let view = self.camera_view.as_mut().expect("admitted");
+                if name == "CameraSetSourceNoiseEx" {
+                    view.source_noise = Some([magnitude, velocity]);
+                    view.source_noise_vert_only = *vert_only;
+                } else {
+                    view.target_noise = Some([magnitude, velocity]);
+                    view.target_noise_vert_only = *vert_only;
+                }
+                return Ok(Value::Null);
+            }
             let reals = args
                 .iter()
                 .map(|v| v.as_real().filter(|r| r.is_finite()))
@@ -564,9 +612,11 @@ impl ObjectHost {
                 ("SetCameraQuickPosition", &[x, y]) => view.quick = Some([x, y]),
                 ("CameraSetSourceNoise", &[magnitude, velocity]) => {
                     view.source_noise = Some([magnitude, velocity]);
+                    view.source_noise_vert_only = false;
                 }
                 ("CameraSetTargetNoise", &[magnitude, velocity]) => {
                     view.target_noise = Some([magnitude, velocity]);
+                    view.target_noise_vert_only = false;
                 }
                 ("GetCameraTargetPositionX" | "GetCameraTargetPositionY", []) => {
                     let point = view

@@ -58,7 +58,9 @@ impl ObjectHost {
             // camera_view_host.rs
             "CameraSetSmoothingFactor",
             "CameraSetSourceNoise",
+            "CameraSetSourceNoiseEx",
             "CameraSetTargetNoise",
+            "CameraSetTargetNoiseEx",
             "GetCameraEyePositionLoc",
             "GetCameraField",
             "GetCameraTargetPositionLoc",
