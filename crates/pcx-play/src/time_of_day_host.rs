@@ -26,7 +26,7 @@ struct NativeTimeOfDay {
 /// Computes elapsed time between two native queue points (`0x8b7660`):
 /// `soft_sub(now.local, origin.local)` flushed to `0.0` below `minimum_bits`,
 /// plus `(now.cycle - origin.cycle) * cycle_bits` when cycles differ.
-fn native_elapsed_bits(
+pub(super) fn native_elapsed_bits(
     now: Point,
     origin: Point,
     minimum_bits: u32,

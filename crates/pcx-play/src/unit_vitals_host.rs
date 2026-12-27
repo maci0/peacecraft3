@@ -4,6 +4,7 @@
 //!
 //! Regeneration integrates the per-second rates over game time between
 //! advances. Day and night eligibility uses the admitted time-of-day clock.
+use super::time_of_day::native_elapsed_bits;
 use super::unit_activity::{balance_real, balance_signed_real};
 use super::unit_creation::ExecutedUnit;
 use super::{Entry, Error, Failure, ObjectHost};
@@ -12,6 +13,8 @@ use crate::inventory_powerup_host::{
     reprice_life_scaled, reprice_mana, reprice_max_life, reprice_max_mana, round_life,
     scale_life_component,
 };
+use crate::native_game_clock::{Driver, Point};
+use crate::script_random::real;
 use pcx_objects::editor::FieldSource;
 use pcx_objects::editor::misc::HeroVitals;
 use pcx_objects::editor::{FieldKind, SlkId};
@@ -37,6 +40,139 @@ pub enum RegenType {
     Blight,
 }
 
+/// Maximum sub-step iterations performed in a single legacy regeneration advance.
+const MAX_LEGACY_REGEN_STEPS: u64 = 200_000;
+
+/// Lazy soft-float pool state matching Legacy 1.29.2.9231 `0x8c5090` / `0x8c46e0` / `0x8b7660`.
+///
+/// The pool base values (`+0x78`), summed rates (`+0x7c`), and timestamps (`+0x70/+0x74`) stay
+/// un-rebased across ordinary reads/ticks so repeated `real::mul`/`real::add` evaluations do not
+/// accumulate rounding drift; they rebase only when a rate, pool value, max, or lifecycle state
+/// changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeRegen {
+    pub life_base_bits: u32,
+    pub life_projected_bits: u32,
+    pub life_max_bits: u32,
+    pub life_rate_bits: Option<u32>,
+    pub life_stamp: Point,
+    pub mana_base_bits: u32,
+    pub mana_projected_bits: u32,
+    pub mana_max_bits: u32,
+    pub mana_rate_bits: Option<u32>,
+    pub mana_stamp: Point,
+    pub last_point: Point,
+}
+
+impl NativeRegen {
+    fn new(life: f32, max_life: f32, mana: f32, max_mana: f32, origin: Point) -> Self {
+        let life_bits = life.to_bits();
+        let mana_bits = mana.to_bits();
+        Self {
+            life_base_bits: life_bits,
+            life_projected_bits: life_bits,
+            life_max_bits: max_life.to_bits(),
+            life_rate_bits: None,
+            life_stamp: origin,
+            mana_base_bits: mana_bits,
+            mana_projected_bits: mana_bits,
+            mana_max_bits: max_mana.to_bits(),
+            mana_rate_bits: None,
+            mana_stamp: origin,
+            last_point: origin,
+        }
+    }
+
+    fn rebase_all(&mut self, life: f32, max_life: f32, mana: f32, max_mana: f32, point: Point) {
+        let life_bits = life.to_bits();
+        let mana_bits = mana.to_bits();
+        self.life_base_bits = life_bits;
+        self.life_projected_bits = life_bits;
+        self.life_max_bits = max_life.to_bits();
+        self.life_rate_bits = None;
+        self.life_stamp = point;
+        self.mana_base_bits = mana_bits;
+        self.mana_projected_bits = mana_bits;
+        self.mana_max_bits = max_mana.to_bits();
+        self.mana_rate_bits = None;
+        self.mana_stamp = point;
+        self.last_point = point;
+    }
+
+    fn set_life(&mut self, life: f32, max_life: f32, point: Point) {
+        let bits = life.to_bits();
+        self.life_base_bits = bits;
+        self.life_projected_bits = bits;
+        self.life_max_bits = max_life.to_bits();
+        self.life_stamp = point;
+    }
+
+    fn set_mana(&mut self, mana: f32, max_mana: f32, point: Point) {
+        let bits = mana.to_bits();
+        self.mana_base_bits = bits;
+        self.mana_projected_bits = bits;
+        self.mana_max_bits = max_mana.to_bits();
+        self.mana_stamp = point;
+    }
+
+    /// Evaluates `clamp(base + rate * dt, lower, upper)` matching `0x8c5090` (lower bound first,
+    /// then upper) and rebases only when the external value, max, or rate changed.
+    #[allow(clippy::too_many_arguments)]
+    fn project_pool(
+        current: f32,
+        lower: f32,
+        upper: f32,
+        rate: f32,
+        base_bits: &mut u32,
+        projected_bits: &mut u32,
+        max_bits: &mut u32,
+        rate_bits: &mut Option<u32>,
+        stamp: &mut Point,
+        last_point: Point,
+        now_point: Point,
+        min_bits: u32,
+        cycle_bits: u32,
+    ) -> Option<f32> {
+        let current_bits = current.to_bits();
+        let upper_bits = upper.to_bits();
+        let new_rate_bits = real::from_f32(rate).ok()?;
+        if current_bits != *projected_bits || upper_bits != *max_bits {
+            *base_bits = current_bits;
+            *projected_bits = current_bits;
+            *max_bits = upper_bits;
+            *stamp = last_point;
+        }
+        let active_rate = match *rate_bits {
+            Some(old_rate) => old_rate,
+            None => {
+                *rate_bits = Some(new_rate_bits);
+                new_rate_bits
+            }
+        };
+        let dt = native_elapsed_bits(now_point, *stamp, min_bits, cycle_bits)?;
+        let checked_base = real::from_f32(f32::from_bits(*base_bits)).ok()?;
+        let delta = real::mul(active_rate, dt).ok()?;
+        let raw = real::add(checked_base, delta).ok()?;
+        let value = f32::from_bits(raw);
+        let clamped = if value < lower {
+            lower
+        } else if value > upper {
+            upper
+        } else {
+            value
+        };
+        let clamped_bits = clamped.to_bits();
+        if new_rate_bits != active_rate {
+            *base_bits = clamped_bits;
+            *stamp = now_point;
+            *rate_bits = Some(new_rate_bits);
+        }
+        *projected_bits = clamped_bits;
+        *max_bits = upper_bits;
+        Some(clamped)
+    }
+}
+
 /// Per-second rates before the hero attribute terms, and the life eligibility token.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Regen {
@@ -51,6 +187,8 @@ pub struct Regen {
     /// Game time through which this unit's regeneration is integrated. Set to the
     /// creation time, so a unit never regenerates for time before it existed.
     pub through: f64,
+    /// Lazy native soft-float pool state when `native_game_clock` is admitted.
+    pub native: Option<NativeRegen>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -571,6 +709,7 @@ impl ObjectHost {
             through: self
                 .timer_game_time()
                 .ok_or_else(|| fail("regeneration requires the game clock".into()))?,
+            native: None,
         };
         if !health_handicap.is_finite() {
             return Err(fail("invalid health handicap".into()));
@@ -586,10 +725,15 @@ impl ObjectHost {
             max_mana += intelligence * rules.bonuses.mana_per_intelligence;
             mana = max_mana;
         }
+        let mana = mana.min(max_mana);
+        let mut regen = regen;
+        if let Some(origin) = self.current_native_regen_point() {
+            regen.native = Some(NativeRegen::new(max_life, max_life, mana, max_mana, origin));
+        }
         Ok(Some(Vitals {
             life: max_life,
             max_life,
-            mana: mana.min(max_mana),
+            mana,
             max_mana,
             regen,
         }))
@@ -805,6 +949,74 @@ impl ObjectHost {
         }
     }
 
+    /// Current native queue point used by unit pool regeneration (`[0x1161d90]+0x14`).
+    ///
+    /// In `Driver::Native`, returns `native_game_point()` directly (matching `0x7f4910`, which
+    /// fires timer callbacks via `0x7fac80` before advancing `[0x1161d90]+0x14` via `0x7fae00`).
+    /// In `Driver::Legacy` with an admitted `native_game_clock`, returns the incrementally
+    /// stepped virtual `[0x1161d90]+0x14` point.
+    pub(super) fn current_native_regen_point(&self) -> Option<Point> {
+        let clock = self.native_game_clock.as_ref()?;
+        if clock.driver() != Driver::Legacy {
+            return Some(clock.point());
+        }
+        Some(
+            self.legacy_regen_clock
+                .map(|(_, point)| point)
+                .unwrap_or(Point { cycle: 0, local: 0 }),
+        )
+    }
+
+    fn native_regen_params(&self) -> Option<(Point, u32, u32)> {
+        let clock = self.native_game_clock.as_ref()?;
+        let rules = clock.rules();
+        let point = self.current_native_regen_point()?;
+        Some((
+            point,
+            rules.simple.minimum.to_bits(),
+            rules.simple.cycle.to_bits(),
+        ))
+    }
+
+    /// Advances the virtual `[0x1161d90]+0x14` clock in `Driver::Legacy` using the PE-derived
+    /// `rules.step` (`0x406730`, `5/1000`) and soft-float add/wrap (`0x7fae00`).
+    fn advance_native_regen_clock(&mut self, now: f64) -> Option<(Point, u32, u32)> {
+        let clock = self.native_game_clock.as_ref()?;
+        let rules = clock.rules();
+        let min_bits = rules.simple.minimum.to_bits();
+        let cycle_bits = rules.simple.cycle.to_bits();
+        if clock.driver() != Driver::Legacy {
+            return Some((clock.point(), min_bits, cycle_bits));
+        }
+        let steps_f = now * f64::from(rules.denominator) / f64::from(rules.numerator);
+        if !steps_f.is_finite() || steps_f < 0.0 || steps_f > u64::MAX as f64 {
+            return None;
+        }
+        let target_steps = steps_f.floor() as u64;
+        let (mut step_count, mut point) = self
+            .legacy_regen_clock
+            .unwrap_or((0, Point { cycle: 0, local: 0 }));
+        if target_steps > step_count {
+            if target_steps - step_count > MAX_LEGACY_REGEN_STEPS {
+                return None;
+            }
+            let step_bits = rules.step;
+            let cycle = rules.simple.cycle;
+            while step_count < target_steps {
+                let next = real::add(point.local, step_bits).ok()?;
+                if f32::from_bits(next) >= cycle {
+                    point.cycle = point.cycle.checked_add(1)?;
+                    point.local = real::sub(next, cycle_bits).ok()?;
+                } else {
+                    point.local = next;
+                }
+                step_count += 1;
+            }
+            self.legacy_regen_clock = Some((step_count, point));
+        }
+        Some((point, min_bits, cycle_bits))
+    }
+
     /// Integrate each unit's life and mana regeneration from its own clock to `now`.
     /// Dead and nonpositive-life units do not regenerate. Errors leave every pool
     /// and clock unchanged, so a retry integrates the same spans.
@@ -831,6 +1043,7 @@ impl ObjectHost {
         if !now.is_finite() {
             return Err(fail("finite game time required".into()));
         }
+        let native_clock = self.advance_native_regen_clock(now);
         let units: Vec<HandleId> = self
             .executed_units()
             .filter(|(_, u)| u.vitals.is_some())
@@ -838,19 +1051,25 @@ impl ObjectHost {
             .collect();
         let mut next = Vec::with_capacity(units.len());
         for unit in units {
-            if let Some((life, mana)) =
-                self.project_regen_unit(unit, &bonuses, now, motion, work)?
-            {
-                next.push((unit, life, mana));
+            if let Some((life, mana, native)) = self.project_regen_unit_with_native(
+                unit,
+                &bonuses,
+                now,
+                motion,
+                work,
+                native_clock,
+            )? {
+                next.push((unit, life, mana, native));
             }
         }
-        for (unit, life, mana) in next {
+        for (unit, life, mana, native) in next {
             if let Entry::Unit { record } = self.inner.entry_mut(unit)?
                 && let Some(vitals) = &mut record.vitals
             {
                 vitals.life = life;
                 vitals.mana = mana;
                 vitals.regen.through = now;
+                vitals.regen.native = native;
             }
         }
         Ok(())
@@ -867,6 +1086,21 @@ impl ObjectHost {
         motion: Option<RegenMotion<'_>>,
         work: &mut usize,
     ) -> Result<Option<(f32, f32)>, Error> {
+        let native_clock = self.native_regen_params();
+        Ok(self
+            .project_regen_unit_with_native(unit, bonuses, now, motion, work, native_clock)?
+            .map(|(life, mana, _)| (life, mana)))
+    }
+
+    fn project_regen_unit_with_native(
+        &self,
+        unit: HandleId,
+        bonuses: &HeroVitals,
+        now: f64,
+        motion: Option<RegenMotion<'_>>,
+        work: &mut usize,
+        native_clock: Option<(Point, u32, u32)>,
+    ) -> Result<Option<(f32, f32, Option<NativeRegen>)>, Error> {
         let fail = |e: String| self.inner.error(REGEN, Failure::UnitActivity(e));
         let record = self.executed_unit(unit)?;
         let vitals = record.vitals.expect("filtered to vitals");
@@ -877,17 +1111,39 @@ impl ObjectHost {
         if now == from {
             return Ok(None);
         }
+        let mut native = vitals.regen.native;
         // The clock still moves on a dead or lifeless unit, so a later revive
         // cannot regenerate across the dead span.
         if record.paused_since.is_some() {
-            return Ok(Some((vitals.life, vitals.mana)));
+            if let (Some(nr), Some((point, _, _))) = (native.as_mut(), native_clock) {
+                nr.rebase_all(
+                    vitals.life,
+                    vitals.max_life,
+                    vitals.mana,
+                    vitals.max_mana,
+                    point,
+                );
+            }
+            return Ok(Some((vitals.life, vitals.mana, native)));
         }
         if record.combat.as_ref().is_some_and(|c| c.dead) {
             let life = self.dead_regen_residual(record, vitals, from, now);
-            return Ok(Some((life, vitals.mana)));
+            if let (Some(nr), Some((point, _, _))) = (native.as_mut(), native_clock) {
+                nr.rebase_all(life, vitals.max_life, vitals.mana, vitals.max_mana, point);
+            }
+            return Ok(Some((life, vitals.mana, native)));
         }
         if vitals.life <= 0.0 {
-            return Ok(Some((vitals.life, vitals.mana)));
+            if let (Some(nr), Some((point, _, _))) = (native.as_mut(), native_clock) {
+                nr.rebase_all(
+                    vitals.life,
+                    vitals.max_life,
+                    vitals.mana,
+                    vitals.max_mana,
+                    point,
+                );
+            }
+            return Ok(Some((vitals.life, vitals.mana, native)));
         }
         let elapsed = now - from;
         let (life_rate, mana_rate, bonus_life_rate) = self.regen_rates(unit, bonuses)?;
@@ -910,11 +1166,65 @@ impl ObjectHost {
                 RegenType::Blight => self.blight_seconds(unit, from, now, motion, work)?,
             }
         };
-        let life = (f64::from(vitals.life) + life_rate * life_seconds + bonus_life_rate * elapsed)
-            .min(f64::from(vitals.max_life));
-        let mana =
-            (f64::from(vitals.mana) + mana_rate * elapsed).clamp(0.0, f64::from(vitals.max_mana));
-        Ok(Some((life as f32, mana as f32)))
+        let fallback_life =
+            (f64::from(vitals.life) + life_rate * life_seconds + bonus_life_rate * elapsed)
+                .min(f64::from(vitals.max_life)) as f32;
+        let fallback_mana = (f64::from(vitals.mana) + mana_rate * elapsed)
+            .clamp(0.0, f64::from(vitals.max_mana)) as f32;
+        if let (Some(nr), Some((now_point, min_bits, cycle_bits))) = (native.as_mut(), native_clock)
+        {
+            let life = if matches!(vitals.regen.life_type, RegenType::Always | RegenType::Never) {
+                let total_life_rate = if vitals.regen.life_type == RegenType::Always {
+                    (life_rate + bonus_life_rate) as f32
+                } else {
+                    bonus_life_rate as f32
+                };
+                NativeRegen::project_pool(
+                    vitals.life,
+                    f32::NEG_INFINITY,
+                    vitals.max_life,
+                    total_life_rate,
+                    &mut nr.life_base_bits,
+                    &mut nr.life_projected_bits,
+                    &mut nr.life_max_bits,
+                    &mut nr.life_rate_bits,
+                    &mut nr.life_stamp,
+                    nr.last_point,
+                    now_point,
+                    min_bits,
+                    cycle_bits,
+                )
+                .unwrap_or_else(|| {
+                    nr.set_life(fallback_life, vitals.max_life, now_point);
+                    fallback_life
+                })
+            } else {
+                nr.set_life(fallback_life, vitals.max_life, now_point);
+                fallback_life
+            };
+            let mana = NativeRegen::project_pool(
+                vitals.mana,
+                0.0,
+                vitals.max_mana,
+                mana_rate as f32,
+                &mut nr.mana_base_bits,
+                &mut nr.mana_projected_bits,
+                &mut nr.mana_max_bits,
+                &mut nr.mana_rate_bits,
+                &mut nr.mana_stamp,
+                nr.last_point,
+                now_point,
+                min_bits,
+                cycle_bits,
+            )
+            .unwrap_or_else(|| {
+                nr.set_mana(fallback_mana, vitals.max_mana, now_point);
+                fallback_mana
+            });
+            nr.last_point = now_point;
+            return Ok(Some((life, mana, native)));
+        }
+        Ok(Some((fallback_life, fallback_mana, native)))
     }
 
     /// Legacy 1.29.2.9231 `0x6a0090 -> 0x6830d0 (0x683276) -> 0x6a0f20 -> 0x801c90 -> 0x8b8860`
@@ -1129,6 +1439,7 @@ impl ObjectHost {
         let Some(states) = self.unit_vitals.as_ref().map(|r| r.states) else {
             return false;
         };
+        let point = self.current_native_regen_point();
         let Ok(Entry::Unit { record }) = self.inner.entry_mut(unit) else {
             return false;
         };
@@ -1136,8 +1447,18 @@ impl ObjectHost {
             return false;
         };
         match states.iter().position(|&s| s == enumerand) {
-            Some(0) => v.life = value.min(v.max_life),
-            Some(2) => v.mana = value.clamp(0.0, v.max_mana),
+            Some(0) => {
+                v.life = value.min(v.max_life);
+                if let (Some(nr), Some(p)) = (v.regen.native.as_mut(), point) {
+                    nr.set_life(v.life, v.max_life, p);
+                }
+            }
+            Some(2) => {
+                v.mana = value.clamp(0.0, v.max_mana);
+                if let (Some(nr), Some(p)) = (v.regen.native.as_mut(), point) {
+                    nr.set_mana(v.mana, v.max_mana, p);
+                }
+            }
             Some(1 | 3) => {}
             _ => {}
         }
@@ -1290,6 +1611,7 @@ mod tests {
             base_mana_armed: true,
             life_type: RegenType::Always,
             through: 0.0,
+            native: None,
         };
         let old = Vitals {
             life: 40.0,
@@ -1329,5 +1651,173 @@ mod tests {
         ] {
             assert!(adjust_hero_vitals(old, life, mana).is_err());
         }
+    }
+
+    #[test]
+    fn native_lazy_regen_matches_0_005_rz_clock_across_rates() {
+        let step_bits = 0.005_f32.to_bits();
+        let min_bits = 0.0001_f32.to_bits();
+        let cycle_bits = 300.0_f32.to_bits();
+        let origin = Point { cycle: 0, local: 0 };
+
+        // Synthetic units starting at 0.0 with rates matching Orc01 ncks (1.0) and
+        // NightElf01 nfre (1.25) / nfrs (0.75), evaluated lazily without per-tick rebase.
+        let cases: &[(f32, &[(usize, u32)])] = &[
+            (
+                1.0,
+                &[
+                    (50, 0x3e7f_fff3),
+                    (100, 0x3eff_fff1),
+                    (150, 0x3f3f_fff4),
+                    (200, 0x3f7f_fff0),
+                    (250, 0x3f9f_fff6),
+                    (300, 0x3fbf_fff4),
+                    (350, 0x3fdf_fff2),
+                    (400, 0x3fff_fff0),
+                    (450, 0x400f_ffde),
+                    (500, 0x401f_ffc4),
+                    (550, 0x402f_ffaa),
+                    (600, 0x403f_ff90),
+                    (650, 0x404f_ff76),
+                    (700, 0x405f_ff5c),
+                    (750, 0x406f_ff42),
+                    (800, 0x407f_ff28),
+                ],
+            ),
+            (
+                1.25,
+                &[
+                    (50, 0x3e9f_fff7),
+                    (400, 0x401f_fff6),
+                    (450, 0x4033_ffd5),
+                    (800, 0x409f_ff79),
+                ],
+            ),
+            (
+                0.75,
+                &[
+                    (50, 0x3e3f_fff6),
+                    (400, 0x3fbf_fff4),
+                    (450, 0x3fd7_ffcd),
+                    (800, 0x403f_ff5e),
+                ],
+            ),
+        ];
+
+        for &(rate, expected) in cases {
+            let mut nr = NativeRegen::new(600.0, 600.0, 400.0, 400.0, origin);
+            // Simulate SetUnitState(unit, MANA, 0.0) at t=0 before the first tick.
+            let mut mana = 0.0_f32;
+            let mut now_point = origin;
+            for step in 1..=800usize {
+                now_point.local = real::add(now_point.local, step_bits).unwrap();
+                mana = NativeRegen::project_pool(
+                    mana,
+                    0.0,
+                    400.0,
+                    rate,
+                    &mut nr.mana_base_bits,
+                    &mut nr.mana_projected_bits,
+                    &mut nr.mana_max_bits,
+                    &mut nr.mana_rate_bits,
+                    &mut nr.mana_stamp,
+                    nr.last_point,
+                    now_point,
+                    min_bits,
+                    cycle_bits,
+                )
+                .unwrap();
+                nr.last_point = now_point;
+                if let Some(&(_, expected_bits)) = expected.iter().find(|&&(s, _)| s == step) {
+                    assert_eq!(
+                        mana.to_bits(),
+                        expected_bits,
+                        "rate={rate} step={step}: got {:#010x}, expected {expected_bits:#010x}",
+                        mana.to_bits()
+                    );
+                }
+            }
+            // Stamp stays un-rebased at origin across all 800 projections.
+            assert_eq!(nr.mana_stamp, origin);
+        }
+    }
+
+    #[test]
+    fn native_lazy_regen_rebases_on_external_value_or_rate_change() {
+        let step_bits = 0.005_f32.to_bits();
+        let min_bits = 0.0001_f32.to_bits();
+        let cycle_bits = 300.0_f32.to_bits();
+        let origin = Point { cycle: 0, local: 0 };
+        let mut p1 = origin;
+        for _ in 0..50 {
+            p1.local = real::add(p1.local, step_bits).unwrap();
+        }
+        let mut p2 = p1;
+        for _ in 0..50 {
+            p2.local = real::add(p2.local, step_bits).unwrap();
+        }
+        let mut nr = NativeRegen::new(100.0, 100.0, 0.0, 100.0, origin);
+        let m1 = NativeRegen::project_pool(
+            0.0,
+            0.0,
+            100.0,
+            1.0,
+            &mut nr.mana_base_bits,
+            &mut nr.mana_projected_bits,
+            &mut nr.mana_max_bits,
+            &mut nr.mana_rate_bits,
+            &mut nr.mana_stamp,
+            nr.last_point,
+            p1,
+            min_bits,
+            cycle_bits,
+        )
+        .unwrap();
+        nr.last_point = p1;
+        assert_eq!(m1.to_bits(), 0x3e7f_fff3);
+        assert_eq!(nr.mana_stamp, origin);
+
+        // External mutation (e.g. spell spend) sets mana to 10.0 at p1 -> rebases stamp to p1.
+        let m2 = NativeRegen::project_pool(
+            10.0,
+            0.0,
+            100.0,
+            1.0,
+            &mut nr.mana_base_bits,
+            &mut nr.mana_projected_bits,
+            &mut nr.mana_max_bits,
+            &mut nr.mana_rate_bits,
+            &mut nr.mana_stamp,
+            nr.last_point,
+            p2,
+            min_bits,
+            cycle_bits,
+        )
+        .unwrap();
+        nr.last_point = p2;
+        assert_eq!(nr.mana_stamp, p1);
+        assert_eq!(nr.mana_base_bits, 10.0_f32.to_bits());
+        assert!((m2 - 10.25).abs() < 1e-5);
+
+        // Rate change rebases stamp to p2.
+        let m3 = NativeRegen::project_pool(
+            m2,
+            0.0,
+            100.0,
+            2.0,
+            &mut nr.mana_base_bits,
+            &mut nr.mana_projected_bits,
+            &mut nr.mana_max_bits,
+            &mut nr.mana_rate_bits,
+            &mut nr.mana_stamp,
+            nr.last_point,
+            p2,
+            min_bits,
+            cycle_bits,
+        )
+        .unwrap();
+        assert_eq!(nr.mana_stamp, p2);
+        assert_eq!(nr.mana_rate_bits, Some(2.0_f32.to_bits()));
+        assert_eq!(m3.to_bits(), m2.to_bits());
     }
 }
