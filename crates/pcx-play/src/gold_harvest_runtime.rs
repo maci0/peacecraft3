@@ -2,6 +2,154 @@
 use super::*;
 
 impl ObjectHost {
+    /// Idle `Ahar` workers owned by `MAP_CONTROL_COMPUTER` players automatically harvest from
+    /// their town's primary gold mine when a completed gold-accepting town hall and live gold
+    /// mine exist, matching Legacy `Warcraft III.exe` 1.29.2.9231 `0x672c72` -> `0xab5e2c` ->
+    /// `0xac4cf0` -> `0xac0dd0` (`AI_IdleAhar` -> `0xac3c70` -> `0xd0032` `harvest`).
+    pub(super) fn advance_idle_computer_harvesters(&mut self) -> Result<(), Error> {
+        if self.harvest.is_none() {
+            return Ok(());
+        }
+        let Ok(computer_enumerand) =
+            self.source_constant_enumerand("MAP_CONTROL_COMPUTER", "mapcontrol")
+        else {
+            return Ok(());
+        };
+        let mut town_depots: Vec<(HandleId, [f32; 2])> = Vec::new();
+        let mut idle_workers: Vec<(HandleId, HandleId)> = Vec::new();
+        let (max_workers, existing_workers, scan_work) = {
+            let state = self.harvest.as_ref().expect("checked");
+            (
+                state.budget.max_workers,
+                state.workers.len(),
+                state.budget.scan_work,
+            )
+        };
+        if existing_workers >= max_workers {
+            return Ok(());
+        }
+        let mut snapshot = Vec::new();
+        for (unit, record) in self.executed_units() {
+            if snapshot.len() >= scan_work {
+                break;
+            }
+            let owner = record.owner;
+            if !self.is_computer_player(owner, computer_enumerand) {
+                continue;
+            }
+            let live = record.shown
+                && record.paused_since.is_none()
+                && !record.combat.as_ref().is_some_and(|c| c.dead);
+            if !live {
+                continue;
+            }
+            snapshot.push((
+                unit,
+                owner,
+                record.construction.is_none(),
+                record.definition.rawcode,
+                record.position,
+            ));
+        }
+        for (unit, owner, complete, rawcode, pos) in snapshot {
+            if complete
+                && self
+                    .depot_return(rawcode)?
+                    .is_some_and(|depot| depot.accepts_gold)
+                && super::super::unit_types::structure(&self.executed_unit(unit)?.definition)
+                    .map_err(|error| self.harvest_error(error))?
+                && let Some(pos) = pos
+                && !town_depots.iter().any(|(known, _)| *known == owner)
+            {
+                town_depots.push((owner, pos));
+                continue;
+            }
+            if self
+                .harvest
+                .as_ref()
+                .expect("checked")
+                .workers
+                .iter()
+                .any(|worker| worker.unit == unit)
+            {
+                continue;
+            }
+            let busy = {
+                let record = self.executed_unit(unit)?;
+                record
+                    .activity
+                    .as_ref()
+                    .is_some_and(|activity| activity.moving())
+                    || record
+                        .combat
+                        .as_ref()
+                        .is_some_and(|combat| combat.target.is_some())
+            };
+            if busy || self.current_unit_order(unit)? != 0 {
+                continue;
+            }
+            let record = self.executed_unit(unit)?;
+            let state = self.harvest.as_ref().expect("checked");
+            if HarvestRules::from_definition(&state.tables, &state.abilities, &record.definition)
+                .map_err(|error| self.harvest_read_error("Ahar", error))?
+                .is_some_and(|rules| rules.gold_capacity > 0)
+            {
+                idle_workers.push((unit, owner));
+            }
+        }
+        if town_depots.is_empty() || idle_workers.is_empty() {
+            return Ok(());
+        }
+        for (unit, owner) in idle_workers {
+            if self.harvest.as_ref().expect("checked").workers.len() >= max_workers {
+                break;
+            }
+            let Some(&(_, depot_pos)) = town_depots.iter().find(|(known, _)| *known == owner)
+            else {
+                continue;
+            };
+            let Some(mine) = self.select_gold_mine(depot_pos)? else {
+                continue;
+            };
+            let Some((mine_pos, _)) = self.gold_mine(mine)? else {
+                continue;
+            };
+            let record = self.executed_unit(unit)?;
+            let Some(setup) = self.harvest_setup(&record.definition, owner)? else {
+                continue;
+            };
+            let worker_pos = record.position.unwrap_or(depot_pos);
+            let has_depot = self
+                .select_depot(unit, owner, worker_pos, &setup.rules, true)?
+                .is_some()
+                || self
+                    .select_depot(unit, owner, mine_pos, &setup.rules, true)?
+                    .is_some();
+            if !has_depot {
+                continue;
+            }
+            if let Some(prepared) = self.prepare_gold_harvest(unit, mine)? {
+                self.reserve_harvest_tasks(1, 1)?;
+                self.publish_harvest_worker(prepared)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_computer_player(&self, owner: HandleId, computer_enumerand: i32) -> bool {
+        let Ok(settings) = self.player_settings(owner) else {
+            return false;
+        };
+        let Some(control) = settings.controller else {
+            return false;
+        };
+        matches!(
+            self.inner.entry(control),
+            Ok(Entry::Symbolic { kind, enumerand })
+                if kind == "mapcontrol" && *enumerand == computer_enumerand
+        )
+    }
+
     pub(super) fn start_auto_gold_harvest(&mut self, unit: HandleId) -> Result<Value, Error> {
         let record = self.executed_unit(unit)?;
         if !record.shown

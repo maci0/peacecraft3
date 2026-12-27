@@ -3393,3 +3393,79 @@ fn a_ghoul_with_ahrl_harvests_lumber_at_its_own_capacity_and_refuses_gold() {
         "each swing does Ahrl DataA1: {damage}"
     );
 }
+
+#[test]
+fn idle_computer_worker_auto_harvests_gold_only_with_computer_and_gold_depot() {
+    let decls = "\
+native SetPlayerController takes player whichPlayer, mapcontrol controlType returns nothing\n\
+globals\n\
+constant mapcontrol MAP_CONTROL_USER = ConvertMapControl(0)\n\
+constant mapcontrol MAP_CONTROL_COMPUTER = ConvertMapControl(1)\n\
+endglobals\n";
+    let setup = |computer: bool, gold_depot: bool| {
+        let (mut vm, _) = open_harvest_configured(
+            harvest_tables_for_search_range("9", "20", "4", "20", "600"),
+            tree_catalog(),
+            placed_tree(),
+            harvest_fields(),
+            crate::playercolor_host::harvest_runtime::Budget::new(4, 64),
+            (decls, MAP),
+            |host| host,
+        );
+        let worker = create_unit(&mut vm, *b"hpea", 32.0, 32.0);
+        let depot = create_unit(
+            &mut vm,
+            if gold_depot { *b"htow" } else { *b"hlum" },
+            32.0,
+            96.0,
+        );
+        let mine = create_unit(&mut vm, *b"ngol", 96.0, 32.0);
+        gold_role(&mut vm, worker, "Ahar", false, None);
+        gold_role(
+            &mut vm,
+            depot,
+            if gold_depot { "Argl" } else { "Arlm" },
+            true,
+            None,
+        );
+        gold_role(&mut vm, mine, "Agld", true, Some(500));
+        let owner = vm.host().inner.executed_unit(worker).unwrap().owner;
+        let control = vm.global(if computer {
+            "MAP_CONTROL_COMPUTER"
+        } else {
+            "MAP_CONTROL_USER"
+        });
+        vm.host()
+            .inner
+            .native("SetPlayerController", &[Value::Handle(owner), control])
+            .unwrap();
+        (vm, worker, mine)
+    };
+
+    // Human-controlled player stays idle.
+    let (mut user_vm, user_worker, _) = setup(false, true);
+    tick(&mut user_vm, 0.25);
+    assert_eq!(current_order(&mut user_vm, user_worker), 0);
+
+    // Computer player with a lumber-only depot (NightElf01 Player(8)) stays idle.
+    let (mut lum_vm, lum_worker, _) = setup(true, false);
+    tick(&mut lum_vm, 0.25);
+    assert_eq!(current_order(&mut lum_vm, lum_worker), 0);
+
+    // Computer player with a gold-accepting town hall + gold mine auto-harvests gold.
+    let (mut ai_vm, ai_worker, mine) = setup(true, true);
+    let bank = player_bank(&mut ai_vm, "PLAYER_STATE_RESOURCE_GOLD");
+    tick(&mut ai_vm, 0.25);
+    assert_ne!(current_order(&mut ai_vm, ai_worker), 0);
+    for n in 3..=240 {
+        tick(&mut ai_vm, f64::from(n) / 10.0);
+        if player_bank(&mut ai_vm, "PLAYER_STATE_RESOURCE_GOLD") > bank {
+            break;
+        }
+    }
+    assert_eq!(gold_amount(&mut ai_vm, mine), 470);
+    assert_eq!(
+        player_bank(&mut ai_vm, "PLAYER_STATE_RESOURCE_GOLD"),
+        bank + 30
+    );
+}

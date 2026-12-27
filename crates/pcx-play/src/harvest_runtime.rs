@@ -655,6 +655,7 @@ impl ObjectHost {
     }
 
     pub(super) fn advance_harvest(&mut self, now: f64, work: &mut usize) -> Result<(), Error> {
+        self.advance_idle_computer_harvesters()?;
         let Some(state) = &self.harvest else {
             return Ok(());
         };
