@@ -139,7 +139,7 @@ enum VisibilityQueryKind {
     Unit,
 }
 
-const VISIBILITY_QUERY_CONTRACTS: [(&str, &[&str], VisibilityQueryKind, super::VisionState); 8] = [
+const VISIBILITY_QUERY_CONTRACTS: [(&str, &[&str], VisibilityQueryKind, super::VisionState); 10] = [
     (
         "IsVisibleToPlayer",
         &["real", "real", "player"],
@@ -175,6 +175,18 @@ const VISIBILITY_QUERY_CONTRACTS: [(&str, &[&str], VisibilityQueryKind, super::V
         &["location", "player"],
         VisibilityQueryKind::Location,
         super::VisionState::Masked,
+    ),
+    (
+        "IsUnitVisible",
+        &["unit", "player"],
+        VisibilityQueryKind::Unit,
+        super::VisionState::Visible,
+    ),
+    (
+        "IsUnitInvisible",
+        &["unit", "player"],
+        VisibilityQueryKind::Unit,
+        super::VisionState::Visible,
     ),
     (
         "IsUnitFogged",
@@ -796,11 +808,14 @@ impl ObjectHost {
 
     /// `Is{,Location}{Visible,Fogged,Masked}ToPlayer` (`0x49a4a0`, `0x4992d0`,
     /// `0x498f90`, `0x499200`, `0x4993c0`, `0x499290`) and
-    /// `IsUnit{Fogged,Masked}` (`0x499a50`, `0x49a000`) in `Warcraft III.exe`
-    /// 1.29.2.9231: null location, null/removed unit, or null player returns
-    /// `false`; otherwise clamps `(x, y)` to the admitted world bounds
-    /// (`0x7f4a60`, `0x480cc0`) and classifies the cell using the fog/mask
-    /// presentation table (`0x4775e0`).
+    /// `IsUnit{Visible,Invisible,Fogged,Masked}` (`0x49a3e0`, `0x499f50`,
+    /// `0x499a50`, `0x49a000`) in `Warcraft III.exe` 1.29.2.9231: null location,
+    /// null/removed unit, or null player returns `false`; otherwise clamps
+    /// `(x, y)` to the admitted world bounds (`0x7f4a60`, `0x480cc0`) and
+    /// classifies the cell using the fog/mask presentation table (`0x4775e0`).
+    /// For `IsUnitVisible` / `IsUnitInvisible`, per-unit `UnitShareVision`
+    /// grants (`0x66d2d7..0x66d2ef`) count as visible immediately; `IsUnitInvisible`
+    /// negates the result after the null/removed checks (`0x499f8c`).
     fn player_visibility_query(
         &self,
         name: &'static str,
@@ -809,6 +824,7 @@ impl ObjectHost {
         args: &[Value],
     ) -> Result<Value, Error> {
         let fail = |reason| self.inner.error(name, reason);
+        let mut unit_shared_viewer = false;
         let (point, player_arg) = match kind {
             VisibilityQueryKind::Location => {
                 let [loc, player] = args else {
@@ -829,11 +845,19 @@ impl ObjectHost {
                     _ => return Err(fail(Failure::Signature)),
                 };
                 let position = match self.inner.entry(unit_id).map_err(|e| fail(e.failure))? {
-                    Entry::Unit { record } => record.position.ok_or_else(|| {
-                        fail(Failure::UnitActivity(
-                            "accepted unit position required".into(),
-                        ))
-                    })?,
+                    Entry::Unit { record } => {
+                        if let Value::Handle(viewer) = player {
+                            unit_shared_viewer = record.vision_viewers.contains(viewer);
+                        }
+                        let stored = record.position.ok_or_else(|| {
+                            fail(Failure::UnitActivity(
+                                "accepted unit position required".into(),
+                            ))
+                        })?;
+                        self.timer_game_time()
+                            .and_then(|now| self.extrapolated_unit_position(unit_id, now))
+                            .unwrap_or(stored)
+                    }
                     Entry::RemovedUnit { .. } => return Ok(Value::Bool(false)),
                     _ => return Err(fail(Failure::WrongFamily)),
                 };
@@ -860,6 +884,9 @@ impl ObjectHost {
             _ => return Err(fail(Failure::Signature)),
         };
         self.player_settings(player).map_err(|e| fail(e.failure))?;
+        if unit_shared_viewer && matches!(name, "IsUnitVisible" | "IsUnitInvisible") {
+            return Ok(Value::Bool(name == "IsUnitVisible"));
+        }
         let (fog, mask) = match self.vision_capability() {
             super::VisionCapability::Ready { fog, mask } => (fog, mask),
             super::VisionCapability::Unavailable(reason) => {
@@ -893,7 +920,12 @@ impl ObjectHost {
                     "visibility point outside admitted extent".into(),
                 ))
             })?;
-        Ok(Value::Bool(state == expected))
+        let matched = state == expected;
+        Ok(Value::Bool(if name == "IsUnitInvisible" {
+            !matched
+        } else {
+            matched
+        }))
     }
 
     fn set_player_alliance(&mut self, args: &[Value]) -> Result<Value, Error> {

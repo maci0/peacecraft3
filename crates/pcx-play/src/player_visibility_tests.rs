@@ -31,8 +31,11 @@ constant native IsFoggedToPlayer takes real x, real y, player whichPlayer return
 constant native IsLocationFoggedToPlayer takes location whichLocation, player whichPlayer returns boolean
 constant native IsMaskedToPlayer takes real x, real y, player whichPlayer returns boolean
 constant native IsLocationMaskedToPlayer takes location whichLocation, player whichPlayer returns boolean
+constant native IsUnitVisible takes unit whichUnit, player whichPlayer returns boolean
+constant native IsUnitInvisible takes unit whichUnit, player whichPlayer returns boolean
 constant native IsUnitFogged takes unit whichUnit, player whichPlayer returns boolean
 constant native IsUnitMasked takes unit whichUnit, player whichPlayer returns boolean
+native UnitShareVision takes unit u, player p, boolean share returns nothing
 native RemoveUnit takes unit u returns nothing
 globals
 constant gamespeed TEST_SPEED = ConvertGameSpeed(3)
@@ -271,6 +274,52 @@ fn unit_fogged_and_masked_match_unit_position_and_null_or_removed_rules() {
         Value::Bool(false)
     );
     assert_eq!(
+        h.native("IsUnitVisible", &[unit.clone(), owner.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        h.native("IsUnitInvisible", &[unit.clone(), owner.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsUnitVisible", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsUnitInvisible", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    // Per-unit UnitShareVision grant counts as visible immediately (0x66d2d7..0x66d2ef).
+    h.native(
+        "UnitShareVision",
+        &[unit.clone(), other.clone(), Value::Bool(true)],
+    )
+    .unwrap();
+    assert_eq!(
+        h.native("IsUnitVisible", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        h.native("IsUnitInvisible", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    h.native(
+        "UnitShareVision",
+        &[unit.clone(), other.clone(), Value::Bool(false)],
+    )
+    .unwrap();
+    assert_eq!(
+        h.native("IsUnitVisible", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
         h.native("IsUnitMasked", &[unit.clone(), owner.clone()])
             .unwrap(),
         Value::Bool(false)
@@ -311,7 +360,12 @@ fn unit_fogged_and_masked_match_unit_position_and_null_or_removed_rules() {
         Value::Bool(true)
     );
 
-    for name in ["IsUnitFogged", "IsUnitMasked"] {
+    for name in [
+        "IsUnitVisible",
+        "IsUnitInvisible",
+        "IsUnitFogged",
+        "IsUnitMasked",
+    ] {
         assert_eq!(
             h.native(name, &[Value::Null, owner.clone()]).unwrap(),
             Value::Bool(false)
@@ -328,7 +382,12 @@ fn unit_fogged_and_masked_match_unit_position_and_null_or_removed_rules() {
     }
 
     h.native("RemoveUnit", std::slice::from_ref(&unit)).unwrap();
-    for name in ["IsUnitFogged", "IsUnitMasked"] {
+    for name in [
+        "IsUnitVisible",
+        "IsUnitInvisible",
+        "IsUnitFogged",
+        "IsUnitMasked",
+    ] {
         assert_eq!(
             h.native(name, &[unit.clone(), other.clone()]).unwrap(),
             Value::Bool(false)
