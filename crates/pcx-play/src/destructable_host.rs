@@ -314,6 +314,14 @@ pub struct AnimationCursor {
 }
 
 impl DestructableAnimation {
+    #[cfg(test)]
+    pub(crate) fn requested_clips(&self) -> Vec<(&str, bool)> {
+        self.requests
+            .iter()
+            .map(|r| (r.clip.as_str(), r.queued))
+            .collect()
+    }
+
     /// Applies the calls that `cursor` has not seen to the drawn model animation.
     /// A call recorded before the animation's clock takes effect at that clock,
     /// so a destructable first drawn after its call starts the clip when drawn.
@@ -786,6 +794,7 @@ struct LifePlan {
     life: f32,
     dead: bool,
     was_dead: bool,
+    birth: bool,
 }
 
 /// A preflighted damage transition that has reserved room for every death
@@ -1137,19 +1146,13 @@ impl ObjectHost {
                 .error(name, Failure::DestructableState("catalog HP not resolved")));
         };
         let ceiling = max_life.max(0.0);
-        let (life, dead) = match (name, rest) {
-            ("KillDestructable", []) => (0.0f32.min(max_life), true),
+        let (life, dead, birth) = match (name, rest) {
+            ("KillDestructable", []) => (0.0f32.min(max_life), true, false),
             ("SetDestructableLife", [Value::Real(value)]) => {
                 let life = value.clamp(0.0, ceiling);
-                (life, life <= 0.0)
+                (life, life <= 0.0, false)
             }
             ("DestructableRestoreLife", [Value::Real(value), Value::Bool(birth)]) => {
-                if *birth {
-                    return Err(self.inner.error(
-                        name,
-                        Failure::DestructableState("birth presentation is unsupported"),
-                    ));
-                }
                 let policy = self.destructable_restore.ok_or_else(|| {
                     self.inner.error(
                         name,
@@ -1165,7 +1168,9 @@ impl ObjectHost {
                         Failure::DestructableState("catalog HP is not positive"),
                     ));
                 }
-                (policy.life(*value, ceiling), false)
+                // Native `0x6d2b2d..0x6d2b76`: `birth` is presentation-only (plays birth
+                // then queues stand; `birth == false` skips straight to stand).
+                (policy.life(*value, ceiling), false, *birth)
             }
             _ => return Err(self.inner.error(name, Failure::Signature)),
         };
@@ -1174,6 +1179,7 @@ impl ObjectHost {
             life,
             dead,
             was_dead: state.dead,
+            birth,
         }))
     }
 
@@ -1234,6 +1240,12 @@ impl ObjectHost {
             _ => unreachable!("planned destructable entry"),
         }
         self.sync_destructable_collision(plan.id, !plan.dead);
+        if plan.birth && self.timer_game_time().is_some() {
+            let _ =
+                self.record_destructable_animation(plan.id, "SetDestructableAnimation", "birth");
+            let _ =
+                self.record_destructable_animation(plan.id, "QueueDestructableAnimation", "stand");
+        }
         self.end_sentinels_on(plan.id);
     }
 

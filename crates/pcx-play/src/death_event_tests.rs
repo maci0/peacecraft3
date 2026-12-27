@@ -607,7 +607,6 @@ fn restoration_requires_the_life_argument_and_refuses_unqualified_forms_atomical
             Value::Real(f32::NAN),
             Value::Bool(false),
         ],
-        vec![Value::Handle(tree), Value::Real(maximum), Value::Bool(true)],
         vec![
             Value::Handle(trigger),
             Value::Real(maximum),
@@ -639,6 +638,26 @@ fn restoration_requires_the_life_argument_and_refuses_unqualified_forms_atomical
     assert_eq!(restored.life, Some(maximum));
     assert!(!restored.dead);
     assert_eq!(vm.global("hits"), Value::Int(1));
+    // Native `0x6d2b2d..0x6d2b76`: `birth = true` restores life and plays birth -> queued stand.
+    vm.call("kill", &[]).unwrap();
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "DestructableRestoreLife",
+                &[Value::Handle(tree), Value::Real(maximum), Value::Bool(true)],
+            )
+            .unwrap(),
+        Value::Null
+    );
+    let reborn = vm.host().inner.destructable_state(tree).unwrap();
+    assert_eq!(reborn.life, Some(maximum));
+    assert!(!reborn.dead);
+    let anim = vm.host().inner.destructable_animation(tree).unwrap();
+    assert_eq!(
+        anim.requested_clips(),
+        vec![("birth", false), ("stand", true)]
+    );
 }
 
 #[test]
