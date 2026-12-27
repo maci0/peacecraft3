@@ -1,11 +1,13 @@
 use super::{Error, Failure, ObjectHost};
 use crate::script_random::{
-    engine_seed::{EngineSeedPolicy, RaceResolutionPolicy, WanderDelayPolicy},
+    engine_seed::{
+        EngineSeedPolicy, RaceResolutionPolicy, StartupRandomPolicies, WanderDelayPolicy,
+    },
     order::{CallSite, DrawLog, DrawRecord},
     profile::Policy,
     state::{self, PrimaryCheckpoint, State},
 };
-use pcx_script::Value;
+use pcx_script::{HandleId, Value};
 use std::sync::Arc;
 
 #[path = "script_random_checkpoint.rs"]
@@ -18,6 +20,9 @@ pub(super) struct Random {
     /// Caller sequence in execution order. Reseeds clear it with the state;
     /// refused calls record nothing.
     order: DrawLog,
+    /// Optional source-bound startup consumer policies (24-row race resolution,
+    /// `CAbilityWander` duration draw, and `CAbilityAttack` initial scan draw).
+    startup_policies: Option<StartupRandomPolicies>,
 }
 
 impl ObjectHost {
@@ -61,8 +66,107 @@ impl ObjectHost {
             max_secondary,
             state: None,
             order: DrawLog::new(),
+            startup_policies: None,
         });
         Ok(self)
+    }
+
+    /// Admits source-bound startup RNG consumer policies for campaign/map startup.
+    pub fn admit_startup_random_policies(
+        &mut self,
+        policies: StartupRandomPolicies,
+    ) -> Result<(), Error> {
+        let fail = |reason| {
+            self.inner
+                .error("startup random", Failure::RandomSetup(reason))
+        };
+        let random = self.random.as_mut().ok_or_else(|| fail("not admitted"))?;
+        if policies.attack_init_scan.channel() >= random.policy.secondary_count {
+            return Err(fail("attack init-scan channel exceeds secondary count"));
+        }
+        random.startup_policies = Some(policies);
+        Ok(())
+    }
+
+    pub fn startup_random_policies(&self) -> Option<&StartupRandomPolicies> {
+        self.random.as_ref()?.startup_policies.as_ref()
+    }
+
+    /// Runs the 24-row startup player race-resolution loop (`0x47ea50`) after
+    /// `config` returns and before `main` begins. Only slots whose effective
+    /// preference carries the random-race flag consume a primary draw.
+    pub fn resolve_startup_player_races(&mut self) -> Result<Vec<(u32, Option<u32>)>, Error> {
+        let Some(race_policy) = self
+            .startup_random_policies()
+            .map(|p| Arc::clone(&p.race_resolution))
+        else {
+            return Ok(Vec::new());
+        };
+        if self.script_random_state().is_none() {
+            return Ok(Vec::new());
+        }
+        let mut resolved = Vec::new();
+        resolved
+            .try_reserve_exact(race_policy.slot_count() as usize)
+            .map_err(|_| {
+                self.inner
+                    .error("race resolution", Failure::RandomSetup("allocation"))
+            })?;
+        for slot in 0..race_policy.slot_count() {
+            let pref = self
+                .player_identity(slot as i32)
+                .and_then(|id| self.player_settings(id).ok())
+                .and_then(|settings| settings.race_preference)
+                .and_then(|handle| self.inner.symbolic_value(handle, "racepreference").ok())
+                .map(|value| value as u32)
+                .unwrap_or_else(|| race_policy.default_race_pref());
+            let race = self.resolve_player_slot_race(slot, pref, false, &race_policy)?;
+            resolved.push((slot, race));
+        }
+        Ok(resolved)
+    }
+
+    /// Runs unit-creation startup RNG consumers (`CAbilityAttack` `vtable[+0x310]`
+    /// initial scan draw on secondary channel 2, and `CAbilityWander` duration
+    /// draw on the primary stream for fresh units carrying `Awan`).
+    pub fn on_unit_created_startup_random(&mut self, unit_id: HandleId) -> Result<(), Error> {
+        let Some((wander_policy, attack_policy)) = self
+            .startup_random_policies()
+            .map(|p| (Arc::clone(&p.wander_delay), Arc::clone(&p.attack_init_scan)))
+        else {
+            return Ok(());
+        };
+        if self.script_random_state().is_none() {
+            return Ok(());
+        }
+        let (has_attack, has_wander) = {
+            let unit = self.executed_unit(unit_id)?;
+            let dead = unit.combat.as_ref().is_some_and(|c| c.dead);
+            let has_attack = !dead && unit.combat.as_ref().is_some_and(|c| c.weapon.is_some());
+            let has_wander = !dead
+                && super::unit_creation::lists_admitted_alias(
+                    &unit.definition,
+                    wander_policy.ability_alias_str(),
+                );
+            (has_attack, has_wander)
+        };
+        if has_attack {
+            let _ = self
+                .draw_random_secondary_real(attack_policy.channel(), "CAbilityAttack init scan")?;
+        }
+        if has_wander {
+            let unit_ordinal = self
+                .script_random_calls()
+                .map(|records| {
+                    records
+                        .iter()
+                        .filter(|record| matches!(record.site, CallSite::Wander { .. }))
+                        .count() as u32
+                })
+                .unwrap_or(0);
+            let _ = self.draw_random_wander(unit_ordinal, &wander_policy)?;
+        }
+        Ok(())
     }
 
     /// The supplied new-game word enters both seed helpers before any draws.

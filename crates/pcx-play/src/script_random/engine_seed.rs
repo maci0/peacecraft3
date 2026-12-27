@@ -7,6 +7,7 @@ use crate::camera_margins::SourceWindow;
 use crate::neutral_player::{NeutralError, RuleInputBudget, Sha256Digest, sha256};
 use crate::neutral_rule_input::Pe;
 use crate::scripts::AssetIdentity;
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 #[error("engine random rules {source_context}: {problem}")]
@@ -35,6 +36,8 @@ pub enum Problem {
     RaceResolution,
     #[error("selected wander delay window does not match the reviewed shape")]
     WanderDelay,
+    #[error("selected attack init-scan window does not match the reviewed shape")]
+    AttackInitScan,
 }
 
 struct Cursor<'a> {
@@ -328,19 +331,22 @@ impl EngineSeedPolicy {
     }
 }
 
-/// Reviewed code window for the 24-row startup player race-resolution loop.
+/// Reviewed code windows for the 24-row startup player race-resolution loop and reset default.
 #[derive(Clone, Debug)]
 pub struct RaceResolutionBinding {
     pub origin: AssetIdentity,
     pub image_sha256: Sha256Digest,
     pub race_resolution: SourceWindow,
+    pub player_reset: SourceWindow,
 }
 
-/// Parameters derived from the reviewed race-resolution loop and its static preference table.
+/// Parameters derived from the reviewed race-resolution loop, reset default, and static preference table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RaceResolutionPolicy {
     origin: AssetIdentity,
     image_sha256: Sha256Digest,
+    slot_count: u32,
+    default_race_pref: u32,
     user_selectable_mask: u32,
     forced_race_pref: u32,
     random_pref_mask: u32,
@@ -353,6 +359,8 @@ pub struct RaceResolutionPolicy {
 }
 
 struct RaceShape {
+    pref_offset: u32,
+    slot_count: u32,
     user_selectable_mask: u32,
     forced_race_pref: u32,
     random_pref_mask: u32,
@@ -363,6 +371,14 @@ struct RaceShape {
     table_entries: usize,
     min_valid_race: u32,
     max_valid_race_exclusive: u32,
+}
+
+fn player_reset_race_pref_shape(bytes: &[u8], base: u32) -> Option<(u32, u32)> {
+    let mut c = Cursor { bytes, at: 0, base };
+    c.expect(&[0xc7, 0x86])?;
+    let pref_offset = c.u32()?;
+    let default_pref = c.u32()?;
+    c.done().then_some((pref_offset, default_pref))
 }
 
 fn race_resolution_shape(bytes: &[u8], base: u32) -> Option<RaceShape> {
@@ -402,7 +418,8 @@ fn race_resolution_shape(bytes: &[u8], base: u32) -> Option<RaceShape> {
     let min_valid_race = u32::from(c.u8()?);
     c.expect(&[0x72, 0x20, 0x83, 0xf8])?;
     let max_valid_race_exclusive = u32::from(c.u8()?);
-    c.expect(&[0x73, 0x1b])?;
+    c.expect(&[0x73, 0x1b, 0x47, 0x83, 0xc3, 0x04, 0x83, 0xff])?;
+    let slot_count = u32::from(c.u8()?);
 
     let expected_strip = !(user_sel as u8) as i8;
     (c.done()
@@ -411,12 +428,15 @@ fn race_resolution_shape(bytes: &[u8], base: u32) -> Option<RaceShape> {
         && resolved_off1 == resolved_off2
         && resolved_off1 == resolved_off3
         && strip_imm == expected_strip
+        && slot_count != 0
         && random_pref != 0
         && random_race_count != 0
         && table_entries != 0
         && table_pref_va.checked_add(4) == Some(table_race_va)
         && min_valid_race < max_valid_race_exclusive)
         .then_some(RaceShape {
+            pref_offset: pref_off1,
+            slot_count,
             user_selectable_mask: user_sel,
             forced_race_pref: forced_race,
             random_pref_mask: random_pref,
@@ -443,23 +463,33 @@ impl RaceResolutionPolicy {
         if image.len() > budget.image_bytes || budget.profile_bytes == 0 || budget.sections == 0 {
             return Err(fail(Problem::Budget));
         }
+        let windows = [&binding.race_resolution, &binding.player_reset];
         let mut selected = 0usize;
-        if binding.race_resolution.len == 0
-            || !charge(
-                &mut selected,
-                binding.race_resolution.len as usize,
-                budget.profile_bytes,
-            )
-        {
-            return Err(fail(Problem::Budget));
+        for window in windows {
+            if window.len == 0 || !charge(&mut selected, window.len as usize, budget.profile_bytes)
+            {
+                return Err(fail(Problem::Budget));
+            }
         }
         check_identity(image, &binding.origin, &binding.image_sha256).map_err(fail)?;
+        if overlap(&windows) {
+            return Err(fail(Problem::Ambiguous));
+        }
         let pe = Pe::parse(image, budget).map_err(|error| fail(Problem::Image(error)))?;
         let bytes = pe
             .window(&binding.race_resolution, true)
             .map_err(|error| fail(Problem::Image(error)))?;
+        let reset_bytes = pe
+            .window(&binding.player_reset, true)
+            .map_err(|error| fail(Problem::Image(error)))?;
         let shape = race_resolution_shape(bytes, binding.race_resolution.va)
             .ok_or_else(|| fail(Problem::RaceResolution))?;
+        let (reset_offset, default_race_pref) =
+            player_reset_race_pref_shape(reset_bytes, binding.player_reset.va)
+                .ok_or_else(|| fail(Problem::RaceResolution))?;
+        if reset_offset != shape.pref_offset {
+            return Err(fail(Problem::RaceResolution));
+        }
 
         let table_bytes_len = shape
             .table_entries
@@ -486,6 +516,8 @@ impl RaceResolutionPolicy {
         Ok(Self {
             origin: binding.origin,
             image_sha256: binding.image_sha256,
+            slot_count: shape.slot_count,
+            default_race_pref,
             user_selectable_mask: shape.user_selectable_mask,
             forced_race_pref: shape.forced_race_pref,
             random_pref_mask: shape.random_pref_mask,
@@ -503,6 +535,12 @@ impl RaceResolutionPolicy {
     }
     pub fn image_sha256(&self) -> &Sha256Digest {
         &self.image_sha256
+    }
+    pub fn slot_count(&self) -> u32 {
+        self.slot_count
+    }
+    pub fn default_race_pref(&self) -> u32 {
+        self.default_race_pref
     }
     pub fn user_selectable_mask(&self) -> u32 {
         self.user_selectable_mask
@@ -563,6 +601,8 @@ impl RaceResolutionPolicy {
                 source: "self-authored race resolution".into(),
             },
             image_sha256: [0; 32],
+            slot_count: 24,
+            default_race_pref: 0x60,
             user_selectable_mask: 0x40,
             forced_race_pref: 0x01,
             random_pref_mask: 0x20,
@@ -576,7 +616,7 @@ impl RaceResolutionPolicy {
     }
 }
 
-/// Reviewed code windows for `CAbilityWander` duration draw and its static bound initializers.
+/// Reviewed code windows for `CAbilityWander` duration draw, code getter, and bound initializers.
 #[derive(Clone, Debug)]
 pub struct WanderDelayBinding {
     pub origin: AssetIdentity,
@@ -584,13 +624,15 @@ pub struct WanderDelayBinding {
     pub wander_duration: SourceWindow,
     pub high_init: SourceWindow,
     pub low_init: SourceWindow,
+    pub code_getter: SourceWindow,
 }
 
-/// Parameters derived from `CAbilityWander`'s duration draw routine and bound initializers.
+/// Parameters derived from `CAbilityWander`'s duration draw routine, code getter, and initializers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WanderDelayPolicy {
     origin: AssetIdentity,
     image_sha256: Sha256Digest,
+    ability_alias: [u8; 4],
     low: f32,
     high: f32,
     min_delay: f32,
@@ -600,6 +642,14 @@ pub struct WanderDelayPolicy {
     range_draw_va: u32,
     add_va: u32,
     i32_to_real_va: u32,
+}
+
+fn fourcc_getter_shape(bytes: &[u8], base: u32) -> Option<[u8; 4]> {
+    let mut c = Cursor { bytes, at: 0, base };
+    c.expect(&[0xb8])?;
+    let raw = c.u32()?.to_be_bytes();
+    c.expect(&[0xc3])?;
+    (c.done() && raw.iter().all(|b| b.is_ascii_graphic())).then_some(raw)
 }
 
 fn int_init_shape(bytes: &[u8], base: u32) -> Option<(i32, u32, u32)> {
@@ -685,6 +735,7 @@ impl WanderDelayPolicy {
             &binding.wander_duration,
             &binding.high_init,
             &binding.low_init,
+            &binding.code_getter,
         ];
         let mut selected = 0usize;
         for window in windows {
@@ -705,7 +756,10 @@ impl WanderDelayPolicy {
         let dur_bytes = open(&binding.wander_duration)?;
         let hi_bytes = open(&binding.high_init)?;
         let lo_bytes = open(&binding.low_init)?;
+        let getter_bytes = open(&binding.code_getter)?;
 
+        let ability_alias = fourcc_getter_shape(getter_bytes, binding.code_getter.va)
+            .ok_or_else(|| fail(Problem::WanderDelay))?;
         let (hi_int, hi_slot, hi_conv) = int_init_shape(hi_bytes, binding.high_init.va)
             .ok_or_else(|| fail(Problem::WanderDelay))?;
         let (lo_int, lo_slot, lo_conv) = int_init_shape(lo_bytes, binding.low_init.va)
@@ -738,6 +792,7 @@ impl WanderDelayPolicy {
         Ok(Self {
             origin: binding.origin,
             image_sha256: binding.image_sha256,
+            ability_alias,
             low,
             high,
             min_delay,
@@ -755,6 +810,12 @@ impl WanderDelayPolicy {
     }
     pub fn image_sha256(&self) -> &Sha256Digest {
         &self.image_sha256
+    }
+    pub fn ability_alias(&self) -> [u8; 4] {
+        self.ability_alias
+    }
+    pub fn ability_alias_str(&self) -> &str {
+        std::str::from_utf8(&self.ability_alias).expect("verified ASCII graphic FourCC")
     }
     pub fn low(&self) -> f32 {
         self.low
@@ -802,6 +863,7 @@ impl WanderDelayPolicy {
                 source: "self-authored wander delay".into(),
             },
             image_sha256: [0; 32],
+            ability_alias: *b"Awan",
             low: 5.0,
             high: 10.0,
             min_delay: 0.01,
@@ -811,6 +873,218 @@ impl WanderDelayPolicy {
             range_draw_va: 0,
             add_va: 0,
             i32_to_real_va: 0,
+        }
+    }
+}
+
+/// Reviewed code windows for `CAbilityAttack` initial scan secondary-RNG draw and cadences.
+#[derive(Clone, Debug)]
+pub struct AttackInitScanBinding {
+    pub origin: AssetIdentity,
+    pub image_sha256: Sha256Digest,
+    pub init_scan: SourceWindow,
+    pub idle_cadence_init: SourceWindow,
+    pub target_cadence_init: SourceWindow,
+}
+
+/// Parameters derived from `CAbilityAttack::vtable[+0x310]` initial `0xd01c1` scan draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttackInitScanPolicy {
+    origin: AssetIdentity,
+    image_sha256: Sha256Digest,
+    channel: usize,
+    idle_numerator: i32,
+    idle_denominator: i32,
+    target_cadence: f32,
+    secondary_real_va: u32,
+    mul_va: u32,
+    divide_va: u32,
+    i32_to_real_va: u32,
+}
+
+struct AttackInitScanShape {
+    idle_slot_va: u32,
+    target_slot_va: u32,
+    channel: usize,
+    secondary_real_va: u32,
+    mul_va: u32,
+}
+
+fn attack_init_scan_shape(bytes: &[u8], base: u32) -> Option<AttackInitScanShape> {
+    let mut c = Cursor { bytes, at: 0, base };
+    c.expect(&[0x8b, 0x47, 0x74, 0x23, 0x47, 0x70, 0x8b, 0x0d])?;
+    let idle_slot_va = c.u32()?;
+    c.expect(&[0x83, 0xf8, 0xff, 0x8d, 0x45, 0x08, 0x0f, 0x45, 0x0d])?;
+    let target_slot_va = c.u32()?;
+    c.expect(&[0x6a])?;
+    let channel = usize::try_from(c.i8()?).ok()?;
+    c.expect(&[0x50, 0x89, 0x4d, 0x0c])?;
+    let secondary_real_va = c.call()?;
+    c.expect(&[0x50, 0x8d, 0x45, 0x0c, 0x50, 0x8d, 0x45, 0xfc, 0x50])?;
+    let mul_va = c.call()?;
+    c.expect(&[0x83, 0xc4, 0x20])?;
+    c.done().then_some(AttackInitScanShape {
+        idle_slot_va,
+        target_slot_va,
+        channel,
+        secondary_real_va,
+        mul_va,
+    })
+}
+
+fn ratio_init_shape(bytes: &[u8], base: u32) -> Option<(i32, i32, u32, u32, u32)> {
+    let mut c = Cursor { bytes, at: 0, base };
+    c.expect(&[0x55, 0x8b, 0xec, 0x83, 0xec, 0x08, 0x8d, 0x45, 0xfc, 0x6a])?;
+    let denom = i32::from(c.i8()?);
+    c.expect(&[0x50])?;
+    let conv1 = c.call()?;
+    c.expect(&[0x83, 0xc4, 0x08, 0x50, 0x8d, 0x45, 0xf8, 0x6a])?;
+    let num = i32::from(c.i8()?);
+    c.expect(&[0x50])?;
+    let conv2 = c.call()?;
+    c.expect(&[0x83, 0xc4, 0x08, 0x50, 0x68])?;
+    let slot_va = c.u32()?;
+    let divide_va = c.call()?;
+    c.expect(&[0x83, 0xc4, 0x0c, 0x8b, 0xe5, 0x5d, 0xc3])?;
+    (c.done() && conv1 == conv2 && num > 0 && denom > 0 && slot_va != 0)
+        .then_some((num, denom, slot_va, conv1, divide_va))
+}
+
+impl AttackInitScanPolicy {
+    pub fn read(
+        image: &[u8],
+        binding: AttackInitScanBinding,
+        budget: RuleInputBudget,
+    ) -> Result<Self, Error> {
+        let fail = |problem| Error {
+            source_context: binding.origin.source.clone(),
+            problem,
+        };
+        if image.len() > budget.image_bytes || budget.profile_bytes == 0 || budget.sections == 0 {
+            return Err(fail(Problem::Budget));
+        }
+        let windows = [
+            &binding.init_scan,
+            &binding.idle_cadence_init,
+            &binding.target_cadence_init,
+        ];
+        let mut selected = 0usize;
+        for window in windows {
+            if window.len == 0 || !charge(&mut selected, window.len as usize, budget.profile_bytes)
+            {
+                return Err(fail(Problem::Budget));
+            }
+        }
+        check_identity(image, &binding.origin, &binding.image_sha256).map_err(fail)?;
+        if overlap(&windows) {
+            return Err(fail(Problem::Ambiguous));
+        }
+        let pe = Pe::parse(image, budget).map_err(|error| fail(Problem::Image(error)))?;
+        let open = |window: &SourceWindow| {
+            pe.window(window, true)
+                .map_err(|error| fail(Problem::Image(error)))
+        };
+        let scan_bytes = open(&binding.init_scan)?;
+        let idle_bytes = open(&binding.idle_cadence_init)?;
+        let tgt_bytes = open(&binding.target_cadence_init)?;
+
+        let shape = attack_init_scan_shape(scan_bytes, binding.init_scan.va)
+            .ok_or_else(|| fail(Problem::AttackInitScan))?;
+        let (idle_numerator, idle_denominator, idle_slot, idle_conv, divide_va) =
+            ratio_init_shape(idle_bytes, binding.idle_cadence_init.va)
+                .ok_or_else(|| fail(Problem::AttackInitScan))?;
+        let (tgt_int, tgt_slot, tgt_conv) =
+            int_init_shape(tgt_bytes, binding.target_cadence_init.va)
+                .ok_or_else(|| fail(Problem::AttackInitScan))?;
+        if idle_slot != shape.idle_slot_va
+            || tgt_slot != shape.target_slot_va
+            || idle_conv != tgt_conv
+            || tgt_int <= 0
+        {
+            return Err(fail(Problem::AttackInitScan));
+        }
+        let target_cadence =
+            f32::from_bits(real::from_i32(tgt_int).map_err(|_| fail(Problem::AttackInitScan))?);
+        Ok(Self {
+            origin: binding.origin,
+            image_sha256: binding.image_sha256,
+            channel: shape.channel,
+            idle_numerator,
+            idle_denominator,
+            target_cadence,
+            secondary_real_va: shape.secondary_real_va,
+            mul_va: shape.mul_va,
+            divide_va,
+            i32_to_real_va: idle_conv,
+        })
+    }
+
+    pub fn origin(&self) -> &AssetIdentity {
+        &self.origin
+    }
+    pub fn image_sha256(&self) -> &Sha256Digest {
+        &self.image_sha256
+    }
+    pub fn channel(&self) -> usize {
+        self.channel
+    }
+    pub fn idle_cadence_ratio(&self) -> (i32, i32) {
+        (self.idle_numerator, self.idle_denominator)
+    }
+    pub fn target_cadence(&self) -> f32 {
+        self.target_cadence
+    }
+    pub fn secondary_real_va(&self) -> u32 {
+        self.secondary_real_va
+    }
+    pub fn mul_va(&self) -> u32 {
+        self.mul_va
+    }
+    pub fn divide_va(&self) -> u32 {
+        self.divide_va
+    }
+    pub fn i32_to_real_va(&self) -> u32 {
+        self.i32_to_real_va
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture() -> Self {
+        Self {
+            origin: AssetIdentity {
+                edition: "synthetic".into(),
+                version: "fixture".into(),
+                source: "self-authored attack init scan".into(),
+            },
+            image_sha256: [0; 32],
+            channel: 2,
+            idle_numerator: 1,
+            idle_denominator: 2,
+            target_cadence: 1.0,
+            secondary_real_va: 0,
+            mul_va: 0,
+            divide_va: 0,
+            i32_to_real_va: 0,
+        }
+    }
+}
+
+/// Complete bundle of source-bound startup RNG policies for campaign/map launch.
+#[derive(Clone, Debug)]
+pub struct StartupRandomPolicies {
+    pub engine_seed: Arc<EngineSeedPolicy>,
+    pub race_resolution: Arc<RaceResolutionPolicy>,
+    pub wander_delay: Arc<WanderDelayPolicy>,
+    pub attack_init_scan: Arc<AttackInitScanPolicy>,
+}
+
+impl StartupRandomPolicies {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture() -> Self {
+        Self {
+            engine_seed: Arc::new(EngineSeedPolicy::fixture()),
+            race_resolution: Arc::new(RaceResolutionPolicy::fixture()),
+            wander_delay: Arc::new(WanderDelayPolicy::fixture()),
+            attack_init_scan: Arc::new(AttackInitScanPolicy::fixture()),
         }
     }
 }
@@ -1023,10 +1297,22 @@ mod tests {
         code.extend(0x2c0u32.to_le_bytes());
         code.extend([0x8b, 0x86]);
         code.extend(0x2c0u32.to_le_bytes());
-        code.extend([0x83, 0xf8, 0x01, 0x72, 0x20, 0x83, 0xf8, 0x06, 0x73, 0x1b]);
-        assert_eq!(code.len(), 112);
+        code.extend([
+            0x83, 0xf8, 0x01, 0x72, 0x20, 0x83, 0xf8, 0x06, 0x73, 0x1b, 0x47, 0x83, 0xc3, 0x04,
+            0x83, 0xff, 0x18,
+        ]);
+        assert_eq!(code.len(), 119);
+        let reset_off = 0x90usize;
+        let reset_va = base + reset_off as u32;
+        let mut text = vec![0x90u8; 0x100];
+        text[..code.len()].copy_from_slice(&code);
+        let mut reset = vec![0xc7, 0x86];
+        reset.extend(0x2bcu32.to_le_bytes());
+        reset.extend(0x60u32.to_le_bytes());
+        assert_eq!(reset.len(), 10);
+        text[reset_off..reset_off + reset.len()].copy_from_slice(&reset);
 
-        let image = synthetic_pe(&code, &data);
+        let image = synthetic_pe(&text, &data);
         let policy = RaceResolutionPolicy::read(
             &image,
             RaceResolutionBinding {
@@ -1037,6 +1323,11 @@ mod tests {
                     len: code.len() as u32,
                     digest: sha256(&code),
                 },
+                player_reset: SourceWindow {
+                    va: reset_va,
+                    len: reset.len() as u32,
+                    digest: sha256(&reset),
+                },
             },
             RuleInputBudget {
                 image_bytes: 4096,
@@ -1046,6 +1337,8 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(policy.slot_count(), 24);
+        assert_eq!(policy.default_race_pref(), 0x60);
         assert_eq!(policy.random_race_count(), 4);
         assert_eq!(policy.fixed_table(), &pairs);
         assert_eq!(policy.draw_helper_va(), draw_va);
@@ -1148,6 +1441,12 @@ mod tests {
         assert_eq!(dur.len(), 136);
         code[0x20..0x20 + dur.len()].copy_from_slice(&dur);
 
+        let getter_va = base + 0xc0;
+        let mut getter = vec![0xb8];
+        getter.extend(u32::from_be_bytes(*b"Awan").to_le_bytes());
+        getter.push(0xc3);
+        code[0xc0..0xc6].copy_from_slice(&getter);
+
         let image = synthetic_pe(&code, &data);
         let policy = WanderDelayPolicy::read(
             &image,
@@ -1169,6 +1468,11 @@ mod tests {
                     len: 16,
                     digest: sha256(&lo),
                 },
+                code_getter: SourceWindow {
+                    va: getter_va,
+                    len: 6,
+                    digest: sha256(&getter),
+                },
             },
             RuleInputBudget {
                 image_bytes: 4096,
@@ -1178,11 +1482,98 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(policy.ability_alias_str(), "Awan");
         assert_eq!(policy.low(), 4.0);
         assert_eq!(policy.high(), 12.0);
         assert_eq!(policy.min_delay(), 0.02);
         assert_eq!(policy.skip_unit_flag(), 0x2000_0000);
         assert_eq!(policy.clamp_delay(0.005), 0.02);
         assert_eq!(policy.clamp_delay(6.5), 6.5);
+    }
+
+    #[test]
+    fn attack_init_scan_policy_reads_channel_and_cadence_windows() {
+        let base = 0x40_1000u32;
+        let idle_slot = 0x40_2050u32;
+        let tgt_slot = 0x40_2054u32;
+        let sec_real_va = 0x40_1190u32;
+        let mul_va = 0x40_11a0u32;
+        let conv_va = 0x40_11b0u32;
+        let div_va = 0x40_11c0u32;
+
+        let mut code = vec![0x90u8; 0x100];
+        let mut scan = vec![0x8b, 0x47, 0x74, 0x23, 0x47, 0x70, 0x8b, 0x0d];
+        scan.extend(idle_slot.to_le_bytes());
+        scan.extend([0x83, 0xf8, 0xff, 0x8d, 0x45, 0x08, 0x0f, 0x45, 0x0d]);
+        scan.extend(tgt_slot.to_le_bytes());
+        scan.extend([0x6a, 2, 0x50, 0x89, 0x4d, 0x0c, 0xe8]);
+        scan.extend(rel32(base + scan.len() as u32, sec_real_va));
+        scan.extend([0x50, 0x8d, 0x45, 0x0c, 0x50, 0x8d, 0x45, 0xfc, 0x50, 0xe8]);
+        scan.extend(rel32(base + scan.len() as u32, mul_va));
+        scan.extend([0x83, 0xc4, 0x20]);
+        assert_eq!(scan.len(), 53);
+        code[0x00..53].copy_from_slice(&scan);
+
+        let idle_va = base + 0x40;
+        let mut idle = vec![
+            0x55, 0x8b, 0xec, 0x83, 0xec, 0x08, 0x8d, 0x45, 0xfc, 0x6a, 2, 0x50, 0xe8,
+        ];
+        idle.extend(rel32(idle_va + idle.len() as u32, conv_va));
+        idle.extend([
+            0x83, 0xc4, 0x08, 0x50, 0x8d, 0x45, 0xf8, 0x6a, 1, 0x50, 0xe8,
+        ]);
+        idle.extend(rel32(idle_va + idle.len() as u32, conv_va));
+        idle.extend([0x83, 0xc4, 0x08, 0x50, 0x68]);
+        idle.extend(idle_slot.to_le_bytes());
+        idle.push(0xe8);
+        idle.extend(rel32(idle_va + idle.len() as u32, div_va));
+        idle.extend([0x83, 0xc4, 0x0c, 0x8b, 0xe5, 0x5d, 0xc3]);
+        assert_eq!(idle.len(), 53);
+        code[0x40..0x40 + 53].copy_from_slice(&idle);
+
+        let tgt_va = base + 0x80;
+        let mut tgt = vec![0x6a, 1, 0x68];
+        tgt.extend(tgt_slot.to_le_bytes());
+        tgt.push(0xe8);
+        tgt.extend(rel32(tgt_va + tgt.len() as u32, conv_va));
+        tgt.extend([0x83, 0xc4, 0x08, 0xc3]);
+        assert_eq!(tgt.len(), 16);
+        code[0x80..0x90].copy_from_slice(&tgt);
+
+        let image = synthetic_pe(&code, &[]);
+        let policy = AttackInitScanPolicy::read(
+            &image,
+            AttackInitScanBinding {
+                origin: origin(),
+                image_sha256: sha256(&image),
+                init_scan: SourceWindow {
+                    va: base,
+                    len: 53,
+                    digest: sha256(&scan),
+                },
+                idle_cadence_init: SourceWindow {
+                    va: idle_va,
+                    len: 53,
+                    digest: sha256(&idle),
+                },
+                target_cadence_init: SourceWindow {
+                    va: tgt_va,
+                    len: 16,
+                    digest: sha256(&tgt),
+                },
+            },
+            RuleInputBudget {
+                image_bytes: 4096,
+                profile_bytes: 256,
+                sections: 4,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(policy.channel(), 2);
+        assert_eq!(policy.idle_cadence_ratio(), (1, 2));
+        assert_eq!(policy.target_cadence(), 1.0);
+        assert_eq!(policy.secondary_real_va(), sec_real_va);
+        assert_eq!(policy.mul_va(), mul_va);
     }
 }
