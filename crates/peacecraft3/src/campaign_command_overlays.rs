@@ -216,7 +216,7 @@ fn load_and_spawn(
     let skin = crate::menu_skin::SkinTable::parse(&text(reader, SKIN, &mut receipts)?)
         .map_err(|error| error.to_string())?;
     let sections = crate::campaign_hud::race_sections(&skin, race)?;
-    let model_path = skin_file(&skin, &sections, AUTOCAST_KEY)?;
+    let model_path = pcx_mdl::binary_model_path(&skin_file(&skin, &sections, AUTOCAST_KEY)?);
     let bytes = read(reader, &model_path, MODEL_BYTES, &mut receipts)?;
     let mdlx = pcx_mdl::Mdlx::parse(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
     let sequence = mdlx
@@ -397,7 +397,7 @@ fn load_cooldown(
     let skin = crate::menu_skin::SkinTable::parse(&text(reader, SKIN, &mut receipts)?)
         .map_err(|error| error.to_string())?;
     let sections = crate::campaign_hud::race_sections(&skin, race)?;
-    let model_path = skin_file(&skin, &sections, COOLDOWN_KEY)?;
+    let model_path = pcx_mdl::binary_model_path(&skin_file(&skin, &sections, COOLDOWN_KEY)?);
     let bytes = read(reader, &model_path, MODEL_BYTES, &mut receipts)?;
     let mdlx = pcx_mdl::Mdlx::parse(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
     let sequence = mdlx
