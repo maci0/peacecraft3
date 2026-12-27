@@ -201,6 +201,38 @@ impl State {
             || self.polymorphs.contains_key(&unit)
             || self.conversions.contains_key(&unit)
     }
+
+    #[cfg(test)]
+    pub(super) fn test_with_slow(unit: HandleId, buff: [u8; 4], expires_at: f64) -> Self {
+        let mut slows = BTreeMap::new();
+        slows.insert(
+            unit,
+            ActiveSlow {
+                buff,
+                movement: None,
+                attack: 0.0,
+                expires_at,
+                art: None,
+            },
+        );
+        Self {
+            columns: Columns {
+                movement: String::new(),
+                attack: String::new(),
+                creep_level: String::new(),
+                ground_form: String::new(),
+                conversion_race: String::new(),
+                conversion_unit: String::new(),
+            },
+            orders: BTreeMap::new(),
+            ready_at: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            slows,
+            polymorphs: BTreeMap::new(),
+            conversions: BTreeMap::new(),
+            slow_lifecycle: slow::State::default(),
+        }
+    }
 }
 
 struct Filter {

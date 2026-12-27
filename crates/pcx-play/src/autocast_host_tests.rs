@@ -2148,6 +2148,46 @@ fn dispellable_buff_filter_respects_range_polarity_magic_and_auto_dispel() {
 }
 
 #[test]
+fn dispellable_buff_filter_skips_enemy_curses_and_refuses_ally_curses() {
+    let (mut vm, a, b) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::DispellableBuff,
+        None,
+        Some("air,ground,friend,enemy,neutral"),
+        "foot",
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    vm.host()
+        .inner
+        .native(
+            "SetUnitPosition",
+            &[Value::Handle(b), Value::Real(40.0), Value::Real(16.0)],
+        )
+        .unwrap();
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    // Active negative curse (`Slow`) on enemy `b` must not falsely trigger `Aadm`/`Asps`.
+    vm.host().inner.test_set_curse_slow(b, *b"Bslo", 100.0);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    // Active negative curse (`Slow`) on same-owner ally `a` refuses.
+    vm.host().inner.test_set_curse_slow(a, *b"Bslo", 100.0);
+    let err = advance(&mut vm, first + 3.0).unwrap_err();
+    assert!(err.contains("active buff or timed unit present"), "{err}");
+}
+
+#[test]
 fn air_unit_filter_skips_already_webbed_and_hidden_flyers() {
     let (mut vm, _, b) = open_autocast_combat_vm_with_targs(
         crate::autocast_rules::NegativeFilter::AirUnit,

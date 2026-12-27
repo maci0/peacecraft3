@@ -1771,15 +1771,19 @@ impl ObjectHost {
                         });
                     let want_positive = !shared_spells;
                     let want_negative = shared_spells;
+                    // All `unit_curse_host` effects (`Slow`, `Polymorph`, `DarkConversion`) are
+                    // negative debuffs (`unit_curse_host.rs:1354`), so `0x6d76a0` / `0x6d77e0`
+                    // only match them on `ALLIANCE_SHARED_SPELLS` allies (`want_negative`).
                     if self.unit_buffs.has_dispellable_buff(
                         candidate_id,
                         want_positive,
                         want_negative,
                         !is_spell_steal,
-                    ) || self
-                        .curses
-                        .as_ref()
-                        .is_some_and(|c| c.has_active_on(candidate_id))
+                    ) || (want_negative
+                        && self
+                            .curses
+                            .as_ref()
+                            .is_some_and(|c| c.has_active_on(candidate_id)))
                         || (!is_spell_steal
                             && !shared_spells
                             && self.unit_expirations.contains_key(&candidate_id))
@@ -1789,7 +1793,7 @@ impl ObjectHost {
                                 .into(),
                         ));
                     }
-                    if candidate.illusion.is_some() {
+                    if !shared_spells && candidate.illusion.is_some() {
                         return Err(fail(
                             "illusion candidate present; positive Abolish Magic selection is not implemented"
                                 .into(),
@@ -2007,6 +2011,15 @@ impl ObjectHost {
         self.begin_synchronous_events_with_result(events, Value::Bool(true))
             .map(Some)
     }
+    #[cfg(test)]
+    pub(crate) fn test_set_curse_slow(&mut self, unit: HandleId, buff: [u8; 4], expires_at: f64) {
+        self.curses = Some(
+            crate::playercolor_host::objects::unit_curse::State::test_with_slow(
+                unit, buff, expires_at,
+            ),
+        );
+    }
+
     #[cfg(test)]
     pub(crate) fn test_advance_autocast(&mut self, now: f64) -> Result<(), Error> {
         self.advance_autocast(now)
