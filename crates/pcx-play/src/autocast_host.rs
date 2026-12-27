@@ -644,7 +644,28 @@ impl ObjectHost {
                     }
                     if let Some(kind) = shared_spells
                         && caster.owner != candidate.owner
-                        && self.alliance_explicitly_false(caster.owner, candidate.owner, kind, work)
+                        && self.alliance_explicitly_is(
+                            caster.owner,
+                            candidate.owner,
+                            kind,
+                            false,
+                            work,
+                        )
+                    {
+                        continue;
+                    }
+                    if !*skip_under_construction
+                        && caster.owner != candidate.owner
+                        && let Ok(passive) =
+                            self.source_constant_enumerand("ALLIANCE_PASSIVE", "alliancetype")
+                        && self.alliance_explicitly_is(
+                            caster.owner,
+                            candidate.owner,
+                            passive,
+                            false,
+                            work,
+                        )
+                        && self.targs_only_friend_like(caster, alias)
                     {
                         continue;
                     }
@@ -777,11 +798,15 @@ impl ObjectHost {
                     .map_err(fail)?;
                 let mut has_air = false;
                 let mut has_other = false;
+                let mut has_enemy = false;
+                let mut has_friend_like = false;
                 for raw in cell.split(',') {
                     match raw.trim().to_ascii_lowercase().as_str() {
                         "" | "-" | "_" => {}
                         "air" => has_air = true,
-                        "ground" | "self" | "all" | "structure" | "item" | "debris" => {
+                        "enemy" => has_enemy = true,
+                        "friend" | "self" | "all" => has_friend_like = true,
+                        "ground" | "structure" | "item" | "debris" => {
                             has_other = true;
                         }
                         _ => {}
@@ -792,12 +817,33 @@ impl ObjectHost {
                         "Web targs is not air-only; positive selection is not implemented".into(),
                     ));
                 }
+                let enemy_only = has_enemy && !has_friend_like;
+                let passive = enemy_only
+                    .then(|| {
+                        self.source_constant_enumerand("ALLIANCE_PASSIVE", "alliancetype")
+                            .ok()
+                    })
+                    .flatten();
                 for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
                     if candidate.combat.as_ref().is_some_and(|c| c.dead)
                         || candidate.vitals.is_some_and(|v| v.life <= 0.0)
+                    {
+                        continue;
+                    }
+                    if enemy_only
+                        && (candidate.owner == caster.owner
+                            || passive.is_some_and(|kind| {
+                                self.alliance_explicitly_is(
+                                    caster.owner,
+                                    candidate.owner,
+                                    kind,
+                                    true,
+                                    work,
+                                )
+                            }))
                     {
                         continue;
                     }
@@ -842,15 +888,100 @@ impl ObjectHost {
                     }
                 }
             }
+            crate::autocast_rules::NegativeFilter::ParasiteTarget => {
+                let rank = caster
+                    .abilities
+                    .as_ref()
+                    .ok_or_else(|| fail("ability state not admitted".into()))?
+                    .level(alias);
+                let enemy_only = self
+                    .hero_ability_level_cell_including_marker(
+                        alias,
+                        "targs",
+                        rank,
+                        FieldKind::Token,
+                    )
+                    .ok()
+                    .is_some_and(|cell| {
+                        let mut has_enemy = false;
+                        let mut has_friend_like = false;
+                        for raw in cell.split(',') {
+                            match raw.trim().to_ascii_lowercase().as_str() {
+                                "enemy" => has_enemy = true,
+                                "friend" | "self" | "all" => has_friend_like = true,
+                                _ => {}
+                            }
+                        }
+                        has_enemy && !has_friend_like
+                    });
+                let passive = enemy_only
+                    .then(|| {
+                        self.source_constant_enumerand("ALLIANCE_PASSIVE", "alliancetype")
+                            .ok()
+                    })
+                    .flatten();
+                for (candidate_id, candidate) in self.executed_units() {
+                    *work = work
+                        .checked_sub(1)
+                        .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if candidate.combat.as_ref().is_some_and(|c| c.dead)
+                        || candidate.vitals.is_some_and(|v| v.life <= 0.0)
+                    {
+                        continue;
+                    }
+                    if enemy_only
+                        && (candidate.owner == caster.owner
+                            || passive.is_some_and(|kind| {
+                                self.alliance_explicitly_is(
+                                    caster.owner,
+                                    candidate.owner,
+                                    kind,
+                                    true,
+                                    work,
+                                )
+                            }))
+                    {
+                        continue;
+                    }
+                    if out_of_scan_range(candidate_id, candidate.position) {
+                        continue;
+                    }
+                    return Err(fail(
+                        "parasite candidate present; positive selection is not implemented".into(),
+                    ));
+                }
+            }
         }
         rearm()
     }
 
-    fn alliance_explicitly_false(
+    fn targs_only_friend_like(&self, caster: &ExecutedUnit, alias: [u8; 4]) -> bool {
+        let Some(rank) = caster.abilities.as_ref().map(|a| a.level(alias)) else {
+            return false;
+        };
+        let Ok(cell) =
+            self.hero_ability_level_cell_including_marker(alias, "targs", rank, FieldKind::Token)
+        else {
+            return false;
+        };
+        let mut has_friend = false;
+        let mut has_enemy_or_neutral = false;
+        for raw in cell.split(',') {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "friend" | "self" => has_friend = true,
+                "enemy" | "neutral" | "all" => has_enemy_or_neutral = true,
+                _ => {}
+            }
+        }
+        has_friend && !has_enemy_or_neutral
+    }
+
+    fn alliance_explicitly_is(
         &self,
         caster_owner: HandleId,
         candidate_owner: HandleId,
         kind: i32,
+        expected: bool,
         work: &mut usize,
     ) -> bool {
         let Ok(caster) = self.player_settings(caster_owner) else {
@@ -874,7 +1005,7 @@ impl ObjectHost {
                 explicit = Some(*value);
             }
         }
-        explicit == Some(false)
+        explicit == Some(expected)
     }
 
     pub(crate) fn begin_synchronous_autocast_call(

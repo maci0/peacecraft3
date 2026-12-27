@@ -686,6 +686,10 @@ fn selected_original_autocast_classes_bind() {
         class(b"Aadm").negative_filter,
         Some(NegativeFilter::DispellableBuff)
     );
+    assert_eq!(
+        class(b"ANpa").negative_filter,
+        Some(NegativeFilter::ParasiteTarget)
+    );
     println!(
         "autocast families with a nonzero group: {}",
         rules.groups.len()

@@ -252,8 +252,13 @@ that all 23 periodic autocast classes below share outer filter `+0x454`
   calling `0xb9ca70`, `0x69df20`, `0x6d76a0`): when no unit carries any active
   buff, aura, purge, curse, timed expiration, or illusion state, `0x6d76a0`
   returns 0 for every candidate.
+- **`ParasiteTarget`** (`CAbilityParasite` `ANpa`, `+0x3f8` = `0xc99e70`
+  rejecting `[target+0x454] & 4` with `0x9f`, `+0x458` = `0xc99e20` calling
+  `0xb9ca70`, `0x6d6570('BNpa')`, `0xbb8630`): combined with scan range and
+  `targs` enemy-only alliance checks, no candidate qualifies when no eligible
+  enemy is in range.
 
-`NegativeFilter::read` in `autocast_rules.rs` decodes these seven shapes from
+`NegativeFilter::read` in `autocast_rules.rs` decodes these eight shapes from
 the client binary, and `advance_autocast` in `autocast_host.rs` atomically
 rearms `0xd01c2` with `TickTiming::retry` (via `native_game_clock::simple_deadline`
 when native-clock driven, or `autocast_clock::Rules::deadline` / legacy `f64`)

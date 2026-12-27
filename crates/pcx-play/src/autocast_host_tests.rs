@@ -1289,10 +1289,26 @@ fn air_unit_filter_retries_when_ground_only_and_refuses_for_flyer_or_ground_targ
         Some(first + 3.0)
     );
 
+    // Enemy-only Web skips same-owner `a` and out-of-range `b` (distance 104 > 55) even when flyers.
     let (mut vm, _, _) = open_autocast_combat_vm_with_targs(
         crate::autocast_rules::NegativeFilter::AirUnit,
         None,
         Some("air,enemy,neutral,organic"),
+        "fly",
+    );
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+
+    // Allowing friendly flyers makes same-owner `a` (distance 0) a qualifying candidate.
+    let (mut vm, _, _) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::AirUnit,
+        None,
+        Some("air,friend,enemy,neutral,organic"),
         "fly",
     );
     let first = vm.host().inner.timer_game_time().unwrap() + f64::from(FIRST_TICK);
@@ -1399,6 +1415,24 @@ fn unready_caster_lifecycle_rearms_at_retry_cadence() {
         Value::Bool(true)
     );
     vm.host().inner.set_test_life(b, 10.0);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+}
+
+#[test]
+fn parasite_target_filter_skips_same_owner_and_out_of_range_and_refuses_in_range() {
+    let (mut vm, _, _) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::ParasiteTarget,
+        None,
+        Some("air,ground,enemy,neutral,organic"),
+        "foot",
+    );
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    // `a` at x=16 and `b` at x=120 (distance 104 > Rng1=50 + 2*collision(2) + 1): both skip same-owner and out-of-range.
     advance(&mut vm, first).unwrap();
     assert_eq!(
         vm.host().inner.next_timer_activity_boundary(start + 10.0),

@@ -68,6 +68,11 @@ pub enum NegativeFilter {
     /// `0x6d76a0` (dispellable buff check). When no unit carries any active buff,
     /// timed/summon expiration, or illusion state, no candidate qualifies.
     DispellableBuff,
+    /// `CAbilityParasite` (`ANpa`): `+0x3f8` rejects `target+0x454 & 4` and
+    /// `+0x458` runs `0xb9ca70` + `0x6d6570('BNpa')` + `0xbb8630`. Combined with
+    /// scan range and `targs` alliance gating, no candidate qualifies when no
+    /// eligible target is in range.
+    ParasiteTarget,
 }
 
 #[derive(Clone, Debug)]
@@ -604,7 +609,34 @@ impl NegativeFilter {
         if let Ok(filter) = Self::decode_dispellable_buff(f458_va, read) {
             return Ok(filter);
         }
+        if let Ok(filter) = Self::decode_parasite_target(f3f8_va, f458_va, read) {
+            return Ok(filter);
+        }
         Err("autocast candidate filter does not match a decoded negative-proof shape".into())
+    }
+
+    fn decode_parasite_target(
+        f3f8_va: u32,
+        f458_va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        // Parasite `+0x3f8` (`0xc99e70`): rejects `[target+0x454] & 4` with error `0x9f`.
+        let f3f8 = read(f3f8_va, 0x1e, true)?;
+        shape(&f3f8, 0x06, &[0x8a, 0x80, 0x54, 0x04, 0, 0, 0x24, 0x04])?;
+        shape(&f3f8, 0x15, &[0x25, 0x9f, 0, 0, 0])?;
+        // Parasite `+0x458` (`0xc99e20`): calls `0xb9ca70`, `0x6d6570('BNpa')`, and `0xbb8630`.
+        let b = read(f458_va, 0x4b, true)?;
+        if Self::call_target(&b, f458_va, 0x0e)? != 0xb9ca70
+            || Self::call_target(&b, f458_va, 0x2e)? != 0x6d6570
+            || Self::call_target(&b, f458_va, 0x3a)? != 0xbb8630
+        {
+            return Err("parasite autocast filter helpers differ".into());
+        }
+        shape(&b, 0x27, &[0x68])?;
+        if word(&b, 0x28)?.to_be_bytes() != *b"BNpa" {
+            return Err("parasite buff code differs".into());
+        }
+        Ok(Self::ParasiteTarget)
     }
 
     fn decode_air_unit(
