@@ -88,6 +88,23 @@ Bounded audit of Legacy `Warcraft III.exe` `1.29.2.9231` (`native-code`) and
   it is the CRT `cvtps2pd`-based float-to-integer conversion checking
   `0xefdb38 = 9.223372036854776e+18` (`2^63`) and
   `0xefdb40 = 1.8446744073709552e+19` (`2^64`).
+- **Exhaustive secondary-stream vs primary-stream audit (`7 + 68 = 75` calls, `0` data refs):**
+  - `0x699fd0` (`secondary_die`, `ch < 0x2d`) has exactly **7** direct callers:
+    `ch=35` (`0x6c4b60`, `ChooseRandomItem`/`ChooseRandomItemEx` — fixed in `ed95d03c`),
+    `ch=38` (`0xc0ed9d`, Phoenix Fire), `ch=39` (`0xc7c6b3`/`0xc7c6c9`, Stampede),
+    and `ch=42` (`0xc930db`/`0xc931e7`/`0xc936fb`, Volcano).
+  - `0x69a030` (`secondary_real`, `ch < 0x2d`) has exactly **68** direct callers
+    spanning channels `2` (6), `3` (1), `4` (5), `8` (4), `9` (1), `11` (8),
+    `14` (2), `16` (1), `18` (2), `20` (3), `21` (1), `22` (1), `23` (12),
+    `27` (2, incl. `0xc6bfc6` with `push 0x1b` at `0xc6bfaf`), `28` (1),
+    `29` (1), `30` (2), `36` (1), `37` (1), `39` (1), `40` (1), `41` (5),
+    `42` (4), and `43` (2).
+  - Outside tests, `pcx-play` calls the primary stream only at
+    `RaceResolution` (`0x47ea50`), `CAbilityWander` duration (`0xbe6fb0`),
+    JASS `GetRandomInt`/`GetRandomReal`, and combat damage rolls;
+    `Mirror Image` reads its secondary channel dynamically via
+    `mirror_image_rules.rs`. **Zero** remaining `pcx-play` sites erroneously
+    draw from the primary stream instead of a secondary channel.
 
 ## Explicit new-game input (2026-12-16)
 
