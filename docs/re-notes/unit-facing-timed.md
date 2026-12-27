@@ -481,4 +481,7 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
 - `CAbilityMove` patrol-leg builders (`0xb68f9a`, `0xb69239`, `0xb6a567`) push
   internal sub-order `0xd0017` (`851991`) to `0x698ec0`; `GetUnitCurrentOrder`
   (`0x4973a0`) returns `[order+0x24]`, whereas external `IssuePointOrder` uses
-  `0xd0016` (`851990` = `"patrol"`).
+  `0xd0016` (`851990` = `"patrol"`). `unit_activity::Rules::with_patrol_leg`
+  derives the sub-order id from those three call sites and verifies they agree
+  on both id and builder target; `current_unit_order` reports it while
+  `activity.patrol` is active (observed on `Undead02` `hkni@p1[52]`).

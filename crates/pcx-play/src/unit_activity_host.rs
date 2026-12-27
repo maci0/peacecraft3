@@ -502,7 +502,11 @@ impl ObjectHost {
                 .or_else(|| self.curse_current_order(unit))
                 .or_else(|| self.harvest_current_order(unit))
                 .or_else(|| self.inventory_order(unit))
-                .or_else(|| activity.patrol.map(|_| state.rules.patrol))
+                .or_else(|| {
+                    activity
+                        .patrol
+                        .map(|_| state.rules.patrol_leg.unwrap_or(state.rules.patrol))
+                })
                 .or_else(|| activity.follow.map(|_| state.rules.movement))
                 .or_else(|| self.combat_script_order(unit)))
             .unwrap_or(if activity.moving() {

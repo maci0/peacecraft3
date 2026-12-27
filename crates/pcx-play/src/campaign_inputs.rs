@@ -115,6 +115,14 @@ pub fn prepare_new_game(
                 profile_bytes: 64 << 10,
                 sections: 96,
             },
+        )?
+        .with_patrol_leg(
+            image,
+            crate::neutral_player::RuleInputBudget {
+                image_bytes: 32 << 20,
+                profile_bytes: 64 << 10,
+                sections: 96,
+            },
         )?;
     let group_orders = crate::group_order_rules::Rules::reviewed_legacy(image, client.clone())?;
     let game_type = launch

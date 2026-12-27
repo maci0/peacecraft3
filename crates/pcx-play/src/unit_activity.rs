@@ -27,6 +27,9 @@ pub struct Rules {
     pub(crate) stop: i32,
     pub(crate) movement: i32,
     pub(crate) patrol: i32,
+    /// Internal `CAbilityMove` patrol-leg sub-order (`0xd0017` on 1.29.2.9231) returned by
+    /// `GetUnitCurrentOrder` (`0x4973a0`) while patrolling (`0xb68f9a`/`0xb69239`/`0xb6a567`).
+    pub(crate) patrol_leg: Option<i32>,
     pub(crate) follow: Option<FollowRules>,
     pub(crate) move_speed: Option<pcx_objects::editor::misc::MoveSpeedLimits>,
     /// `Misc/AgiMoveBonus` (a missing key reads 0), read with the move speed limits.
@@ -99,6 +102,7 @@ impl Rules {
             stop,
             movement,
             patrol,
+            patrol_leg: None,
             follow: None,
             move_speed: None,
             agi_move_bonus: None,
@@ -140,6 +144,56 @@ impl Rules {
 
     pub fn heading_rules(&self) -> Option<&heading::Rules> {
         self.heading.as_ref()
+    }
+
+    /// Derive the internal `CAbilityMove` patrol-leg sub-order (`0xd0017` on 1.29.2.9231) pushed
+    /// by the three patrol-leg builders (`0xb68f9a`, `0xb69239`, `0xb6a567`) into `0x698ec0`.
+    pub fn with_patrol_leg(
+        mut self,
+        image: &[u8],
+        budget: RuleInputBudget,
+    ) -> Result<Self, String> {
+        if image.len() > budget.image_bytes || sha256(image) != self.binding.image_sha256 {
+            return Err("patrol leg client identity or input budget".into());
+        }
+        if sha256(image) != crate::menu_lighting::REVIEWED_IMAGE {
+            return Err("patrol leg selected client differs".into());
+        }
+        let pe = Pe::parse(image, budget).map_err(|e| e.to_string())?;
+        let mut remaining = budget.profile_bytes;
+        let mut read = |va: u32, n: usize| -> Result<Vec<u8>, String> {
+            remaining = remaining
+                .checked_sub(n)
+                .ok_or("patrol leg source read budget")?;
+            pe.read_from(va, true)
+                .map_err(|e| e.to_string())?
+                .get(..n)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| "patrol leg truncated source window".into())
+        };
+        const SITES: [(u32, &[u8]); 3] = [
+            (0x00b6_8f93, &[0xff, 0x90, 0xec, 0x00, 0x00, 0x00, 0x50]),
+            (0x00b6_9233, &[0x6a, 0x00, 0xff, 0x50, 0x64, 0x50]),
+            (0x00b6_a560, &[0xff, 0x90, 0xec, 0x00, 0x00, 0x00, 0x50]),
+        ];
+        let b0 = read(SITES[0].0, SITES[0].1.len() + 10)?;
+        let b1 = read(SITES[1].0, SITES[1].1.len() + 10)?;
+        let b2 = read(SITES[2].0, SITES[2].1.len() + 10)?;
+        self.patrol_leg = Some(decode_patrol_leg(
+            self.patrol,
+            self.movement,
+            [
+                (SITES[0].0, SITES[0].1, &b0),
+                (SITES[1].0, SITES[1].1, &b1),
+                (SITES[2].0, SITES[2].1, &b2),
+            ],
+        )?);
+        Ok(self)
+    }
+
+    /// The derived internal patrol-leg sub-order, when admitted from the selected client image.
+    pub fn patrol_leg(&self) -> Option<i32> {
+        self.patrol_leg
     }
 
     pub fn with_follow_profiles(
@@ -197,5 +251,127 @@ impl Rules {
     }
     pub fn binding(&self) -> &Binding {
         &self.binding
+    }
+}
+
+fn decode_patrol_leg(
+    patrol: i32,
+    movement: i32,
+    sites: [(u32, &[u8], &[u8]); 3],
+) -> Result<i32, String> {
+    let mut order_id = None;
+    let mut callee = None;
+    for (va, prefix, bytes) in sites {
+        let len = prefix.len() + 10;
+        if bytes.len() != len || !bytes.starts_with(prefix) || bytes[prefix.len()] != 0x68 {
+            return Err(format!("patrol leg instruction differs at {va:#x}"));
+        }
+        let id = i32::from_le_bytes(
+            bytes[prefix.len() + 1..prefix.len() + 5]
+                .try_into()
+                .expect("4-byte push immediate"),
+        );
+        if bytes[prefix.len() + 5] != 0xe8 {
+            return Err(format!("patrol leg call missing at {va:#x}"));
+        }
+        let rel = i32::from_le_bytes(
+            bytes[prefix.len() + 6..len]
+                .try_into()
+                .expect("4-byte call displacement"),
+        );
+        let next = va
+            .checked_add(len as u32)
+            .ok_or("patrol leg address overflow")?;
+        let target = next
+            .checked_add_signed(rel)
+            .ok_or("patrol leg call target overflow")?;
+        if id == 0 || id == patrol || id == movement {
+            return Err("patrol leg order conflicts with patrol or movement".into());
+        }
+        match (order_id, callee) {
+            (None, None) => {
+                order_id = Some(id);
+                callee = Some(target);
+            }
+            (Some(prev_id), Some(prev_target)) if prev_id == id && prev_target == target => {}
+            _ => return Err("patrol leg builders disagree on order id or target".into()),
+        }
+    }
+    order_id.ok_or_else(|| "patrol leg order missing".into())
+}
+
+#[cfg(test)]
+mod patrol_leg_tests {
+    use super::decode_patrol_leg;
+
+    fn encode(va: u32, prefix: &[u8], id: i32, target: u32) -> Vec<u8> {
+        let mut out = prefix.to_vec();
+        out.push(0x68);
+        out.extend(id.to_le_bytes());
+        out.push(0xe8);
+        let next = va + (prefix.len() + 10) as u32;
+        out.extend((target.wrapping_sub(next) as i32).to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn patrol_leg_decoder_accepts_consistent_relocated_builders_and_refuses_mismatch() {
+        let p0 = [0xff, 0x90, 0xec, 0x00, 0x00, 0x00, 0x50];
+        let p1 = [0x6a, 0x00, 0xff, 0x50, 0x64, 0x50];
+        let target = 0x0050_1000;
+        let id = 0x000d_1234;
+        let b0 = encode(0x0060_0000, &p0, id, target);
+        let b1 = encode(0x0060_0200, &p1, id, target);
+        let b2 = encode(0x0060_0400, &p0, id, target);
+        let got = decode_patrol_leg(
+            0x000d_0016,
+            0x000d_0012,
+            [
+                (0x0060_0000, &p0, &b0),
+                (0x0060_0200, &p1, &b1),
+                (0x0060_0400, &p0, &b2),
+            ],
+        )
+        .unwrap();
+        assert_eq!(got, id);
+
+        let bad_id = encode(0x0060_0400, &p0, id + 1, target);
+        assert!(
+            decode_patrol_leg(
+                0x000d_0016,
+                0x000d_0012,
+                [
+                    (0x0060_0000, &p0, &b0),
+                    (0x0060_0200, &p1, &b1),
+                    (0x0060_0400, &p0, &bad_id),
+                ],
+            )
+            .is_err()
+        );
+        let bad_target = encode(0x0060_0400, &p0, id, target + 4);
+        assert!(
+            decode_patrol_leg(
+                0x000d_0016,
+                0x000d_0012,
+                [
+                    (0x0060_0000, &p0, &b0),
+                    (0x0060_0200, &p1, &b1),
+                    (0x0060_0400, &p0, &bad_target),
+                ],
+            )
+            .is_err()
+        );
+        assert!(
+            decode_patrol_leg(
+                id,
+                0x000d_0012,
+                [
+                    (0x0060_0000, &p0, &b0),
+                    (0x0060_0200, &p1, &b1),
+                    (0x0060_0400, &p0, &b2),
+                ],
+            )
+            .is_err()
+        );
     }
 }
