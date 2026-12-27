@@ -260,6 +260,12 @@ struct Source {
     font_policy: Arc<pcx_play::font_pair_policy::PairPolicy>,
     backdrop: glue_menu::Backdrop,
     details_backdrop: glue_menu::Backdrop,
+    row_backdrop: Option<glue_menu::Backdrop>,
+    icon_border_backdrop: Option<glue_menu::Backdrop>,
+    icon_inset: f32,
+    icon_button_gap: f32,
+    title_inset_x: f32,
+    undiscovered_icon: Option<String>,
     accept: glue_menu::Button,
     accept_material: Option<Handle<AdditiveImage>>,
     backdrop_images: HashMap<(String, bool), Handle<Image>>,
@@ -807,6 +813,8 @@ fn load(
     }
     for name in ["QuestTitleValue", "QuestSubtitleValue"] {
         if fdf.frame(name).is_some() {
+            let style = menu_text::render_style(&fdf, name)?;
+            fdf.measure_text(name, (view.0, style.height));
             font_styles.push(name.into());
         }
     }
@@ -844,6 +852,37 @@ fn load(
     let details_backdrop = glue_menu::backdrop(&fdf, "QuestDisplayBackdrop")
         .map_err(|e| e.to_string())?
         .ok_or("missing quest details backdrop")?;
+    let row_backdrop = glue_menu::button(&fdf, "QuestListItemButton")
+        .ok()
+        .and_then(|button| button.normal)
+        .or_else(|| {
+            glue_menu::backdrop(&fdf, "QuestListItemButton")
+                .ok()
+                .flatten()
+        })
+        .or_else(|| glue_menu::backdrop(&fdf, "QuestListItem").ok().flatten());
+    let icon_border_backdrop = glue_menu::backdrop(&fdf, "QuestListItemBorder")
+        .ok()
+        .flatten();
+    let icon_inset = match fdf.numbers("QuestListItemIconContainer", "BackdropBackgroundInsets") {
+        Ok(Some(values))
+            if values.len() == 4 && values.iter().all(|v| v.is_finite() && *v >= 0.) =>
+        {
+            values[0]
+        }
+        _ => 0.,
+    };
+    let icon_button_gap = fdf
+        .set_point("QuestListItemButton")
+        .map(|point| point.x)
+        .filter(|x| x.is_finite())
+        .unwrap_or(0.);
+    let title_inset_x = fdf
+        .set_point("QuestListItemComplete")
+        .map(|point| point.x)
+        .filter(|x| x.is_finite() && *x >= 0.)
+        .unwrap_or(0.);
+    let undiscovered_icon = file("UndiscoveredQuestIcon").ok();
     let accept = glue_menu::button(&fdf, "QuestAcceptButton").map_err(|e| e.to_string())?;
     if accept.normal.is_none()
         || accept.pushed.is_none()
@@ -855,6 +894,8 @@ fn load(
     let mut decoded_backdrops = HashMap::new();
     for art in [&backdrop, &details_backdrop]
         .into_iter()
+        .chain(row_backdrop.as_ref())
+        .chain(icon_border_backdrop.as_ref())
         .chain(
             [
                 accept.normal.as_ref(),
@@ -912,6 +953,16 @@ fn load(
             crate::menu_composition::image(&decoded),
         );
     }
+    if let Some(ref path) = undiscovered_icon
+        && !decoded_backdrops.contains_key(&(path.clone(), false))
+        && let Ok(bytes) = read(reader, path, 4 << 20, &mut receipts)
+        && let Ok(decoded) = pcx_gfx::load_image_bounded(&bytes, path, 16 << 20)
+    {
+        decoded_backdrops.insert(
+            (path.clone(), false),
+            crate::menu_composition::image(&decoded),
+        );
+    }
     let image_key = fdf
         .string("UpperMenuButtonBackground", "File")
         .ok_or("missing upper-menu texture")?;
@@ -959,6 +1010,12 @@ fn load(
             .collect(),
         backdrop,
         details_backdrop,
+        row_backdrop,
+        icon_border_backdrop,
+        icon_inset,
+        icon_button_gap,
+        title_inset_x,
+        undiscovered_icon,
         accept,
         accept_material: None,
         backdrop_images: decoded_backdrops
@@ -1636,23 +1693,28 @@ fn quest_log(
                 continue;
             }
             if let Ok(rect) = source.fdf.rect(frame, (width, height)) {
-                let mut node = place(rect);
-                node.justify_content = JustifyContent::Center;
-                node.align_items = AlignItems::Center;
+                let node = Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(0.),
+                    top: Val::Percent((height - rect.top()) / height * 100.),
+                    width: Val::Percent(100.),
+                    height: Val::Percent(rect.height / height * 100.),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                };
                 let parent = commands.spawn((node, Pickable::IGNORE)).id();
                 commands.entity(root).add_child(parent);
                 label(commands, parent, value.into(), source, frame)?;
             }
         }
     }
-    let row_backdrop = glue_menu::backdrop(&source.fdf, "QuestListItemButton")
-        .ok()
-        .flatten()
-        .or_else(|| {
-            glue_menu::backdrop(&source.fdf, "QuestListItem")
-                .ok()
-                .flatten()
-        });
+    let row_backdrop = source.row_backdrop.clone();
+    let icon_border_backdrop = source.icon_border_backdrop.clone();
+    let icon_inset = source.icon_inset;
+    let icon_button_gap = source.icon_button_gap;
+    let title_inset_x = source.title_inset_x;
+    let undiscovered_icon = source.undiscovered_icon.clone();
     let active_quest_id = quests
         .iter()
         .find(|q| q.discovered && Some(q.id) == selected)
@@ -1715,10 +1777,9 @@ fn quest_log(
                 UiButton,
                 Node {
                     width: Val::Percent(100.),
-                    min_height: Val::Vh(row / crate::mainmenu::FRAME_H * 100.),
+                    min_height: Val::Vh(icon_side.max(row) / crate::mainmenu::FRAME_H * 100.),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
-                    column_gap: Val::Vw(0.006 / crate::mainmenu::FRAME_W * 100.),
                     flex_shrink: 0.,
                     ..default()
                 },
@@ -1730,28 +1791,99 @@ fn quest_log(
             }
             let item = item_cmd.id();
             commands.entity(parent).add_child(item);
-            if let Some(ref art) = row_backdrop {
-                paint_backdrop(
-                    commands,
-                    item,
-                    source,
-                    art,
-                    Vec2::new(rect.width, row),
-                    images,
-                    materials,
-                )?;
-            } else {
-                let border_art = source.details_backdrop.clone();
-                paint_backdrop(
-                    commands,
-                    item,
-                    source,
-                    &border_art,
-                    Vec2::new(rect.width, row),
-                    images,
-                    materials,
-                )?;
+            let icon_box = commands
+                .spawn((
+                    Node {
+                        width: Val::Vh(icon_side / crate::mainmenu::FRAME_H * 100.),
+                        height: Val::Vh(icon_side / crate::mainmenu::FRAME_H * 100.),
+                        flex_shrink: 0.,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                    ChildOf(item),
+                ))
+                .id();
+            let icon_border = icon_border_backdrop
+                .clone()
+                .unwrap_or_else(|| source.details_backdrop.clone());
+            paint_backdrop(
+                commands,
+                icon_box,
+                source,
+                &icon_border,
+                Vec2::splat(icon_side),
+                images,
+                materials,
+            )?;
+            let icon_inset_pct = (icon_inset / icon_side * 100.).clamp(0., 45.);
+            let icon_inner = Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(icon_inset_pct),
+                top: Val::Percent(icon_inset_pct),
+                right: Val::Percent(icon_inset_pct),
+                bottom: Val::Percent(icon_inset_pct),
+                ..default()
+            };
+            if let Some(handle) = quest
+                .discovered
+                .then_some(quest.icon_path)
+                .flatten()
+                .and_then(|path| source.backdrop_images.get(&(path.to_string(), false)))
+                .cloned()
+            {
+                commands.spawn((
+                    icon_inner,
+                    ImageNode::new(handle).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
+                    Pickable::IGNORE,
+                    ChildOf(icon_box),
+                ));
+            } else if !quest.discovered {
+                if let Some(handle) = undiscovered_icon
+                    .as_ref()
+                    .and_then(|path| source.backdrop_images.get(&(path.clone(), false)))
+                    .cloned()
+                {
+                    commands.spawn((
+                        icon_inner,
+                        ImageNode::new(handle).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
+                        Pickable::IGNORE,
+                        ChildOf(icon_box),
+                    ));
+                } else {
+                    label(commands, icon_box, "?".into(), source, "QuestListItemTitle")?;
+                }
             }
+            let button_width = (rect.width - icon_side - icon_button_gap).max(row);
+            let button_box = commands
+                .spawn((
+                    Node {
+                        flex_grow: 1.,
+                        min_height: Val::Vh(row / crate::mainmenu::FRAME_H * 100.),
+                        margin: UiRect::left(Val::Vw(
+                            icon_button_gap / crate::mainmenu::FRAME_W * 100.,
+                        )),
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                    ChildOf(item),
+                ))
+                .id();
+            let btn_art = row_backdrop
+                .clone()
+                .unwrap_or_else(|| source.details_backdrop.clone());
+            paint_backdrop(
+                commands,
+                button_box,
+                source,
+                &btn_art,
+                Vec2::new(button_width, row),
+                images,
+                materials,
+            )?;
             if quest.discovered
                 && Some(quest.id) == active_quest_id
                 && let Some(ref highlight) = selected_highlight
@@ -1767,53 +1899,22 @@ fn quest_log(
                     },
                     MaterialNode(highlight.clone()),
                     Pickable::IGNORE,
-                    ChildOf(item),
+                    ChildOf(button_box),
                 ));
-            }
-            let icon_box = commands
-                .spawn((
-                    Node {
-                        width: Val::Vh(icon_side / crate::mainmenu::FRAME_H * 100.),
-                        height: Val::Vh(icon_side / crate::mainmenu::FRAME_H * 100.),
-                        flex_shrink: 0.,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                    ChildOf(item),
-                ))
-                .id();
-            if let Some(handle) = quest
-                .discovered
-                .then_some(quest.icon_path)
-                .flatten()
-                .and_then(|path| source.backdrop_images.get(&(path.to_string(), false)))
-                .cloned()
-            {
-                commands.spawn((
-                    Node {
-                        width: Val::Percent(100.),
-                        height: Val::Percent(100.),
-                        ..default()
-                    },
-                    ImageNode::new(handle).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
-                    Pickable::IGNORE,
-                    ChildOf(icon_box),
-                ));
-            } else if !quest.discovered {
-                label(commands, icon_box, "?".into(), source, "QuestListItemTitle")?;
             }
             let text_col = commands
                 .spawn((
                     Node {
                         flex_grow: 1.,
+                        padding: UiRect::left(Val::Vw(
+                            title_inset_x / crate::mainmenu::FRAME_W * 100.,
+                        )),
                         flex_direction: FlexDirection::Column,
                         justify_content: JustifyContent::Center,
                         ..default()
                     },
                     Pickable::IGNORE,
-                    ChildOf(item),
+                    ChildOf(button_box),
                 ))
                 .id();
             if quest.discovered {
@@ -2168,6 +2269,12 @@ mod tests {
                 inset: None,
                 edge: None,
             },
+            row_backdrop: None,
+            icon_border_backdrop: None,
+            icon_inset: 0.,
+            icon_button_gap: 0.,
+            title_inset_x: 0.,
+            undiscovered_icon: None,
             accept: glue_menu::Button {
                 normal: None,
                 pushed: None,
@@ -2184,6 +2291,45 @@ mod tests {
             image: Handle::default(),
             image_size: Vec2::ONE,
         }
+    }
+
+    #[test]
+    fn edge_tiles_repeat_straight_rails_at_corner_size_and_keep_corners_single() {
+        let uv = bevy::math::Rect::new(128., 0., 192., 64.);
+        let top = crate::fdf::Rect {
+            left: 0.048,
+            bottom: 0.37,
+            width: 0.120,
+            height: 0.048,
+        };
+        let tiles = edge_tiles(EdgePiece::Top, top, uv, 0.048);
+        assert_eq!(tiles.len(), 3);
+        assert!((tiles[0].0.width - 0.048).abs() < 1e-6);
+        assert!((tiles[1].0.width - 0.048).abs() < 1e-6);
+        assert!((tiles[2].0.width - 0.024).abs() < 1e-6);
+        assert!((tiles[2].1.height() - 32.).abs() < 1e-4);
+        assert_eq!(tiles[2].1.max.y, 64.);
+
+        let left = crate::fdf::Rect {
+            left: 0.,
+            bottom: 0.048,
+            width: 0.048,
+            height: 0.072,
+        };
+        let vtiles = edge_tiles(EdgePiece::Left, left, uv, 0.048);
+        assert_eq!(vtiles.len(), 2);
+        assert!((vtiles[0].0.height - 0.048).abs() < 1e-6);
+        assert!((vtiles[1].0.height - 0.024).abs() < 1e-6);
+        assert!((vtiles[1].1.height() - 32.).abs() < 1e-4);
+        assert_eq!(vtiles[1].1.min.y, 0.);
+
+        let corner = crate::fdf::Rect {
+            left: 0.,
+            bottom: 0.,
+            width: 0.048,
+            height: 0.048,
+        };
+        assert_eq!(edge_tiles(EdgePiece::UpperLeft, corner, uv, 0.048).len(), 1);
     }
 
     #[test]
@@ -2383,14 +2529,16 @@ mod tests {
         .unwrap();
         queue.apply(&mut world);
         let nodes = world.query::<&ImageNode>().iter(&world).collect::<Vec<_>>();
-        assert_eq!(nodes.len(), 7);
+        // 1 background + 4 corners + 2 vertical rails tiled at 0.03 across 0.23 (8 tiles each).
+        assert_eq!(nodes.len(), 21);
         assert!(
             nodes
                 .iter()
                 .all(|node| node.image_mode == bevy::ui::widget::NodeImageMode::Stretch)
         );
-        assert_eq!(nodes.iter().filter(|node| node.rect.is_some()).count(), 6);
-        assert_eq!(source.materials.len(), 2);
+        assert_eq!(nodes.iter().filter(|node| node.rect.is_some()).count(), 20);
+        // 2 horizontal rails tiled at 0.03 across 0.37 (13 tiles each).
+        assert_eq!(source.materials.len(), 26);
     }
 
     #[test]
@@ -3204,28 +3352,88 @@ fn paint_backdrop(
             let rect = glue_menu::edge_rect(*piece, size, edge.corner_size);
             let uv = glue_menu::edge_source_rect(*piece, image.width(), image.height())
                 .map_err(|e| format!("quest border: {e:?}"))?;
-            let entity = commands.spawn((node(rect), Pickable::IGNORE)).id();
-            if matches!(piece, EdgePiece::Top | EdgePiece::Bottom) {
-                let material = materials.add(glue_menu::horizontal_edge_material(
-                    handle.clone(),
-                    uv,
-                    Vec2::new(image.width() as f32, image.height() as f32),
-                    false,
-                ));
-                commands
-                    .entity(entity)
-                    .insert(MaterialNode(material.clone()));
-                source.materials.push(material);
-            } else {
-                let mut image = ImageNode::new(handle.clone())
-                    .with_mode(bevy::ui::widget::NodeImageMode::Stretch);
-                image.rect = Some(uv);
-                commands.entity(entity).insert(image);
+            for (seg_rect, seg_uv) in edge_tiles(*piece, rect, uv, edge.corner_size) {
+                let entity = commands.spawn((node(seg_rect), Pickable::IGNORE)).id();
+                if matches!(piece, EdgePiece::Top | EdgePiece::Bottom) {
+                    let material = materials.add(glue_menu::horizontal_edge_material(
+                        handle.clone(),
+                        seg_uv,
+                        Vec2::new(image.width() as f32, image.height() as f32),
+                        false,
+                    ));
+                    commands
+                        .entity(entity)
+                        .insert(MaterialNode(material.clone()));
+                    source.materials.push(material);
+                } else {
+                    let mut image = ImageNode::new(handle.clone())
+                        .with_mode(bevy::ui::widget::NodeImageMode::Stretch);
+                    image.rect = Some(seg_uv);
+                    commands.entity(entity).insert(image);
+                }
+                commands.entity(parent).add_child(entity);
             }
-            commands.entity(parent).add_child(entity);
         }
     }
     Ok(())
+}
+
+/// Split straight border rails into `corner_size` tiles (cropping the final
+/// remainder) so riveted borders repeat instead of stretching across the frame.
+fn edge_tiles(
+    piece: EdgePiece,
+    total: crate::fdf::Rect,
+    uv: bevy::math::Rect,
+    corner_size: f32,
+) -> Vec<(crate::fdf::Rect, bevy::math::Rect)> {
+    if !corner_size.is_finite() || corner_size <= 0. {
+        return vec![(total, uv)];
+    }
+    let mut tiles = Vec::new();
+    match piece {
+        EdgePiece::Left | EdgePiece::Right if total.height > corner_size => {
+            let mut offset = 0.;
+            while offset + 1e-6 < total.height {
+                let seg_h = (total.height - offset).min(corner_size);
+                let frac = seg_h / corner_size;
+                tiles.push((
+                    crate::fdf::Rect {
+                        left: total.left,
+                        bottom: total.top() - offset - seg_h,
+                        width: total.width,
+                        height: seg_h,
+                    },
+                    bevy::math::Rect::from_corners(
+                        uv.min,
+                        Vec2::new(uv.max.x, uv.min.y + uv.height() * frac),
+                    ),
+                ));
+                offset += seg_h;
+            }
+        }
+        EdgePiece::Top | EdgePiece::Bottom if total.width > corner_size => {
+            let mut offset = 0.;
+            while offset + 1e-6 < total.width {
+                let seg_w = (total.width - offset).min(corner_size);
+                let frac = seg_w / corner_size;
+                tiles.push((
+                    crate::fdf::Rect {
+                        left: total.left + offset,
+                        bottom: total.bottom,
+                        width: seg_w,
+                        height: total.height,
+                    },
+                    bevy::math::Rect::from_corners(
+                        Vec2::new(uv.min.x, uv.max.y - uv.height() * frac),
+                        uv.max,
+                    ),
+                ));
+                offset += seg_w;
+            }
+        }
+        _ => tiles.push((total, uv)),
+    }
+    tiles
 }
 
 fn publish_error(state: Res<UpperControls>, mut hud: ResMut<super::CampaignHud>) {
