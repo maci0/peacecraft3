@@ -201,6 +201,9 @@ pub(super) fn project(
                         available_vertices: 2_000_000usize.saturating_sub(state.vertices),
                     },
                 )?;
+                if let Some(gap) = &actor.particle_gap {
+                    state.last_error = Some(format!("destructable {id:?}: {gap}"));
+                }
                 commands
                     .entity(actor.root)
                     .insert(Name::new("Canonical destructable"));
