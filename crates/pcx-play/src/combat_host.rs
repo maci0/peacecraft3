@@ -888,6 +888,25 @@ impl ObjectHost {
         Ok(())
     }
 
+    /// Seeds a unit's initial `CAbilityAttack` `0xd01c1` scan due time from an already-drawn
+    /// secondary RNG channel 2 sample (`0xb191e0` / `0xb192ad`), avoiding a duplicate draw in
+    /// [`advance_combat`](Self::advance_combat).
+    pub fn seed_initial_acquire_scan(
+        &mut self,
+        unit: HandleId,
+        delay_seconds: f32,
+    ) -> Result<(), Error> {
+        let now = self.timer_game_time().unwrap_or(0.0);
+        if let Entry::Unit { record } = self.inner.entry_mut(unit)?
+            && let Some(combat) = record.combat.as_mut()
+            && combat.weapon.is_some()
+        {
+            combat.next_acquire_scan_at = Some(now + f64::from(delay_seconds));
+            combat.initial_scan_pending = true;
+        }
+        Ok(())
+    }
+
     /// Native `SetUnitAcquireRange` (`0x4aaf50` -> `0x69c940` -> `0xb22c70`): updates
     /// `Combat::current_acquire` only when the unit has an active weapon and `requested`
     /// is strictly greater than the image-decoded `acquire_range_min` (`50.0` in 1.29.2.9231).
@@ -2397,8 +2416,24 @@ impl ObjectHost {
                     .is_some_and(|p| Some(p) != destination);
             let mut target = previous_target.filter(|t| self.weapon_target(*t).is_some());
             let timing = self.combat.as_ref().and_then(|r| r.attack_timing);
+            let startup_draws_ch2 = self.startup_random_policies().is_some();
             let scan_due = if let Some(timing) = timing {
                 match next_acquire_scan_at {
+                    None if startup_draws_ch2 => {
+                        // Startup RNG already owns channel 2 draws (`on_unit_created_startup_random`);
+                        // do not double-draw here. Schedule the fixed period to avoid scanning every tick.
+                        let period = if target.is_some() {
+                            timing.engaged_scan_period
+                        } else {
+                            timing.idle_scan_period
+                        };
+                        if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
+                            let combat = record.combat.as_mut().expect("combat");
+                            combat.initial_scan_pending = false;
+                            combat.next_acquire_scan_at = Some(now + f64::from(period));
+                        }
+                        true
+                    }
                     None => {
                         // Native 0xb191e0 / 0xb192ad: initial 0xd01c1 delay = idle_scan_period * SecondaryReal(ch=2).
                         let draw =
