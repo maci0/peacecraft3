@@ -258,6 +258,7 @@ struct Source {
     message_log: message_log::Art,
     fonts: HashMap<String, Handle<Font>>,
     font_policy: Arc<pcx_play::font_pair_policy::PairPolicy>,
+    pause_dim_alpha: f32,
     backdrop: glue_menu::Backdrop,
     details_backdrop: glue_menu::Backdrop,
     row_backdrop: Option<glue_menu::Backdrop>,
@@ -518,23 +519,26 @@ fn project(
             .and_then(crate::launch_gui::selected_install);
         let result =
             crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
-                pcx_play::font_pair_policy::PairPolicy::read(
+                let origin = pcx_play::scripts::AssetIdentity {
+                    source: source.into(),
+                    edition: "selected campaign client".into(),
+                    version: "reviewed Legacy 1.29.2.9231 upper label font image".into(),
+                };
+                let font_policy = Arc::new(pcx_play::font_pair_policy::PairPolicy::read(
                     image,
-                    pcx_play::scripts::AssetIdentity {
-                        source: source.into(),
-                        edition: "selected campaign client".into(),
-                        version: "reviewed Legacy 1.29.2.9231 upper label font image".into(),
-                    },
-                )
-                .map(Arc::new)
+                    origin.clone(),
+                )?);
+                let pause_dim_alpha = pcx_play::dialog_layout::pause_dim_alpha(image, origin)?;
+                Ok((font_policy, pause_dim_alpha))
             })
-            .and_then(|font_policy| {
+            .and_then(|(font_policy, pause_dim_alpha)| {
                 load(
                     &reader,
                     host.objects()
                         .local_race_preference_constant()
                         .map_err(|e| e.to_string()),
                     font_policy,
+                    pause_dim_alpha,
                     &mut fonts,
                     &mut images,
                 )
@@ -747,6 +751,7 @@ fn load(
     reader: &pcx_assets::Resolver,
     race: Result<Option<String>, String>,
     font_policy: Arc<pcx_play::font_pair_policy::PairPolicy>,
+    pause_dim_alpha: f32,
     fonts: &mut Assets<Font>,
     images: &mut Assets<Image>,
 ) -> Result<Source, String> {
@@ -999,6 +1004,7 @@ fn load(
     let quests_key = peacecraft3::campaign_camera::authored_function_key(&globals, "KEY_QUESTS")?;
     Ok(Source {
         font_policy,
+        pause_dim_alpha,
         receipts,
         quests_key,
         message_log,
@@ -1641,8 +1647,9 @@ fn quest_log(
         .map_err(|e| e.to_string())?;
     // World-dimming scrim sits above the 3D viewport and below HUD panels
     // (GlobalZIndex(10)) so the resource bar and bottom console keep full
-    // brightness, matching the original client. Dim alpha is an unverified
-    // recreation choice pending native trace of the scrim constant.
+    // brightness, matching the original client. Alpha is decoded from
+    // CWorldFrameWar3's pause HLIGHT (0x609692..0x6096cb: 1 - rgb * ambient),
+    // approximating the 3D pause-light swap until light-list mode 3 lands.
     let scrim = commands
         .spawn((
             Node {
@@ -1653,7 +1660,7 @@ fn quest_log(
                 height: Val::Percent(100.),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0., 0., 0., 0.5)),
+            BackgroundColor(Color::srgba(0., 0., 0., source.pause_dim_alpha)),
             GlobalZIndex(5),
             CampaignControlsRoot,
             peacecraft3::campaign_presentation::CampaignHud,
@@ -2245,6 +2252,7 @@ mod tests {
         let font = Handle::<Font>::default();
         Source {
             font_policy: Arc::new(pcx_play::font_pair_policy::fixtures::synthetic()),
+            pause_dim_alpha: 0.5,
             receipts: Vec::new(),
             fdf,
             globals: String::new(),

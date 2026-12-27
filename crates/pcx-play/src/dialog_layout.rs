@@ -216,6 +216,78 @@ impl Rules {
         })
     }
 }
+/// Decodes `CWorldFrameWar3`'s pause light (`0x609692..0x6096cb`) from a
+/// reviewed Legacy client image and returns the equivalent black world-dim
+/// scrim alpha (`1.0 - rgb * ambient_intensity`), rejecting non-uniform RGB or
+/// non-zero diffuse intensity.
+pub fn pause_dim_alpha(image: &[u8], origin: AssetIdentity) -> Result<f32, String> {
+    let fail = |why: &str| format!("pause world light {}: {why}", origin.source);
+    if image.len() > 32 << 20
+        || sha256(image) != crate::menu_lighting::REVIEWED_IMAGE
+        || [&origin.source, &origin.edition, &origin.version]
+            .iter()
+            .any(|s| s.trim().is_empty())
+    {
+        return Err(fail("unsupported client identity"));
+    }
+    let pe = Pe::parse(
+        image,
+        RuleInputBudget {
+            image_bytes: 32 << 20,
+            profile_bytes: 64 << 10,
+            sections: 96,
+        },
+    )
+    .map_err(|e| fail(&e.to_string()))?;
+    decode_pause_dim_alpha(|va, len, code| {
+        pe.read_from(va, code)
+            .map_err(|e| e.to_string())?
+            .get(..len)
+            .ok_or_else(|| "truncated pause light instruction/data record".into())
+            .map(<[u8]>::to_vec)
+    })
+    .map_err(|e| fail(&e))
+}
+
+fn decode_pause_dim_alpha(
+    mut read: impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+) -> Result<f32, String> {
+    // 0x609692: mov [esp], <ambient:f32>; push 2
+    let amb = read(0x609692, 9, true)?;
+    if amb[..3] != [0xc7, 0x04, 0x24] || amb[7..9] != [0x6a, 0x02] {
+        return Err("unsupported pause light ambient instruction".into());
+    }
+    let ambient = f32::from_le_bytes(amb[3..7].try_into().unwrap());
+    // 0x6096aa: mov [esp], <diffuse:f32>; push 3
+    let diff = read(0x6096aa, 9, true)?;
+    if diff[..3] != [0xc7, 0x04, 0x24] || diff[7..9] != [0x6a, 0x03] {
+        return Err("unsupported pause light diffuse instruction".into());
+    }
+    let diffuse = f32::from_le_bytes(diff[3..7].try_into().unwrap());
+    if diffuse != 0. {
+        return Err("non-zero pause light diffuse intensity unsupported".into());
+    }
+    // 0x6096be: push <color_va:u32>; push 0
+    let col_ins = read(0x6096be, 7, true)?;
+    if col_ins[0] != 0x68 || col_ins[5..7] != [0x6a, 0x00] {
+        return Err("unsupported pause light color instruction".into());
+    }
+    let color_va = u32::from_le_bytes(col_ins[1..5].try_into().unwrap());
+    let col_bytes = read(color_va, 12, false)?;
+    let r = f32::from_le_bytes(col_bytes[0..4].try_into().unwrap());
+    let g = f32::from_le_bytes(col_bytes[4..8].try_into().unwrap());
+    let b = f32::from_le_bytes(col_bytes[8..12].try_into().unwrap());
+    if ![ambient, r, g, b].iter().all(|v| v.is_finite())
+        || !(0.0..=1.0).contains(&ambient)
+        || [r, g, b].iter().any(|c| !(0.0..=1.0).contains(c))
+        || r != g
+        || g != b
+    {
+        return Err("invalid or non-uniform pause light color/intensity".into());
+    }
+    Ok(1.0 - r * ambient)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +406,64 @@ mod tests {
         assert_eq!(rules.image_sha256, sha256(&image));
         let g = rules.geometry(Some(0.015), 0.035, 2).unwrap();
         assert!(g.height > 0. && g.first_button_top > g.caption_top);
+    }
+    #[test]
+    fn pause_dim_alpha_decodes_operands_and_refuses_invalid() {
+        let build = |amb: f32, diff: f32, rgb: [f32; 3]| {
+            let mut map = std::collections::BTreeMap::new();
+            let mut a = vec![0xc7, 0x04, 0x24];
+            a.extend(amb.to_le_bytes());
+            a.extend([0x6a, 0x02]);
+            map.insert(0x609692u32, a);
+            let mut d = vec![0xc7, 0x04, 0x24];
+            d.extend(diff.to_le_bytes());
+            d.extend([0x6a, 0x03]);
+            map.insert(0x6096aa, d);
+            let col_va = 0x3000u32;
+            let mut c = vec![0x68];
+            c.extend(col_va.to_le_bytes());
+            c.extend([0x6a, 0x00]);
+            map.insert(0x6096be, c);
+            let mut col = Vec::new();
+            for v in rgb {
+                col.extend(v.to_le_bytes());
+            }
+            map.insert(col_va, col);
+            map
+        };
+        let eval = |map: std::collections::BTreeMap<u32, Vec<u8>>| {
+            decode_pause_dim_alpha(|va, len, _| {
+                map.get(&va)
+                    .filter(|b| b.len() >= len)
+                    .map(|b| b[..len].to_vec())
+                    .ok_or_else(|| "missing".into())
+            })
+        };
+        assert_eq!(eval(build(0.75, 0.0, [0.5, 0.5, 0.5])).unwrap(), 0.625);
+        assert_eq!(eval(build(0.5, 0.0, [0.4, 0.4, 0.4])).unwrap(), 0.8);
+        assert!(eval(build(0.75, 0.25, [0.5, 0.5, 0.5])).is_err());
+        assert!(eval(build(0.75, 0.0, [0.5, 0.4, 0.5])).is_err());
+        assert!(eval(build(1.5, 0.0, [0.5, 0.5, 0.5])).is_err());
+        let mut bad = build(0.75, 0.0, [0.5, 0.5, 0.5]);
+        bad.get_mut(&0x609692).unwrap()[0] = 0x90;
+        assert!(eval(bad).is_err());
+        assert!(pause_dim_alpha(&[], origin()).is_err());
+    }
+    #[test]
+    #[ignore = "requires explicit PEACECRAFT3_DIALOG_LAYOUT_IMAGE containing the qualified local client"]
+    fn local_original_pause_dim_alpha_reads_qualified_operand() {
+        let path =
+            std::env::var_os("PEACECRAFT3_DIALOG_LAYOUT_IMAGE").expect("explicit local client");
+        let image = std::fs::read(&path).unwrap();
+        let alpha = pause_dim_alpha(
+            &image,
+            AssetIdentity {
+                source: std::path::PathBuf::from(path).display().to_string(),
+                edition: "selected local legacy".into(),
+                version: "PE VERSIONINFO 1.29.2.9231".into(),
+            },
+        )
+        .unwrap();
+        assert!((alpha - 0.625).abs() < 1e-6);
     }
 }
