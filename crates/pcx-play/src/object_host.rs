@@ -999,6 +999,12 @@ impl Host for ObjectHost {
         {
             return Ok(Some(call));
         }
+        if let Some(call) = self
+            .begin_synchronous_set_unit_owner_call(name, args)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(Some(call));
+        }
         if let Some(call) = self.begin_region_unit_call(name, args)? {
             return Ok(Some(call));
         }

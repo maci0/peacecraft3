@@ -47,6 +47,13 @@ const CORPSE: &str = "CreateCorpse";
 const GET_TYPE: &str = "GetUnitTypeId";
 const GET_OWNER: &str = "GetOwningPlayer";
 const SET_OWNER: &str = "SetUnitOwner";
+
+struct OwnerChangeEvent {
+    trigger: HandleId,
+    filter: Option<pcx_script::value::FunctionId>,
+    event: HandleId,
+    player: Option<HandleId>,
+}
 const SET_COLOR: &str = "SetUnitColor";
 const SET_VERTEX_COLOR: &str = "SetUnitVertexColor";
 const GET_COLLISION: &str = "BlzGetUnitCollisionSize";
@@ -1825,6 +1832,37 @@ impl ObjectHost {
         Ok(Value::Null)
     }
 
+    pub(crate) fn begin_synchronous_set_unit_owner_call(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Option<pcx_script::ScriptCall>, Error> {
+        if name != SET_OWNER || self.trigger_runtime.is_none() || !self.has_owner_event_listeners()
+        {
+            return Ok(None);
+        }
+        self.prepare_synchronous_frame(SET_OWNER)?;
+        self.begin_synchronous_delivery();
+        let result = self.set_unit_owner(args);
+        let Some(events) = self.take_synchronous_delivery() else {
+            return Err(self.inner.error(
+                "synchronous event delivery",
+                Failure::TriggerState("synchronous batch disappeared"),
+            ));
+        };
+        result?;
+        self.begin_synchronous_events(events).map(Some)
+    }
+
+    fn has_owner_event_listeners(&self) -> bool {
+        self.inner.arena.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::RegisteredUnitEvent { .. } | Entry::RegisteredPlayerUnitEvent(_)
+            )
+        })
+    }
+
     fn set_unit_owner(&mut self, args: &[Value]) -> Result<Value, Error> {
         let fail = |reason| self.inner.error(SET_OWNER, reason);
         let [unit, player, Value::Bool(change_color)] = args else {
@@ -1853,38 +1891,21 @@ impl ObjectHost {
         if number == previous_number {
             return Ok(Value::Null);
         }
-        let unit_event = self.unit_event_enumerand(
-            SET_OWNER,
-            "EVENT_UNIT_CHANGE_OWNER",
-            "unitevent",
-            "ConvertUnitEvent",
-        )?;
-        let player_event = self.unit_event_enumerand(
-            SET_OWNER,
-            "EVENT_PLAYER_UNIT_CHANGE_OWNER",
-            "playerunitevent",
-            "ConvertPlayerUnitEvent",
-        )?;
-        // shortcut: ownership-event delivery is not wired; refuse matching or unqualified live listeners before changing state.
-        if self.inner.arena.iter().any(|entry| {
-            let trigger = match entry {
-                Entry::RegisteredUnitEvent { trigger, unit: watched, enumerand, .. } if watched == unit && unit_event.is_none_or(|event| event == *enumerand) => Some(trigger),
-                Entry::RegisteredPlayerUnitEvent(registration) if (registration.player == previous || registration.player == *player) && player_event.is_none_or(|event| event == registration.enumerand) => Some(&registration.trigger),
-                _ => None,
-            };
-            trigger.is_some_and(|id| matches!(self.inner.entry(*id), Ok(Entry::Trigger { enabled, .. }) if *enabled != Some(false)))
-        }) {
-            return Err(fail(Failure::UnitState("ownership change with live unit listeners requires event delivery")));
-        }
+        let owner_events = self.prepare_owner_change_events(*unit, *player)?;
         let color = if *change_color {
             let color = self
                 .player_settings(*player)
-                .map_err(|e| fail(e.failure))?
+                .map_err(|e| self.inner.error(SET_OWNER, e.failure))?
                 .color
-                .ok_or_else(|| fail(Failure::UnitState("new owner's team color is unset")))?;
+                .ok_or_else(|| {
+                    self.inner.error(
+                        SET_OWNER,
+                        Failure::UnitState("new owner's team color is unset"),
+                    )
+                })?;
             self.inner
                 .player_color(color)
-                .map_err(|e| fail(e.failure))?;
+                .map_err(|e| self.inner.error(SET_OWNER, e.failure))?;
             Some(color)
         } else {
             None
@@ -1975,7 +1996,113 @@ impl ObjectHost {
         self.transfer_structure_upgrade(*unit, *player);
         self.record_town_registration(*unit);
         self.publish_unit_guard(*unit, guard);
+        for event in owner_events {
+            self.push_reserved_event(
+                event.trigger,
+                event.filter,
+                super::EventSubject {
+                    unit: Some(*unit),
+                    player: event.player,
+                    prev_owner: Some(previous),
+                    ..super::EventSubject::default()
+                },
+                Some(event.event),
+            );
+        }
         Ok(Value::Null)
+    }
+
+    fn prepare_owner_change_events(
+        &mut self,
+        unit: HandleId,
+        new_owner: HandleId,
+    ) -> Result<Vec<OwnerChangeEvent>, Error> {
+        let unit_event = self.unit_event_enumerand(
+            SET_OWNER,
+            "EVENT_UNIT_CHANGE_OWNER",
+            "unitevent",
+            "ConvertUnitEvent",
+        )?;
+        let player_event = self.unit_event_enumerand(
+            SET_OWNER,
+            "EVENT_PLAYER_UNIT_CHANGE_OWNER",
+            "playerunitevent",
+            "ConvertPlayerUnitEvent",
+        )?;
+        let mut player_events = Vec::new();
+        let mut unit_events = Vec::new();
+        for entry in &self.inner.arena {
+            let (is_player_event, trigger, filter, event, player, qualified) = match entry {
+                Entry::RegisteredUnitEvent {
+                    trigger,
+                    unit: watched,
+                    enumerand,
+                    unitevent,
+                } if *watched == unit && unit_event.is_none_or(|event| event == *enumerand) => (
+                    false,
+                    *trigger,
+                    None,
+                    *unitevent,
+                    None,
+                    unit_event.is_some(),
+                ),
+                Entry::RegisteredPlayerUnitEvent(registration)
+                    if registration.player == new_owner
+                        && player_event.is_none_or(|event| event == registration.enumerand) =>
+                {
+                    (
+                        true,
+                        registration.trigger,
+                        registration.filter,
+                        registration.playerunitevent,
+                        Some(new_owner),
+                        player_event.is_some(),
+                    )
+                }
+                _ => continue,
+            };
+            match self.inner.entry(trigger)? {
+                Entry::DeadTrigger
+                | Entry::Trigger {
+                    enabled: Some(false),
+                    ..
+                } => continue,
+                Entry::Trigger { .. } => {}
+                _ => return Err(self.inner.error(SET_OWNER, Failure::WrongFamily)),
+            }
+            if !qualified || self.trigger_runtime.is_none() {
+                return Err(self.inner.error(
+                    SET_OWNER,
+                    Failure::UnitState(
+                        "ownership change with live unit listeners requires event delivery",
+                    ),
+                ));
+            }
+            let filter = self.resolve_event_filter(filter)?;
+            let target = if is_player_event {
+                &mut player_events
+            } else {
+                &mut unit_events
+            };
+            target
+                .try_reserve(1)
+                .map_err(|_| self.inner.error(SET_OWNER, Failure::Capacity))?;
+            target.push(OwnerChangeEvent {
+                trigger,
+                filter,
+                event,
+                player,
+            });
+        }
+        // Legacy 0x68af60 calls CPlayer::NotifyUnitChangeOwner (0x4b9f50) for
+        // EVENT_PLAYER_UNIT_CHANGE_OWNER (0x80311) on the new owner only before
+        // dispatching EVENT_UNIT_CHANGE_OWNER (0x80322) on the unit.
+        player_events
+            .try_reserve(unit_events.len())
+            .map_err(|_| self.inner.error(SET_OWNER, Failure::Capacity))?;
+        player_events.extend(unit_events);
+        self.reserve_event_delivery(player_events.len())?;
+        Ok(player_events)
     }
 
     fn unit_event_enumerand(

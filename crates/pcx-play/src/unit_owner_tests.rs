@@ -636,3 +636,186 @@ fn live_owner_listeners_refuse_matching_or_unqualified_events_but_not_unrelated_
         }
     }
 }
+
+#[test]
+fn live_owner_listeners_fire_player_unit_then_unit_change_owner_with_prev_owner() {
+    let extra = format!(
+        "{SETTER}{GETTER}\
+type trigger extends agent
+type triggeraction extends handle
+type triggercondition extends agent
+type event extends agent
+type eventid extends handle
+type unitevent extends eventid
+type playerunitevent extends eventid
+type boolexpr extends agent
+type conditionfunc extends boolexpr
+type filterfunc extends boolexpr
+type timer extends agent
+type gameevent extends eventid
+native CreateTrigger takes nothing returns trigger
+native DestroyTrigger takes trigger t returns nothing
+native CreateTimer takes nothing returns timer
+native TimerStart takes timer t, real timeout, boolean periodic, code handler returns nothing
+native TriggerRegisterTimerExpireEvent takes trigger t, timer which returns event
+native TriggerRegisterTimerEvent takes trigger t, real timeout, boolean periodic returns event
+native TimerGetElapsed takes timer t returns real
+native TimerGetRemaining takes timer t returns real
+native TimerGetTimeout takes timer t returns real
+native GetExpiredTimer takes nothing returns timer
+constant native ConvertGameEvent takes integer i returns gameevent
+native TriggerAddAction takes trigger t, code actionFunc returns triggeraction
+native TriggerAddCondition takes trigger t, boolexpr c returns triggercondition
+native Condition takes code func returns conditionfunc
+native TriggerRegisterUnitEvent takes trigger t, unit u, unitevent e returns event
+native TriggerRegisterPlayerUnitEvent takes trigger t, player p, playerunitevent e, boolexpr f returns event
+native DisableTrigger takes trigger t returns nothing
+constant native ConvertUnitEvent takes integer n returns unitevent
+constant native ConvertPlayerUnitEvent takes integer n returns playerunitevent
+constant native GetTriggeringTrigger takes nothing returns trigger
+constant native GetTriggerUnit takes nothing returns unit
+constant native GetTriggerPlayer takes nothing returns player
+constant native GetTriggerEventId takes nothing returns eventid
+constant native GetChangingUnit takes nothing returns unit
+constant native GetChangingUnitPrevOwner takes nothing returns player
+"
+    );
+    let common = script_common_with("widget", true, &extra).replace(
+        "\nendglobals",
+        "\n\
+constant unitevent EVENT_UNIT_CHANGE_OWNER=ConvertUnitEvent(290)
+constant unitevent EVENT_UNIT_OTHER=ConvertUnitEvent(299)
+constant playerunitevent EVENT_PLAYER_UNIT_CHANGE_OWNER=ConvertPlayerUnitEvent(273)
+constant gameevent EVENT_TIMER=ConvertGameEvent(4)
+endglobals",
+    );
+    let map = "\
+globals
+unit A=null
+player OLD=null
+player NEW=null
+integer order=0
+integer new_hits=0
+integer old_hits=0
+integer unit_hits=0
+integer disabled_hits=0
+integer other_hits=0
+boolean new_ok=false
+boolean unit_ok=false
+endglobals
+function cond_match takes nothing returns boolean
+ return GetChangingUnit()==A and GetChangingUnitPrevOwner()==OLD
+endfunction
+function on_new takes nothing returns nothing
+ set order=order*10+1
+ set new_hits=new_hits+1
+ set new_ok=GetChangingUnit()==A and GetChangingUnitPrevOwner()==OLD and GetTriggerUnit()==A and GetTriggerPlayer()==NEW and GetTriggerEventId()==EVENT_PLAYER_UNIT_CHANGE_OWNER and GetOwningPlayer(A)==NEW
+endfunction
+function on_old takes nothing returns nothing
+ set old_hits=old_hits+1
+endfunction
+function on_unit takes nothing returns nothing
+ set order=order*10+2
+ set unit_hits=unit_hits+1
+ set unit_ok=GetChangingUnit()==A and GetChangingUnitPrevOwner()==OLD and GetTriggerUnit()==A and GetTriggerEventId()==EVENT_UNIT_CHANGE_OWNER and GetOwningPlayer(A)==NEW
+endfunction
+function on_disabled takes nothing returns nothing
+ set disabled_hits=disabled_hits+1
+endfunction
+function on_other takes nothing returns nothing
+ set other_hits=other_hits+1
+endfunction
+function setup takes nothing returns nothing
+ local trigger t_old=CreateTrigger()
+ local trigger t_new=CreateTrigger()
+ local trigger t_unit=CreateTrigger()
+ local trigger t_disabled=CreateTrigger()
+ local trigger t_other=CreateTrigger()
+ set OLD=Player(4)
+ set NEW=Player(5)
+ set A=CreateUnit(OLD,'hfoo',1.5,-2.25,90.0)
+ call TriggerAddAction(t_old,function on_old)
+ call TriggerRegisterPlayerUnitEvent(t_old,OLD,EVENT_PLAYER_UNIT_CHANGE_OWNER,null)
+ call TriggerAddAction(t_new,function on_new)
+ call TriggerAddCondition(t_new,Condition(function cond_match))
+ call TriggerRegisterPlayerUnitEvent(t_new,NEW,EVENT_PLAYER_UNIT_CHANGE_OWNER,Condition(function cond_match))
+ call TriggerAddAction(t_unit,function on_unit)
+ call TriggerRegisterUnitEvent(t_unit,A,EVENT_UNIT_CHANGE_OWNER)
+ call TriggerAddAction(t_disabled,function on_disabled)
+ call TriggerRegisterUnitEvent(t_disabled,A,EVENT_UNIT_CHANGE_OWNER)
+ call DisableTrigger(t_disabled)
+ call TriggerAddAction(t_other,function on_other)
+ call TriggerRegisterUnitEvent(t_other,A,EVENT_UNIT_OTHER)
+endfunction
+function transfer takes nothing returns nothing
+ call SetUnitOwner(A,NEW,false)
+endfunction
+";
+    let ctx = context(302, &common, map, "unit-catalog");
+    let inner = EnumHost::checked_selected(
+        ctx.scripts.shared_program(),
+        "owner event delivery",
+        &[
+            "ConvertPlacement",
+            "ConvertPlayerColor",
+            "ConvertRacePref",
+            "ConvertMapControl",
+            "ConvertUnitEvent",
+            "ConvertPlayerUnitEvent",
+            "ConvertGameEvent",
+        ],
+        Limits {
+            max_handles: 64,
+            admission_steps: 4000,
+            expression_depth: 16,
+            expression_work: 4000,
+        },
+    )
+    .unwrap();
+    let (catalog, _, _) = counting();
+    let host = ObjectHost::checked(inner)
+        .unwrap()
+        .with_players(Arc::clone(&ctx), slots_rule(303, -3, 9), budget())
+        .unwrap()
+        .with_unit_catalog(catalog, source(), limits(2))
+        .unwrap()
+        .with_trigger_admission(crate::playercolor_host::TriggerBudget {
+            max_triggers: 8,
+            max_unit_events: 8,
+            max_actions: 8,
+        })
+        .unwrap()
+        .with_player_unit_events(4)
+        .unwrap()
+        .with_conditions(crate::playercolor_host::ConditionBudget { max_records: 8 })
+        .unwrap()
+        .with_trigger_conditions(8)
+        .unwrap()
+        .with_timer_runtime(0.0)
+        .unwrap()
+        .with_trigger_runtime(crate::playercolor_host::TriggerRuntimeInput {
+            initial_enabled: true,
+            timer_event_global: "EVENT_TIMER".into(),
+            max_timed_events: 4,
+            max_parked_threads: 4,
+        })
+        .unwrap();
+    let mut vm = Arc::clone(&ctx.scripts).owned_vm(host);
+    vm.init_globals().unwrap();
+    vm.call("setup", &[]).unwrap();
+    assert_eq!(vm.global("order"), Value::Int(0));
+    vm.call("transfer", &[]).unwrap();
+    assert_eq!(vm.global("order"), Value::Int(12));
+    assert_eq!(vm.global("new_hits"), Value::Int(1));
+    assert_eq!(vm.global("unit_hits"), Value::Int(1));
+    assert_eq!(vm.global("old_hits"), Value::Int(0));
+    assert_eq!(vm.global("disabled_hits"), Value::Int(0));
+    assert_eq!(vm.global("other_hits"), Value::Int(0));
+    assert_eq!(vm.global("new_ok"), Value::Bool(true));
+    assert_eq!(vm.global("unit_ok"), Value::Bool(true));
+    // Same-owner transfer is a no-op and must not re-fire listeners.
+    vm.call("transfer", &[]).unwrap();
+    assert_eq!(vm.global("order"), Value::Int(12));
+    assert_eq!(vm.global("new_hits"), Value::Int(1));
+    assert_eq!(vm.global("unit_hits"), Value::Int(1));
+}
