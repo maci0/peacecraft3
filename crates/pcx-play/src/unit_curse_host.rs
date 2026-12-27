@@ -842,6 +842,10 @@ impl ObjectHost {
         }
     }
 
+    pub(super) fn curse_cooldown_deadline(&self, unit: HandleId, alias: [u8; 4]) -> Option<f64> {
+        self.curses.as_ref()?.ready_at.get(&(unit, alias)).copied()
+    }
+
     /// Remaining-cooldown and end-cooldown natives for a bound alias; `None` means another ability.
     pub(super) fn curse_bound_cooldown(
         &mut self,

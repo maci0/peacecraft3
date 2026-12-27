@@ -523,6 +523,14 @@ impl ObjectHost {
         }
     }
 
+    pub(super) fn chain_cooldown_deadline(&self, unit: HandleId, alias: [u8; 4]) -> Option<f64> {
+        self.chain_lightning
+            .as_ref()?
+            .ready_at
+            .get(&(unit, alias))
+            .copied()
+    }
+
     /// Remaining-cooldown and end-cooldown for a bound alias. `None` means some other ability.
     pub(super) fn chain_bound_cooldown(
         &mut self,

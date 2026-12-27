@@ -35,6 +35,67 @@ impl ObjectHost {
         Ok(())
     }
 
+    /// Current `(remaining, duration)` seconds for an admitted ability on `unit`.
+    /// Returns `Ok(None)` when the ability is absent, unimplemented, or not cooling down.
+    pub fn unit_ability_cooldown(
+        &self,
+        unit: HandleId,
+        ability: [u8; 4],
+    ) -> Result<Option<(f64, f64)>, Error> {
+        let Ok(record) = self.executed_unit(unit) else {
+            return Ok(None);
+        };
+        let Some(abilities) = record.abilities.as_ref() else {
+            return Ok(None);
+        };
+        let rank = abilities.level(ability);
+        if rank <= 0 {
+            return Ok(None);
+        }
+        let deadline = self
+            .curse_cooldown_deadline(unit, ability)
+            .or_else(|| self.chain_cooldown_deadline(unit, ability))
+            .or_else(|| {
+                if self.mirror_alias(ability) {
+                    self.mirror_image
+                        .as_ref()
+                        .and_then(|m| m.ready.get(&unit).copied())
+                } else {
+                    match &ability {
+                        b"AHhb" => self
+                            .holy_light
+                            .as_ref()
+                            .and_then(|h| h.ready_at.get(&unit).copied()),
+                        b"AHwe" => self
+                            .summoning
+                            .as_ref()
+                            .and_then(|s| s.ready.get(&unit).copied()),
+                        b"AHds" => self
+                            .divine_shield
+                            .rules
+                            .as_ref()
+                            .and_then(|d| d.ready_at.get(&unit).copied()),
+                        _ => None,
+                    }
+                }
+            });
+        let Some(deadline) = deadline else {
+            return Ok(None);
+        };
+        let Some(now) = self.timer_game_time() else {
+            return Ok(None);
+        };
+        let remaining = (deadline - now).max(0.0);
+        if remaining <= 0.0 {
+            return Ok(None);
+        }
+        let duration = f64::from(self.ability_cooldown_duration(unit, ability, rank)?);
+        if !duration.is_finite() || duration <= 0.0 {
+            return Ok(None);
+        }
+        Ok(Some((remaining, duration)))
+    }
+
     pub(crate) fn clear_unit_cooldowns(&mut self, unit: HandleId) {
         if let Some(holy) = &mut self.holy_light {
             holy.ready_at.remove(&unit);

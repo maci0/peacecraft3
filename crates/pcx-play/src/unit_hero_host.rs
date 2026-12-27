@@ -1728,6 +1728,16 @@ impl ObjectHost {
     pub fn has_hero_skills(&self) -> bool {
         self.units.as_ref().is_some_and(|u| u.heroes.is_some())
     }
+    /// Unspent hero skill points on `unit`, or `None` when not a hero.
+    pub fn hero_unspent_skill_points(&self, unit: HandleId) -> Option<i32> {
+        self.executed_unit(unit)
+            .ok()?
+            .abilities
+            .as_ref()?
+            .hero
+            .as_ref()
+            .map(|hero| hero.skill_points)
+    }
 
     /// Presentation of a learned, player-available ability; orders still validate cast readiness.
     pub fn ability_button(
