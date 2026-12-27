@@ -1038,6 +1038,16 @@ fn label(
     source: &Source,
     style: &str,
 ) -> Result<Entity, String> {
+    label_with_line_height(commands, parent, text, source, style, 1.0)
+}
+fn label_with_line_height(
+    commands: &mut Commands,
+    parent: Entity,
+    text: String,
+    source: &Source,
+    style: &str,
+    line_height: f32,
+) -> Result<Entity, String> {
     let style = menu_text::render_style(&source.fdf, style)?;
     let parsed = crate::rich_text::parse(&text).map_err(|e| e.to_string())?;
     if !parsed.unsupported.is_empty() {
@@ -1048,10 +1058,12 @@ fn label(
         font_size: bevy::text::FontSize::Vh(style.height / crate::mainmenu::FRAME_H * 100.),
         ..default()
     };
+    let line_height = bevy::text::LineHeight::RelativeToFont(line_height);
     let child = commands
         .spawn((
             Text::default(),
             font.clone(),
+            line_height,
             TextColor(colour(style.colour)),
             TextShadow {
                 offset: Vec2::ZERO,
@@ -1065,6 +1077,9 @@ fn label(
         let mut run = commands.spawn((
             TextSpan::new(span.text),
             font.clone(),
+            // `TextSpan` requires `LineHeight`, defaulting to `1.2` and
+            // overriding the root `Text`'s `LineHeight`.
+            line_height,
             TextColor(colour(span.colour.unwrap_or(style.colour))),
         ));
         if span.colour.is_none() {
@@ -2066,16 +2081,14 @@ fn quest_log(
                     ChildOf(flow),
                 ))
                 .id();
-            let text = label(
+            label_with_line_height(
                 commands,
                 display,
                 description.into(),
                 source,
                 "QuestDisplay",
+                line_height,
             )?;
-            commands
-                .entity(text)
-                .insert(bevy::text::LineHeight::RelativeToFont(line_height));
             // shortcut: native scrollbar and line-count behavior remain unqualified; bind after their source lifecycle is reviewed.
         }
     }
@@ -2597,6 +2610,38 @@ mod tests {
                 ("red".into(), Color::linear_rgba(1., 0., 0., 1.))
             ]
         );
+        assert_eq!(
+            world.get::<bevy::text::LineHeight>(text),
+            Some(&bevy::text::LineHeight::RelativeToFont(1.0))
+        );
+        for child in world.get::<Children>(text).unwrap().iter() {
+            assert_eq!(
+                world.get::<bevy::text::LineHeight>(child),
+                Some(&bevy::text::LineHeight::RelativeToFont(1.0))
+            );
+        }
+        let custom_parent = world.spawn_empty().id();
+        let mut custom_queue = bevy::ecs::world::CommandQueue::default();
+        let custom_text = label_with_line_height(
+            &mut Commands::new(&mut custom_queue, &world),
+            custom_parent,
+            "Line |cffff0000one|r".into(),
+            &source,
+            "Child",
+            0.85,
+        )
+        .unwrap();
+        custom_queue.apply(&mut world);
+        assert_eq!(
+            world.get::<bevy::text::LineHeight>(custom_text),
+            Some(&bevy::text::LineHeight::RelativeToFont(0.85))
+        );
+        for child in world.get::<Children>(custom_text).unwrap().iter() {
+            assert_eq!(
+                world.get::<bevy::text::LineHeight>(child),
+                Some(&bevy::text::LineHeight::RelativeToFont(0.85))
+            );
+        }
     }
 
     #[test]

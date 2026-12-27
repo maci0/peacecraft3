@@ -548,6 +548,9 @@ impl DialogueAssets {
                             String::new()
                         }),
                         font.clone(),
+                        // `TextSpan` requires `LineHeight`, defaulting to `1.2`
+                        // and overriding the root `Text`'s `LineHeight`.
+                        bevy::text::LineHeight::RelativeToFont(1.0),
                         TextColor(color),
                         TextLayout::new(
                             match style.justify_h {
@@ -581,7 +584,12 @@ impl DialogueAssets {
                             .map(|c| Color::linear_rgba(c[0], c[1], c[2], c[3]))
                             .unwrap_or(color);
                         let child = commands
-                            .spawn((TextSpan::new(span.text.clone()), font.clone(), TextColor(c)))
+                            .spawn((
+                                TextSpan::new(span.text.clone()),
+                                font.clone(),
+                                bevy::text::LineHeight::RelativeToFont(1.0),
+                                TextColor(c),
+                            ))
                             .id();
                         commands.entity(text).add_child(child);
                     }
