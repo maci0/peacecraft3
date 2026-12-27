@@ -31,6 +31,7 @@ pub struct Rules {
     pub viewport: [f32; 2],
     pub shadow_offset: [f32; 2],
     pub shadow_colour: u32,
+    unit_font_flags: u8,
     message: Rect,
     unit_size: [f32; 2],
     inset: f32,
@@ -255,6 +256,7 @@ impl Rules {
             number(&mut read, 0x5e8649, &[0xc7, 0x85, 0xe0, 0xfe, 0xff, 0xff])?,
             number(&mut read, 0x5e8657, &[0xc7, 0x85, 0xe4, 0xfe, 0xff, 0xff])?,
         ];
+        let unit_font_flags = operand(&mut read, 0x5e85d1, &[0x6a], 1)?[0];
         let shadow_colour = word(operand(&mut read, 0x5e8661, &[0xc7, 0x00], 4)?)?;
         let rules = Self {
             origin,
@@ -264,6 +266,7 @@ impl Rules {
             viewport: [viewport_width, viewport_height],
             shadow_offset,
             shadow_colour,
+            unit_font_flags,
             message,
             unit_size,
             inset,
@@ -277,6 +280,11 @@ impl Rules {
             return Err("message initializer/consumer disagreement".into());
         }
         Ok(rules)
+    }
+
+    /// Font flags pushed for `WorldFrameUnitMessage` (`0x5e85d1`).
+    pub fn unit_font_flags(&self) -> u8 {
+        self.unit_font_flags
     }
 
     /// The `WorldFrameMessage` frame: the single error line above the console.

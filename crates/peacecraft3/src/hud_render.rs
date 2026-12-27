@@ -326,6 +326,7 @@ pub(crate) fn default_font_record(
 #[derive(Component)]
 pub(crate) struct SourceFont {
     pub normalized_height: f32,
+    pub font_flags: u32,
     pub policy: Arc<pcx_play::font_pair_policy::PairPolicy>,
     error: Option<String>,
 }
@@ -334,9 +335,18 @@ pub(crate) fn source_font(
     policy: &Arc<pcx_play::font_pair_policy::PairPolicy>,
     normalized_height: f32,
 ) -> impl Bundle {
+    source_font_with_flags(policy, normalized_height, 0)
+}
+
+pub(crate) fn source_font_with_flags(
+    policy: &Arc<pcx_play::font_pair_policy::PairPolicy>,
+    normalized_height: f32,
+    font_flags: u32,
+) -> impl Bundle {
     (
         SourceFont {
             normalized_height,
+            font_flags,
             policy: policy.clone(),
             error: None,
         },
@@ -412,27 +422,37 @@ pub(crate) fn space_source_line(
     Ok(Some(width))
 }
 
+type SourceFontRow<'a> = (
+    &'a mut SourceFont,
+    &'a ComputedUiRenderTargetInfo,
+    &'a mut TextFont,
+    Option<&'a mut bevy::text::LineHeight>,
+    Option<&'a Children>,
+);
+
 fn size_source_fonts(
-    mut roots: Query<(
-        &mut SourceFont,
-        &ComputedUiRenderTargetInfo,
-        &mut TextFont,
-        Option<&Children>,
-    )>,
-    mut spans: Query<&mut TextFont, Without<SourceFont>>,
+    mut roots: Query<SourceFontRow>,
+    mut spans: Query<(&mut TextFont, Option<&mut bevy::text::LineHeight>), Without<SourceFont>>,
 ) {
-    for (mut binding, target, mut font, children) in &mut roots {
-        let pixels = match binding
-            .policy
-            .pixel_height(binding.normalized_height, target.physical_size().y as f32)
-        {
-            Ok(pixels) => {
+    for (mut binding, target, mut font, line_height, children) in &mut roots {
+        let viewport_y = target.physical_size().y as f32;
+        let (line_pixels, raster_pixels) = match (
+            binding
+                .policy
+                .pixel_height(binding.normalized_height, viewport_y),
+            binding.policy.raster_pixel_height(
+                binding.normalized_height,
+                viewport_y,
+                binding.font_flags,
+            ),
+        ) {
+            (Ok(line), Ok(raster)) => {
                 if binding.error.is_some() {
                     binding.error = None;
                 }
-                pixels
+                (line, raster)
             }
-            Err(error) => {
+            (Err(error), _) | (_, Err(error)) => {
                 if binding.error.as_deref() != Some(error) {
                     warn!(source = %binding.policy.origin.source, %error, "source font raster refused");
                     binding.error = Some(error.into());
@@ -440,15 +460,28 @@ fn size_source_fonts(
                 continue;
             }
         };
-        let size = bevy::text::FontSize::Px(pixels / target.scale_factor());
+        let size = bevy::text::FontSize::Px(raster_pixels / target.scale_factor());
+        let pitch = (raster_pixels != line_pixels).then_some(
+            bevy::text::LineHeight::RelativeToFont(line_pixels / raster_pixels),
+        );
         if font.font_size != size {
             font.font_size = size;
         }
+        if let (Some(pitch), Some(mut current)) = (pitch, line_height)
+            && *current != pitch
+        {
+            *current = pitch;
+        }
         for child in children.into_iter().flat_map(Children::iter) {
-            if let Ok(mut font) = spans.get_mut(child)
-                && font.font_size != size
-            {
-                font.font_size = size;
+            if let Ok((mut font, child_height)) = spans.get_mut(child) {
+                if font.font_size != size {
+                    font.font_size = size;
+                }
+                if let (Some(pitch), Some(mut current)) = (pitch, child_height)
+                    && *current != pitch
+                {
+                    *current = pitch;
+                }
             }
         }
     }

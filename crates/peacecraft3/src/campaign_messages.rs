@@ -25,6 +25,7 @@ pub(crate) struct CampaignMessages {
     dialogue: Option<dialogue::DialogueAssets>,
     dialogue_attempted: bool,
     font: Option<Handle<Font>>,
+    font_policy: Option<std::sync::Arc<pcx_play::font_pair_policy::PairPolicy>>,
     style: Option<MessageStyle>,
     attempted: bool,
     visible: Vec<u64>,
@@ -363,6 +364,18 @@ fn project(
         match result {
             Ok((style, font, receipts)) => {
                 state.font = Some(fonts.add(font));
+                let install = launcher
+                    .as_deref()
+                    .and_then(crate::launch_gui::selected_install);
+                state.font_policy =
+                    crate::menu_lighting::with_client_image(install.as_deref(), |label, image| {
+                        pcx_play::font_pair_policy::PairPolicy::read(
+                            image,
+                            pcx_play::campaign_inputs::client_identity(image, label),
+                        )
+                        .map(std::sync::Arc::new)
+                    })
+                    .ok();
                 state.style = Some(style);
                 state.receipts.extend(receipts);
             }
@@ -392,12 +405,14 @@ fn project(
             layout.placement(x, y)
         })
         .and_then(|placement| {
-            paint(
+            paint_with_font(
                 &mut commands,
                 &entries,
                 state.style.as_ref().expect("loaded style"),
                 state.font.as_ref().expect("loaded font"),
                 placement,
+                state.font_policy.as_ref(),
+                u32::from(layout.unit_font_flags()),
             )
         });
     match result {
@@ -421,12 +436,25 @@ fn project(
         }
     }
 }
+#[cfg(test)]
 pub(crate) fn paint(
     commands: &mut Commands,
     entries: &[TimedMessage],
     style: &MessageStyle,
     font: &Handle<Font>,
     placement: pcx_play::message_layout::Placement,
+) -> Result<Entity, String> {
+    paint_with_font(commands, entries, style, font, placement, None, 0)
+}
+
+fn paint_with_font(
+    commands: &mut Commands,
+    entries: &[TimedMessage],
+    style: &MessageStyle,
+    font: &Handle<Font>,
+    placement: pcx_play::message_layout::Placement,
+    font_policy: Option<&std::sync::Arc<pcx_play::font_pair_policy::PairPolicy>>,
+    font_flags: u32,
 ) -> Result<Entity, String> {
     let height_vh = style.height / crate::mainmenu::FRAME_H * 100.;
     if !height_vh.is_finite() || height_vh <= 0.0 {
@@ -506,10 +534,20 @@ pub(crate) fn paint(
                 },
                 crate::glue_menu::FrameShadow(Vec2::from(placement.shadow_offset)),
                 // The authored height is the line pitch, as for the other HUD fonts.
+                bevy::text::FontHinting::Disabled,
                 bevy::text::LineHeight::RelativeToFont(1.0),
                 Pickable::IGNORE,
             ))
             .id();
+        if let Some(policy) = font_policy {
+            commands
+                .entity(line)
+                .insert(crate::hud_render::source_font_with_flags(
+                    policy,
+                    style.height / crate::mainmenu::FRAME_H,
+                    font_flags,
+                ));
+        }
         for span in text.spans {
             let color = span
                 .colour

@@ -128,16 +128,29 @@ struct RasterSizing {
     maximum: u32,
     empty_bias: u32,
     empty_shift: u32,
+    compact_flag_mask: u8,
+    compact_threshold: u32,
+    compact_delta: i8,
 }
 impl RasterSizing {
     fn read(mut read: impl FnMut(u32, usize) -> Option<Vec<u8>>) -> Result<Self, &'static str> {
         let minimum = read(0x7f0be9, 8).ok_or("missing font minimum instruction")?;
         let maximum = read(0x7f0c3a, 5).ok_or("missing font cap instruction")?;
+        let compact = read(0x7f0c48, 35).ok_or("missing compact font sizing instructions")?;
         let empty = read(0x7f1d8d, 9).ok_or("missing empty glyph instructions")?;
         if minimum.len() != 8
             || minimum[..4] != [0xf3, 0x0f, 0x10, 0x0d]
             || maximum.len() != 5
             || maximum[0] != 0xb9
+            || compact.len() != 35
+            || compact[..6] != [0xf6, 0x87, 0xc4, 1, 0, 0]
+            || compact[7..21]
+                != [
+                    0x89, 0x87, 0xb0, 0, 0, 0, 0x89, 0x87, 0xb4, 0, 0, 0, 0x74, 0x0e,
+                ]
+            || compact[21..23] != [0x83, 0xf8]
+            || compact[24..28] != [0x76, 0x09, 0x83, 0xc0]
+            || compact[29..35] != [0x89, 0x87, 0xb4, 0, 0, 0]
             || empty.len() != 9
             || empty[..2] != [0x8d, 0x41]
             || empty[3..8] != [0x89, 0x4d, 0xf8, 0xc1, 0xe8]
@@ -148,6 +161,9 @@ impl RasterSizing {
         let minimum = read(address, 4).ok_or("missing font minimum operand")?;
         let minimum = f32::from_le_bytes(minimum.try_into().map_err(|_| "truncated font minimum")?);
         let maximum = u32::from_le_bytes(maximum[1..].try_into().unwrap());
+        let compact_flag_mask = compact[6];
+        let compact_threshold = u32::from(compact[23]);
+        let compact_delta = compact[28] as i8;
         let empty_bias = u32::from(empty[2]);
         let empty_shift = u32::from(empty[8]);
         if !minimum.is_finite()
@@ -155,6 +171,9 @@ impl RasterSizing {
             || maximum == 0
             || maximum > 65535
             || minimum > maximum as f32
+            || compact_flag_mask == 0
+            || compact_delta > 0
+            || compact_threshold as i64 + i64::from(compact_delta) < 0
             || empty_shift > 31
         {
             return Err("invalid font sizing operands");
@@ -164,6 +183,9 @@ impl RasterSizing {
             maximum,
             empty_bias,
             empty_shift,
+            compact_flag_mask,
+            compact_threshold,
+            compact_delta,
         })
     }
 }
@@ -414,6 +436,28 @@ impl PairPolicy {
             .min(self.sizing.maximum as f32))
     }
 
+    /// Glyph rasterization pixel size (`+0xb4`): matches `pixel_height` except when the
+    /// source font flags select the compact branch (`0x7f0c48..0x7f0c6b`).
+    pub fn raster_pixel_height(
+        &self,
+        normalized: f32,
+        viewport_height: f32,
+        font_flags: u32,
+    ) -> Result<f32, &'static str> {
+        let pixels = self.pixel_height(normalized, viewport_height)?;
+        if (font_flags & u32::from(self.sizing.compact_flag_mask)) != 0
+            && (pixels as u32) > self.sizing.compact_threshold
+        {
+            let adjusted = (pixels as i64) + i64::from(self.sizing.compact_delta);
+            if adjusted < 1 {
+                return Err("compact font height underflow");
+            }
+            Ok(adjusted as f32)
+        } else {
+            Ok(pixels)
+        }
+    }
+
     pub fn empty_bitmap_width(&self, pixels: u32) -> Result<u32, &'static str> {
         pixels
             .checked_add(self.sizing.empty_bias)
@@ -537,6 +581,9 @@ pub mod fixtures {
                 maximum: 60,
                 empty_bias: 3,
                 empty_shift: 2,
+                compact_flag_mask: 1,
+                compact_threshold: 2,
+                compact_delta: -2,
             },
             alpha_reference: 23,
             point_sampling: true,
@@ -713,9 +760,16 @@ mod tests {
 
     #[test]
     fn sizing_and_empty_glyph_width_follow_source_operands() {
+        let mut compact = vec![
+            0xf6, 0x87, 0xc4, 1, 0, 0, 1, 0x89, 0x87, 0xb0, 0, 0, 0, 0x89, 0x87, 0xb4, 0, 0, 0,
+            0x74, 0x0e, 0x83, 0xf8, 2, 0x76, 0x09, 0x83, 0xc0, 0xfe, 0x89, 0x87, 0xb4, 0, 0, 0,
+        ];
+        compact[23] = 3;
+        compact[28] = (-3i8) as u8;
         let read = |va, _| match va {
             0x7f0be9 => Some(vec![0xf3, 0x0f, 0x10, 0x0d, 0, 0x40, 0, 0]),
             0x7f0c3a => Some(vec![0xb9, 40, 0, 0, 0]),
+            0x7f0c48 => Some(compact.clone()),
             0x7f1d8d => Some(vec![0x8d, 0x41, 7, 0x89, 0x4d, 0xf8, 0xc1, 0xe8, 3]),
             0x4000 => Some(3f32.to_le_bytes().to_vec()),
             _ => None,
@@ -735,6 +789,9 @@ mod tests {
         assert_eq!(policy.pixel_height(0.01, 960.), Ok(10.));
         assert_eq!(policy.pixel_height(0.001, 960.), Ok(3.));
         assert_eq!(policy.pixel_height(1., 960.), Ok(40.));
+        assert_eq!(policy.raster_pixel_height(0.01, 960., 0), Ok(10.));
+        assert_eq!(policy.raster_pixel_height(0.01, 960., 1), Ok(7.));
+        assert_eq!(policy.raster_pixel_height(0.001, 960., 1), Ok(3.));
         assert_eq!(policy.empty_bitmap_width(16), Ok(2));
         assert!(policy.pixel_height(f32::NAN, 960.).is_err());
         assert!(RasterSizing::read(|_, _| None).is_err());
@@ -817,6 +874,9 @@ mod tests {
                 maximum: 48,
                 empty_bias: 1,
                 empty_shift: 1,
+                compact_flag_mask: 1,
+                compact_threshold: 2,
+                compact_delta: -2,
             },
             adjustments,
             fallback,
@@ -873,6 +933,9 @@ mod tests {
                 maximum: 48,
                 empty_bias: 1,
                 empty_shift: 1,
+                compact_flag_mask: 1,
+                compact_threshold: 2,
+                compact_delta: -2,
             },
             adjustments,
             fallback,

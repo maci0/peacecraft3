@@ -46,6 +46,7 @@ pub(crate) fn fixture(unit_width: f32) -> BTreeMap<u32, Vec<u8>> {
     for (va, value) in [
         (0x5e841d_u32, 7_u8),
         (0x5e8425, 7),
+        (0x5e85d1, 1),
         (0x5e8634, 1),
         (0x5e863c, 7),
         (0x5f48f6, 1),
