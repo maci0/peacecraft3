@@ -24,10 +24,19 @@ struct PreparedHealCast {
     new_target_life: f32,
 }
 
+struct PreparedCurseCast {
+    caster: HandleId,
+    target: HandleId,
+    order: i32,
+    cast_delay: f32,
+    retry_delay: f32,
+}
+
 struct PreparedAutocastTick {
     next_legacy: f64,
     next_native: Option<crate::native_game_clock::Point>,
     heal: Option<PreparedHealCast>,
+    curse: Option<PreparedCurseCast>,
 }
 
 /// Flips `alias` away from or back to its `UnitAbilities.auto` default.
@@ -528,10 +537,44 @@ impl ObjectHost {
                     vitals.life = heal.new_target_life;
                 }
             }
+            if let Some(curse) = prepared.curse {
+                let accepted = self.order_curse(curse.caster, curse.target, curse.order)?;
+                let delay = if accepted {
+                    curse.cast_delay
+                } else {
+                    curse.retry_delay
+                };
+                let (next_legacy, next_native) = self.compute_autocast_rearm(now, delay)?;
+                self.autocast_ticks[idx].2 = next_legacy;
+                self.autocast_ticks[idx].3 = next_native;
+                continue;
+            }
             self.autocast_ticks[idx].2 = prepared.next_legacy;
             self.autocast_ticks[idx].3 = prepared.next_native;
         }
         Ok(())
+    }
+
+    fn compute_autocast_rearm(
+        &self,
+        now: f64,
+        delay: f32,
+    ) -> Result<(f64, Option<crate::native_game_clock::Point>), Error> {
+        let fail = |detail: String| self.inner.error("autocast", Failure::UnitActivity(detail));
+        let next_native = self.prepare_native_autocast_delay(delay)?;
+        let clock = self
+            .units
+            .as_ref()
+            .and_then(|u| u.heroes.as_ref())
+            .and_then(|a| a.rules.autocast.as_ref().ok())
+            .and_then(|r| r.clock.as_ref());
+        let next_legacy = match clock {
+            Some(clock) if now.is_finite() && f64::from(now as f32) == now => {
+                clock.deadline(now, delay).map_err(fail)?
+            }
+            _ => now + f64::from(delay),
+        };
+        Ok((next_legacy, next_native))
     }
 
     fn prepare_autocast_retry(
@@ -586,17 +629,12 @@ impl ObjectHost {
         // Native `0xb9d120` skips acquisition and rearms `0xd01c2` with `TickTiming::retry`
         // (`0xb9d22a`) when readiness or owner flags prevent casting (hidden/paused/dead).
         let rearm_after = |delay: f32| -> Result<PreparedAutocastTick, Error> {
-            let next_native = self.prepare_native_autocast_delay(delay)?;
-            let next_legacy = match &rules.clock {
-                Some(clock) if now.is_finite() && f64::from(now as f32) == now => {
-                    clock.deadline(now, delay).map_err(fail)?
-                }
-                _ => now + f64::from(delay),
-            };
+            let (next_legacy, next_native) = self.compute_autocast_rearm(now, delay)?;
             Ok(PreparedAutocastTick {
                 next_legacy,
                 next_native,
                 heal: None,
+                curse: None,
             })
         };
         let rearm = || rearm_after(tick.retry);
@@ -888,11 +926,45 @@ impl ObjectHost {
                         ));
                     }
                 }
+                let rank = caster
+                    .abilities
+                    .as_ref()
+                    .ok_or_else(|| fail("ability state not admitted".into()))?
+                    .level(alias);
+                let buff_ids: Vec<[u8; 4]> = self
+                    .hero_ability_level_cell_including_marker(
+                        alias,
+                        "BuffID",
+                        rank,
+                        FieldKind::Token,
+                    )
+                    .ok()
+                    .into_iter()
+                    .flat_map(|cell| {
+                        cell.split(',')
+                            .filter_map(|tok| <[u8; 4]>::try_from(tok.trim().as_bytes()).ok())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let mut best_target: Option<(HandleId, f64)> = None;
                 for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
-                    if out_of_scan_range(candidate_id, candidate.position) {
+                    if !candidate.shown
+                        || candidate.combat.as_ref().is_some_and(|c| c.dead)
+                        || candidate.vitals.is_some_and(|v| v.life <= 0.0)
+                    {
+                        continue;
+                    }
+                    if buff_ids
+                        .iter()
+                        .any(|&buff| self.unit_buffs.has_buff(candidate_id, buff))
+                    {
+                        continue;
+                    }
+                    let dist_info = candidate_dist_sq(candidate_id, candidate.position);
+                    if dist_info.is_some_and(|(_, _, in_scan)| !in_scan) {
                         continue;
                     }
                     let Some(combat) = &candidate.combat else {
@@ -906,12 +978,61 @@ impl ObjectHost {
                             None => true,
                         };
                         if qualifying {
-                            return Err(fail(
-                                "attacking candidate present; positive selection is not implemented"
-                                    .into(),
-                            ));
+                            let dist_sq = dist_info.map_or(0.0, |(d, _, _)| d);
+                            if best_target.is_none_or(|(_, best_d)| dist_sq < best_d) {
+                                best_target = Some((candidate_id, dist_sq));
+                            }
                         }
                     }
+                }
+                if let Some((target_id, _)) = best_target {
+                    let cast_order =
+                        self.hero_ability_profiles(alias, "Order")
+                            .ok()
+                            .and_then(|orders| {
+                                orders.into_iter().find_map(|name| {
+                                    self.order_registry
+                                        .as_ref()
+                                        .and_then(|r| r.id(&name))
+                                        .filter(|&id| self.curse_order_claimed(id))
+                                })
+                            });
+                    if let Some(order) = cast_order {
+                        let cool = match self.hero_ability_level_cell_including_marker(
+                            alias,
+                            "Cool",
+                            rank,
+                            FieldKind::Unreal,
+                        ) {
+                            Ok(cell) => match cell.trim() {
+                                "" | "-" | "_" => 0.0,
+                                text => {
+                                    let value = text
+                                        .parse::<f32>()
+                                        .map_err(|_| fail(format!("Cool{rank} is not numeric")))?;
+                                    if !value.is_finite() || value < 0.0 {
+                                        return Err(fail(format!(
+                                            "Cool{rank} must be finite and non-negative"
+                                        )));
+                                    }
+                                    value
+                                }
+                            },
+                            Err(why) => return Err(fail(why)),
+                        };
+                        let mut prepared = rearm_after(tick.retry)?;
+                        prepared.curse = Some(PreparedCurseCast {
+                            caster: unit,
+                            target: target_id,
+                            order,
+                            cast_delay: cool.max(tick.minimum_after_cast),
+                            retry_delay: tick.retry,
+                        });
+                        return Ok(prepared);
+                    }
+                    return Err(fail(
+                        "attacking candidate present; positive selection is not implemented".into(),
+                    ));
                 }
             }
             crate::autocast_rules::NegativeFilter::CorpseTarget => {

@@ -153,6 +153,12 @@ impl State {
     pub(super) fn has_any_active(&self) -> bool {
         self.active.values().any(|buffs| !buffs.is_empty())
     }
+
+    pub(super) fn has_buff(&self, unit: HandleId, rawcode: [u8; 4]) -> bool {
+        self.active
+            .get(&unit)
+            .is_some_and(|buffs| buffs.iter().any(|buff| buff.rawcode == rawcode))
+    }
 }
 
 pub(crate) struct PreparedBuffReplacement {
