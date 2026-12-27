@@ -13,6 +13,7 @@ pub mod mdx_look_at;
 pub mod mdx_opacity;
 pub mod mdx_particle_render;
 pub mod mdx_particles;
+pub mod mdx_ribbons;
 pub mod mdx_runtime;
 pub mod mdx_texture_selection;
 pub mod mdx_uv_translation;
