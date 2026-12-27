@@ -33,6 +33,28 @@ pub struct Step {
     pub arrived: bool,
 }
 
+/// Inputs for one native walking turn-gate step (`0x8b0b90` + `0x8b0158..0x8b019b`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkTurn {
+    pub logical: f32,
+    pub goal: f32,
+    pub turn_rate: f32,
+    /// Authored property window (`UnitData/propWin`, radians, `+0xbc`).
+    pub prop_window: f32,
+    pub base_speed: f32,
+    /// Additive speed modifier (`+0xb4`).
+    pub speed_delta: f32,
+    pub force_stop: bool,
+}
+
+/// Result of one native walking turn-gate step (`0x8b0b90` + `0x8b0158..0x8b019b`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkStep {
+    pub logical: f32,
+    /// `0.0` while `force_stop || |arc| >= prop_window`; otherwise `soft_add(base_speed, speed_delta)`.
+    pub speed: f32,
+}
+
 fn word(bytes: &[u8], at: usize) -> Result<u32, String> {
     bytes
         .get(at..at.saturating_add(4))
@@ -310,6 +332,53 @@ impl Rules {
         })();
         result.map_err(|e: real::MathError| format!("heading logical step: {e}"))
     }
+
+    /// One native walking turn-gate step (`0x8b0b90` after `0x8af8d0` at `0x8b00a3`,
+    /// logical turn advance from `0x8b0158..0x8b019b`).
+    ///
+    /// Speed is `0.0` while `force_stop || |arc| >= prop_window`; otherwise
+    /// `soft_add(base_speed, speed_delta)`. Logical heading advances simultaneously
+    /// by `clamp(arc, -turn_rate, +turn_rate)` via `real::add` and `normalize`.
+    pub fn walking_step(
+        &self,
+        numeric: &NumericPolicy,
+        input: WalkTurn,
+    ) -> Result<WalkStep, String> {
+        if !input.logical.is_finite()
+            || !input.goal.is_finite()
+            || !input.turn_rate.is_finite()
+            || !input.prop_window.is_finite()
+            || !input.base_speed.is_finite()
+            || !input.speed_delta.is_finite()
+            || !(0.0..self.full_turn).contains(&input.logical)
+            || !(0.0..self.full_turn).contains(&input.goal)
+            || input.turn_rate < 0.0
+            || input.prop_window < 0.0
+        {
+            return Err("walking heading step requires finite normalized angles and nonnegative turn/window".into());
+        }
+        let result = (|| {
+            let mut delta = self.delta(input.logical, input.goal)?;
+            if delta.abs() < self.tolerance {
+                delta = 0.0;
+            }
+            let speed = if !input.force_stop && delta.abs() < input.prop_window {
+                f32::from_bits(real::add(
+                    input.base_speed.to_bits(),
+                    input.speed_delta.to_bits(),
+                )?)
+            } else {
+                0.0
+            };
+            let increment = delta.abs().min(input.turn_rate).copysign(delta);
+            let logical = self.normalize(
+                numeric,
+                f32::from_bits(real::add(input.logical.to_bits(), increment.to_bits())?),
+            )?;
+            Ok(WalkStep { logical, speed })
+        })();
+        result.map_err(|e: real::MathError| format!("heading walking step: {e}"))
+    }
 }
 
 #[cfg(test)]
@@ -510,6 +579,117 @@ pub(crate) mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn walking_step_gates_speed_on_prop_window_and_turns_simultaneously() {
+        let rules = decode(&fixture()).unwrap();
+        let num = numeric();
+        // Outside prop_window: speed 0, heading advances by +turn_rate.
+        assert_eq!(
+            rules
+                .walking_step(
+                    &num,
+                    WalkTurn {
+                        logical: 0.0,
+                        goal: 2.0,
+                        turn_rate: 0.5,
+                        prop_window: 1.0,
+                        base_speed: 190.0,
+                        speed_delta: 10.0,
+                        force_stop: false,
+                    }
+                )
+                .unwrap(),
+            WalkStep {
+                logical: 0.5,
+                speed: 0.0,
+            }
+        );
+        // Exact boundary |arc| == prop_window stays gated (native uses <).
+        assert_eq!(
+            rules
+                .walking_step(
+                    &num,
+                    WalkTurn {
+                        logical: 0.0,
+                        goal: 1.0,
+                        turn_rate: 0.5,
+                        prop_window: 1.0,
+                        base_speed: 190.0,
+                        speed_delta: 10.0,
+                        force_stop: false,
+                    }
+                )
+                .unwrap(),
+            WalkStep {
+                logical: 0.5,
+                speed: 0.0,
+            }
+        );
+        // Strictly inside prop_window: walks at base + delta while still turning.
+        assert_eq!(
+            rules
+                .walking_step(
+                    &num,
+                    WalkTurn {
+                        logical: 0.0,
+                        goal: 0.75,
+                        turn_rate: 0.5,
+                        prop_window: 1.0,
+                        base_speed: 190.0,
+                        speed_delta: 10.0,
+                        force_stop: false,
+                    }
+                )
+                .unwrap(),
+            WalkStep {
+                logical: 0.5,
+                speed: 200.0,
+            }
+        );
+        // force_stop suppresses speed even inside prop_window, while still turning.
+        assert_eq!(
+            rules
+                .walking_step(
+                    &num,
+                    WalkTurn {
+                        logical: 11.5,
+                        goal: 0.25,
+                        turn_rate: 0.5,
+                        prop_window: 1.0,
+                        base_speed: 190.0,
+                        speed_delta: 0.0,
+                        force_stop: true,
+                    }
+                )
+                .unwrap(),
+            WalkStep {
+                logical: 0.0,
+                speed: 0.0,
+            }
+        );
+        // Near-zero arc below tolerance clamps to exact zero.
+        assert_eq!(
+            rules
+                .walking_step(
+                    &num,
+                    WalkTurn {
+                        logical: 1.0,
+                        goal: 1.0 + 1.0e-7,
+                        turn_rate: 0.5,
+                        prop_window: 0.001,
+                        base_speed: 190.0,
+                        speed_delta: -40.0,
+                        force_stop: false,
+                    }
+                )
+                .unwrap(),
+            WalkStep {
+                logical: 1.0,
+                speed: 150.0,
+            }
+        );
     }
 
     #[test]
