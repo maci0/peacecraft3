@@ -2470,7 +2470,11 @@ impl ObjectHost {
             .map_err(|e| self.inner.error(name, e.failure))?
             .face;
         if name == "GetUnitFacing" {
-            return Ok(Value::Real(self.native_unit_facing(unit)?.unwrap_or(face)));
+            let facing = match self.native_unit_facing(unit)? {
+                Some(facing) => facing,
+                None => self.round_trip_unit_facing(face)?,
+            };
+            return Ok(Value::Real(facing));
         }
         if let Some(mut heading) = self.prepare_native_unit_facing(unit, target)? {
             if name == "SetUnitFacingTimed" {

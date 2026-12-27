@@ -812,6 +812,33 @@ impl ObjectHost {
             .map_err(|e| self.heading_error(e))
     }
 
+    /// Match native `CreateUnit`/`SetUnitFacing` (`0x48ee47` -> `0x8aead0`) and `GetUnitFacing`
+    /// (`0x4976a5`) `deg -> rad -> normalize -> deg` soft-float round-trip when the heading
+    /// profile and numeric policy are admitted, even when the legacy clock is not driving
+    /// `0x8b0900`.
+    pub(crate) fn round_trip_unit_facing(&self, face: f32) -> Result<f32, Error> {
+        let Some(rules) = self
+            .unit_activity
+            .as_ref()
+            .and_then(|s| s.rules.heading_rules())
+        else {
+            return Ok(face);
+        };
+        let (Some(profile), Some(numeric)) = (rules.profile.as_ref(), self.numeric.as_ref()) else {
+            return Ok(face);
+        };
+        if !face.is_finite() {
+            return Ok(face);
+        }
+        let rad = rules
+            .normalize(
+                numeric,
+                profile.radians(face).map_err(|e| self.heading_error(e))?,
+            )
+            .map_err(|e| self.heading_error(e.to_string()))?;
+        profile.degrees(rad).map_err(|e| self.heading_error(e))
+    }
+
     /// Native `0x613110` sub-frame extrapolated unit position (`pos + vel * dt`) using the
     /// soft-float velocity vector updated by `0x8b01c0` and the last physics step stamp
     /// (`0x8ae800`). Returns the accepted position unchanged when native walking is inactive,
