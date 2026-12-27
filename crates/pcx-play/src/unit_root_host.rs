@@ -30,6 +30,25 @@ impl ObjectHost {
     pub(crate) fn unit_uprooted(&self, unit: HandleId) -> bool {
         self.uprooted.contains(&unit)
     }
+    /// Reported order while `CAbilityRoot::unroot` holds its transition lock (`0xd01e5`).
+    pub(super) fn root_current_order(&self, unit: HandleId) -> Option<i32> {
+        self.unrooting.get(&unit).map(|&(order, _)| order)
+    }
+    pub(super) fn next_root_boundary(&self, until: f64) -> Option<f64> {
+        let now = self.timer_game_time()?;
+        self.unrooting
+            .iter()
+            .filter(|(unit, _)| matches!(self.inner.entry(**unit), Ok(Entry::Unit { .. })))
+            .map(|(_, &(_, done_at))| done_at.max(now))
+            .filter(|due| *due <= until)
+            .min_by(f64::total_cmp)
+    }
+    pub(super) fn advance_root(&mut self, now: f64) {
+        let inner = &self.inner;
+        self.unrooting.retain(|unit, &mut (_, done_at)| {
+            matches!(inner.entry(*unit), Ok(Entry::Unit { .. })) && done_at > now
+        });
+    }
     /// The root-class ability among `abilities` and its rank; at most one may be owned.
     fn owned_root_ability(
         &self,
@@ -147,7 +166,22 @@ impl ObjectHost {
                 "issued-order event delivery for the root class is not decoded",
             ));
         }
+        let hero_dur = self
+            .hero_ability_level_cell(ability, "HeroDur", rank, FieldKind::Unreal)
+            .map_err(|e| self.root_error(name, e))?
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| self.root_error(name, "malformed root HeroDur"))?;
+        if !hero_dur.is_finite() || hero_dur < 0.0 {
+            return Err(self.root_error(name, "root HeroDur must be finite and non-negative"));
+        }
         self.uprooted.insert(unit);
+        if hero_dur > 0.0
+            && let Some(now) = self.timer_game_time()
+        {
+            self.unrooting
+                .insert(unit, (order, now + f64::from(hero_dur)));
+        }
         if let Entry::Unit { record } = self.inner.entry_mut(unit)?
             && let Some(combat) = &mut record.combat
         {

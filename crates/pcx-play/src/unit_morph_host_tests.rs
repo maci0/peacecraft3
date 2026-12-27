@@ -269,34 +269,35 @@ fn tables(cast: &str, duration: &str) -> DefaultTables {
             "Cost1",
             "Cast1",
             "Dur1",
+            "HeroDur1",
             "Cool1",
         ],
         &[
             &[
                 "X001", "Q987", "1", "0", "0", "0", "u001", "5", "0.25", "0.5", "u002", "7", cast,
-                duration, "0",
+                duration, "0", "0",
             ],
             &[
                 "X002", "R987", "1", "0", "0", "0", "1", "2", "0", "0", "u002", "0", "0", "2.5",
-                "0",
+                "2.5", "0",
             ],
             &[
                 "X003", "Z987", "1", "0", "0", "0", "u001", "1", "0", "0", "u002", "0", "0",
-                "1.45", "0",
+                "1.45", "0", "0",
             ],
             &[
                 "X004", "R987", "1", "0", "0", "0", "2", "1", "0", "0", "u002", "0", "0", "2.5",
-                "0",
+                "2.5", "0",
             ],
             // A burrow class whose source form is not the unit's type `u001`.
             &[
                 "X005", "Z987", "1", "0", "0", "0", "u003", "1", "0", "0", "u002", "0", "0",
-                "1.45", "0",
+                "1.45", "0", "0",
             ],
             // The same delayed change as `X003`, but the harness gives `u002` air movement.
             &[
                 "X006", "Z987", "1", "0", "0", "0", "u001", "1", "0", "0", "u002", "0", "0",
-                "1.45", "0",
+                "1.45", "0", "0",
             ],
         ],
     );
@@ -1205,6 +1206,13 @@ fn unroot_is_accepted_once_and_applies_the_uprooted_attack_mask() {
     assert!(!vm.host().inner.unit_uprooted(u));
     assert_eq!(vm.call("unroot_order", &[]).unwrap(), Value::Bool(true));
     assert!(vm.host().inner.unit_uprooted(u));
+    // During HeroDur (2.5s), unroot holds its transition order (2802) and clears it on 0xd01e5.
+    assert_eq!(vm.host().inner.current_unit_order(u).unwrap(), 2802);
+    let start = vm.host().inner.timer_game_time().unwrap();
+    advance(&mut vm, start + 1.0);
+    assert_eq!(vm.host().inner.current_unit_order(u).unwrap(), 2802);
+    advance(&mut vm, start + 2.5);
+    assert_eq!(vm.host().inner.current_unit_order(u).unwrap(), 0);
     // DataB is 2: attack 2 only, with its own range and splash columns.
     let second = weapon_of(&mut vm, u).expect("attack 2 is enabled");
     assert_eq!(second.range, 700.);

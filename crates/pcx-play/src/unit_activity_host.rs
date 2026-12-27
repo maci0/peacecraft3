@@ -493,6 +493,7 @@ impl ObjectHost {
             .or(self
                 .construction_current_order(unit)?
                 .or_else(|| self.morph_current_order(unit))
+                .or_else(|| self.root_current_order(unit))
                 .or_else(|| self.mirror_current_order(unit))
                 .or_else(|| self.summon_current_order(unit))
                 .or_else(|| self.curse_current_order(unit))
@@ -1193,6 +1194,7 @@ impl ObjectHost {
             return Ok(0);
         }
         self.advance_unit_decay(now, work)?;
+        self.advance_root(now);
         self.advance_autocast(now)?;
         self.advance_training(now, work)?;
         let starts: Vec<_> = if self.initial_blight.is_some() {
