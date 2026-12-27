@@ -60,6 +60,14 @@ pub enum NegativeFilter {
     /// `+0x3f8` rejects live non-corpse units (`[unit+0x164] & 0x100` required unless
     /// carrying corpses via `0xb980e0`).
     CorpseTarget,
+    /// `CAbilityWeb` (`Aweb`): `+0x3f8` requires `CAbilityMove` and `+0x458` runs
+    /// `0xb9ca70` + `0x6d7e90` + `0x6d7e30`. Combined with air-only authored `targs`,
+    /// no candidate qualifies when no live `movetp == "fly"` unit exists.
+    AirUnit,
+    /// `CAbilityAutoDispelMagic` (`Aadm`): `+0x458` runs `0xb9ca70` + `0x69df20` +
+    /// `0x6d76a0` (dispellable buff check). When no unit carries any active buff,
+    /// timed/summon expiration, or illusion state, no candidate qualifies.
+    DispellableBuff,
 }
 
 #[derive(Clone, Debug)]
@@ -590,7 +598,53 @@ impl NegativeFilter {
         if let Ok(filter) = Self::decode_attacking_unit(f458_va, read) {
             return Ok(filter);
         }
+        if let Ok(filter) = Self::decode_air_unit(f3f8_va, f458_va, read) {
+            return Ok(filter);
+        }
+        if let Ok(filter) = Self::decode_dispellable_buff(f458_va, read) {
+            return Ok(filter);
+        }
         Err("autocast candidate filter does not match a decoded negative-proof shape".into())
+    }
+
+    fn decode_air_unit(
+        f3f8_va: u32,
+        f458_va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        // Web `+0x3f8` (`0xc19830`): rejects units without `CAbilityMove` (`[unit+0x3f8] == 0`).
+        let f3f8 = read(f3f8_va, 0x1a, true)?;
+        shape(
+            &f3f8,
+            0x0d,
+            &[0x39, 0x81, 0xf8, 0x03, 0, 0, 0x0f, 0x44, 0xc2],
+        )?;
+        // Web `+0x458` (`0xc197f0`): calls `0xb9ca70`, `0x6d7e90`, and `0x6d7e30`.
+        let b = read(f458_va, 0x37, true)?;
+        if Self::call_target(&b, f458_va, 0x0b)? != 0xb9ca70
+            || Self::call_target(&b, f458_va, 0x1d)? != 0x6d7e90
+            || Self::call_target(&b, f458_va, 0x28)? != 0x6d7e30
+        {
+            return Err("web autocast filter helpers differ".into());
+        }
+        shape(&b, 0x2d, &[0xf7, 0xd8, 0x5e, 0x1b, 0xc0, 0x40])?;
+        Ok(Self::AirUnit)
+    }
+
+    fn decode_dispellable_buff(
+        f458_va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        // Abolish Magic `+0x458` (`0xb9f8c0`): calls `0xb9ca70`, `0x69df20`, and `0x6d76a0`.
+        let b = read(f458_va, 0xb8, true)?;
+        if Self::call_target(&b, f458_va, 0x0e)? != 0xb9ca70
+            || Self::call_target(&b, f458_va, 0x54)? != 0x69df20
+            || Self::call_target(&b, f458_va, 0xaf)? != 0x6d76a0
+        {
+            return Err("abolish magic autocast filter helpers differ".into());
+        }
+        shape(&b, 0xa9, &[0x6a, 0x01, 0x6a, 0x00, 0x8b, 0xcf, 0xe8])?;
+        Ok(Self::DispellableBuff)
     }
 
     fn decode_reactive_only(

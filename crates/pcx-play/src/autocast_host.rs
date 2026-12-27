@@ -691,6 +691,84 @@ impl ObjectHost {
                     }
                 }
             }
+            crate::autocast_rules::NegativeFilter::AirUnit => {
+                let rank = caster
+                    .abilities
+                    .as_ref()
+                    .ok_or_else(|| fail("ability state not admitted".into()))?
+                    .level(alias);
+                let cell = self
+                    .hero_ability_level_cell_including_marker(
+                        alias,
+                        "targs",
+                        rank,
+                        FieldKind::Token,
+                    )
+                    .map_err(fail)?;
+                let mut has_air = false;
+                let mut has_other = false;
+                for raw in cell.split(',') {
+                    match raw.trim().to_ascii_lowercase().as_str() {
+                        "" | "-" | "_" => {}
+                        "air" => has_air = true,
+                        "ground" | "self" | "all" | "structure" | "item" | "debris" => {
+                            has_other = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if !has_air || has_other {
+                    return Err(fail(
+                        "Web targs is not air-only; positive selection is not implemented".into(),
+                    ));
+                }
+                for (_, candidate) in self.executed_units() {
+                    *work = work
+                        .checked_sub(1)
+                        .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if candidate.combat.as_ref().is_some_and(|c| c.dead)
+                        || candidate.vitals.is_some_and(|v| v.life <= 0.0)
+                    {
+                        continue;
+                    }
+                    let movement = crate::playercolor_host::objects::unit_positions::text(
+                        &candidate.definition,
+                        SlkId::UnitData,
+                        "movetp",
+                    )
+                    .map_err(|_| unimplemented())?;
+                    if movement == "fly" {
+                        return Err(fail(
+                            "air candidate present; positive Web selection is not implemented"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            crate::autocast_rules::NegativeFilter::DispellableBuff => {
+                if self.unit_buffs.has_any_active()
+                    || self.curses.as_ref().is_some_and(|c| c.has_any_active())
+                    || self.purges.has_any_active()
+                    || self.auras.has_any_active()
+                    || !self.unit_expirations.is_empty()
+                {
+                    return Err(fail(
+                        "active buff or timed unit present; positive Abolish Magic selection is not implemented"
+                            .into(),
+                    ));
+                }
+                for (_, candidate) in self.executed_units() {
+                    *work = work
+                        .checked_sub(1)
+                        .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if candidate.illusion.is_some() {
+                        return Err(fail(
+                            "illusion candidate present; positive Abolish Magic selection is not implemented"
+                                .into(),
+                        ));
+                    }
+                }
+            }
         }
         let next_native = self.prepare_native_autocast_delay(tick.retry)?;
         let next_legacy = match &rules.clock {

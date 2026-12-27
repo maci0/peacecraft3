@@ -195,6 +195,12 @@ pub(super) struct State {
     slow_lifecycle: slow::State,
 }
 
+impl State {
+    pub(super) fn has_any_active(&self) -> bool {
+        !self.slows.is_empty() || !self.polymorphs.is_empty() || !self.conversions.is_empty()
+    }
+}
+
 struct Filter {
     air: bool,
     ground: bool,

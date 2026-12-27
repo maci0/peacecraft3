@@ -980,7 +980,23 @@ fn open_autocast_combat_vm(
     filter: crate::autocast_rules::NegativeFilter,
     data_b: Option<&str>,
 ) -> (Vm, HandleId, HandleId) {
+    open_autocast_combat_vm_with_targs(filter, data_b, None, "foot")
+}
+
+fn open_autocast_combat_vm_with_targs(
+    filter: crate::autocast_rules::NegativeFilter,
+    data_b: Option<&str>,
+    targs: Option<&str>,
+    movetp: &str,
+) -> (Vm, HandleId, HandleId) {
     let mut fields = armed("64", "normal");
+    fields.push(column(
+        b"M001",
+        SlkId::UnitData,
+        "movetp",
+        FieldKind::Token,
+        movetp,
+    ));
     fields.push(column(
         b"A008",
         SlkId::UnitAbilities,
@@ -1019,7 +1035,20 @@ fn open_autocast_combat_vm(
     let mut hero = hero_rules().0;
     hero.binding.image_sha256 = autocast.image_sha256;
     let hero = hero.with_autocast(Ok(autocast));
-    let data = if let Some(value) = data_b {
+    let data = if let Some(targs) = targs {
+        sylk(
+            &[
+                "alias",
+                "code",
+                "levels",
+                "reqLevel",
+                "levelSkip",
+                "hero",
+                "targs1",
+            ],
+            &[&["X002", "X001", "1", "0", "0", "0", targs]],
+        )
+    } else if let Some(value) = data_b {
         sylk(
             &[
                 "alias",
@@ -1241,4 +1270,54 @@ fn corpse_target_filter_retries_while_all_alive_and_refuses_once_dead() {
         .unwrap();
     let err = advance(&mut vm, first + 3.0).unwrap_err();
     assert!(err.contains("corpse candidate present"), "{err}");
+}
+
+#[test]
+fn air_unit_filter_retries_when_ground_only_and_refuses_for_flyer_or_ground_targs() {
+    let (mut vm, _, _) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::AirUnit,
+        None,
+        Some("air,enemy,neutral,organic"),
+        "foot",
+    );
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+
+    let (mut vm, _, _) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::AirUnit,
+        None,
+        Some("air,enemy,neutral,organic"),
+        "fly",
+    );
+    let first = vm.host().inner.timer_game_time().unwrap() + f64::from(FIRST_TICK);
+    let err = advance(&mut vm, first).unwrap_err();
+    assert!(err.contains("air candidate present"), "{err}");
+
+    let (mut vm, _, _) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::AirUnit,
+        None,
+        Some("air,ground,enemy"),
+        "foot",
+    );
+    let first = vm.host().inner.timer_game_time().unwrap() + f64::from(FIRST_TICK);
+    let err = advance(&mut vm, first).unwrap_err();
+    assert!(err.contains("Web targs is not air-only"), "{err}");
+}
+
+#[test]
+fn dispellable_buff_filter_retries_when_clear() {
+    let (mut vm, _, _) =
+        open_autocast_combat_vm(crate::autocast_rules::NegativeFilter::DispellableBuff, None);
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
 }

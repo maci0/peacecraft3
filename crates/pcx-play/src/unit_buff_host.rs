@@ -149,6 +149,12 @@ pub(super) struct State {
     active: BTreeMap<HandleId, Vec<ActiveBuff>>,
 }
 
+impl State {
+    pub(super) fn has_any_active(&self) -> bool {
+        self.active.values().any(|buffs| !buffs.is_empty())
+    }
+}
+
 pub(crate) struct PreparedBuffReplacement {
     unit: HandleId,
     remove: Vec<[u8; 4]>,

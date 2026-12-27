@@ -51,6 +51,12 @@ pub(super) struct State {
     active: BTreeMap<HandleId, ActiveSlow>,
 }
 
+impl State {
+    pub(super) fn has_any_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+}
+
 impl ObjectHost {
     fn purge_error(&self, reason: impl Into<String>) -> Error {
         self.inner.error(NAME, Failure::UnitActivity(reason.into()))

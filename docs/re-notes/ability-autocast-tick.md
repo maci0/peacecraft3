@@ -243,8 +243,17 @@ that all 23 periodic autocast classes below share outer filter `+0x454`
   unit or corpse cargo via `0xb980e0`):
   `CAbilityRaiseDead` (`Arai`), `CAbilityCarrionScarabs` (`AUcb`),
   `CAbilityVengeance` (`Avng`).
+- **`AirUnit`** (`CAbilityWeb` `Aweb`/`ACwb`, `+0x3f8` = `0xc19830` requiring
+  `CAbilityMove`, `+0x458` = `0xc197f0` calling `0xb9ca70`, `0x6d7e90`, `0x6d7e30`):
+  when authored `targs` is air-only (contains `air` and none of `ground`,
+  `self`, `all`, `structure`, `item`, `debris`) and no live unit has
+  `movetp == "fly"`, periodic acquisition cannot select a target.
+- **`DispellableBuff`** (`CAbilityAutoDispelMagic` `Aadm`, `+0x458` = `0xb9f8c0`
+  calling `0xb9ca70`, `0x69df20`, `0x6d76a0`): when no unit carries any active
+  buff, aura, purge, curse, timed expiration, or illusion state, `0x6d76a0`
+  returns 0 for every candidate.
 
-`NegativeFilter::read` in `autocast_rules.rs` decodes these five shapes from
+`NegativeFilter::read` in `autocast_rules.rs` decodes these seven shapes from
 the client binary, and `advance_autocast` in `autocast_host.rs` atomically
 rearms `0xd01c2` with `TickTiming::retry` (via `native_game_clock::simple_deadline`
 when native-clock driven, or `autocast_clock::Rules::deadline` / legacy `f64`)

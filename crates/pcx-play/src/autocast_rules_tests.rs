@@ -678,6 +678,14 @@ fn selected_original_autocast_classes_bind() {
             "expected AttackingUnit for {code:?}"
         );
     }
+    assert_eq!(
+        class(b"Aweb").negative_filter,
+        Some(NegativeFilter::AirUnit)
+    );
+    assert_eq!(
+        class(b"Aadm").negative_filter,
+        Some(NegativeFilter::DispellableBuff)
+    );
     println!(
         "autocast families with a nonzero group: {}",
         rules.groups.len()
