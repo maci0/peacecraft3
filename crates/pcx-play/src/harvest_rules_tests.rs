@@ -1597,6 +1597,55 @@ fn definition_with_an_empty_upgrade_list_keeps_reading_rules() {
 }
 
 #[test]
+fn sentinel_weapon_timing_cells_parse_as_zero() {
+    // Undead03.w3m enables nhem weapon 2 for trees (uaen=3, ua2g=tree, ua2c=1.1, ua2r=66)
+    // while leaving shipped UnitWeapons.slk dmgpt2 and backSw2 as "-".
+    let tables = tables_with(
+        &[ahar_ability("7", "10", "30", "Ahar", "Ahar")],
+        &[vec!["nhem", "High Elf", "Ahar", "-"]],
+        &[],
+        &[vec![
+            "nhem", "3", "ground", "2", "0.4", "0.5", "90", "250", "tree", "1.1", "-", "-", "66",
+            "140",
+        ]],
+    );
+    let definition = selected_unit(
+        *b"nhem",
+        &[
+            (*b"uabi", SlkId::UnitAbilities, "abilList", "Ahar"),
+            (*b"uaen", SlkId::UnitWeapons, "weapsOn", "3"),
+            (*b"ua1g", SlkId::UnitWeapons, "targs1", "ground"),
+            (*b"ua1c", SlkId::UnitWeapons, "cool1", "2"),
+            (*b"ua1p", SlkId::UnitWeapons, "dmgpt1", "-"),
+            (*b"ua1b", SlkId::UnitWeapons, "backSw1", "-"),
+            (*b"ua1r", SlkId::UnitWeapons, "rangeN1", "90"),
+            (*b"ua2g", SlkId::UnitWeapons, "targs2", "tree"),
+            (*b"ua2c", SlkId::UnitWeapons, "cool2", "1.1"),
+            (*b"ua2p", SlkId::UnitWeapons, "dmgpt2", "-"),
+            (*b"ua2b", SlkId::UnitWeapons, "backSw2", "-"),
+            (*b"ua2r", SlkId::UnitWeapons, "rangeN2", "66"),
+        ],
+    );
+    let from_def = HarvestRules::from_definition(&tables, &Overlay::default(), &definition)
+        .unwrap()
+        .expect("Ahar");
+    assert_eq!(
+        from_def.work_weapon,
+        Some(WorkWeapon {
+            slot: 2,
+            cool: 1.1,
+            damage_point: 0.0,
+            backswing: 0.0,
+            range: 66.0,
+        })
+    );
+    let from_tbl = HarvestRules::from_tables(&tables, *b"nhem")
+        .unwrap()
+        .expect("Ahar");
+    assert_eq!(from_tbl.work_weapon, from_def.work_weapon);
+}
+
+#[test]
 fn ahrl_reads_the_lumber_cells_and_never_reads_datac() {
     // Ahrl (CAbilityHarvestLumber) loads Area, DataA and DataB only; DataC is "-" in its row.
     let ability_rows = vec![ahar_ability("2", "20", "-", "Ahrl", "Ahrl")];

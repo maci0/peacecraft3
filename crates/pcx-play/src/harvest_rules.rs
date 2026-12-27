@@ -488,6 +488,16 @@ fn parse_nonneg_i32(rawcode: &str, text: &str, column: &str) -> Result<i32, Harv
     }
 }
 
+fn parse_timing_f32(rawcode: &str, text: &str, column: &str) -> Result<f32, HarvestError> {
+    // Shipped UnitWeapons.slk leaves `dmgpt{slot}`/`backSw{slot}` as `"-"` when unused;
+    // Undead03.w3m enables `nhem` weapon 2 for trees (`uaen=3`, `ua2g=tree`, `ua2c=1.1`,
+    // `ua2r=66`) without overriding those two cells, so Legacy treats `"-"` as 0.0.
+    if text.trim() == SENTINEL {
+        return Ok(0.0);
+    }
+    parse_f32(rawcode, text, column)
+}
+
 fn parse_f32(rawcode: &str, text: &str, column: &str) -> Result<f32, HarvestError> {
     let value: f32 = text
         .parse::<f32>()
@@ -969,12 +979,12 @@ fn definition_work_weapon(definition: &Definition) -> Result<Option<WorkWeapon>,
             &definition_text(definition, SlkId::UnitWeapons, &format!("cool{slot}"))?,
             &format!("cool{slot}"),
         )?;
-        let damage_point = parse_f32(
+        let damage_point = parse_timing_f32(
             &raw,
             &definition_text(definition, SlkId::UnitWeapons, &format!("dmgpt{slot}"))?,
             &format!("dmgpt{slot}"),
         )?;
-        let backswing = parse_f32(
+        let backswing = parse_timing_f32(
             &raw,
             &definition_text(definition, SlkId::UnitWeapons, &format!("backSw{slot}"))?,
             &format!("backSw{slot}"),
@@ -1121,7 +1131,7 @@ fn work_weapon_from_tables(
             )?,
             &format!("cool{slot}"),
         )?;
-        let damage_point = parse_f32(
+        let damage_point = parse_timing_f32(
             worker_code,
             &object_text(
                 tables,
@@ -1132,7 +1142,7 @@ fn work_weapon_from_tables(
             )?,
             &format!("dmgpt{slot}"),
         )?;
-        let backswing = parse_f32(
+        let backswing = parse_timing_f32(
             worker_code,
             &object_text(
                 tables,
