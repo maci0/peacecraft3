@@ -1152,6 +1152,10 @@ fn open_fixture(
             .find(|(id, _)| *id == *b"H007")
             .expect("hero fixture regenMana field");
         field.1.value = Ok(FieldValue::Cell(rate.into()));
+        // Native `0x6a1070` only arms `unit+0x1e0` when base `manaN > 0.0`.
+        if let Some(max_mana) = fields.iter_mut().find(|(id, _)| *id == *b"H002") {
+            max_mana.1.value = Ok(FieldValue::Cell("50".into()));
+        }
     }
     fields.push((*b"uabi", ability_field("abilList", "L000")));
     fields.push(column(
@@ -3133,6 +3137,39 @@ fn mixed_item_cleanup_refuses_stale_mana_fraction_before_any_drop() {
     assert_eq!(h.held_slot(hero, 0), None);
     assert_eq!(h.held_slot(hero, 1), None);
     assert_eq!(std::iter::from_fn(|| h.take_fired_event()).count(), 2);
+}
+
+#[test]
+fn hero_with_zero_base_max_mana_omits_base_regen_but_scales_it_in_fraction() {
+    let extra = [
+        column(b"H002", SlkId::UnitBalance, "manaN", FieldKind::Int, "-"),
+        column(b"A003", SlkId::UnitBalance, "INT", FieldKind::Int, "33"),
+    ];
+    let Fixture { mut h, hero, .. } = open_with_regens_overlays_extra(
+        Overlay::default(),
+        Overlay::default(),
+        0.0,
+        Some("0.01"),
+        0.05,
+        "500",
+        &extra,
+    );
+    let vitals = h.unit_vitals(hero).unwrap().unwrap();
+    assert!(!vitals.regen.base_mana_armed);
+    assert_eq!(vitals.regen.mana_per_second, 0.01);
+    set_mana(&mut h, hero, 0.0);
+    advance_passive_regen(&mut h, 0.25);
+    // Matches WC3 `Huth@p9`: `33 * 0.05 = 1.650/s` -> `+0.4125` per `0.25s` (not `1.660/s`).
+    assert_close(mana_of(&h, hero), 0.4125, "unarmed base rate omitted");
+    let mask = item(&mut h, b"pman", 0.0);
+    assert_eq!(add(&mut h, hero, mask), Ok(Value::Bool(true)));
+    advance_passive_regen(&mut h, 1.25);
+    // `AIrm` (`0xbc9b80`) includes `UnitBalance.regenMana`: `1.65 + (1.65 + 0.01) * 0.5 = 2.48/s`.
+    assert_close(
+        mana_of(&h, hero),
+        0.4125 + 2.48,
+        "fraction includes authored base rate",
+    );
 }
 
 #[test]

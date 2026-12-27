@@ -42,6 +42,11 @@ pub enum RegenType {
 pub struct Regen {
     pub life_per_second: f32,
     pub mana_per_second: f32,
+    /// Whether the unit's base `unit+0x1e0` mana regeneration op is armed (`0x6a1070`).
+    /// At `CUnit::Init` (`0x66f65f`), heroes whose base `manaN == 0.0` skip arming it,
+    /// and later INT-derived max-mana growth (`0x680350`) does not call `0x6a1070`.
+    /// The authored `mana_per_second` still feeds `AIrm`/fraction bonuses (`0xbc9b80`).
+    pub base_mana_armed: bool,
     pub life_type: RegenType,
     /// Game time through which this unit's regeneration is integrated. Set to the
     /// creation time, so a unit never regenerates for time before it existed.
@@ -518,6 +523,7 @@ impl ObjectHost {
         let regen = Regen {
             life_per_second: balance_or_empty(definition, "regenHP").map_err(fail)?,
             mana_per_second: signed_balance_or_empty(definition, "regenMana").map_err(fail)?,
+            base_mana_armed: max_mana > 0.0,
             life_type: regen_type(definition).map_err(fail)?,
             through: self
                 .timer_game_time()
@@ -940,21 +946,32 @@ impl ObjectHost {
     }
 
     /// Base life, mana and unconditional bonus life rates. Base life eligibility
-    /// does not gate hero strength or held-item regeneration. A held mana fraction
-    /// scales the base plus intelligence rate. The mana rate may be negative: the
-    /// native pool integrates rate times elapsed time, clamped to zero and the maximum.
+    /// does not gate hero strength or held-item regeneration. Base `regenMana`
+    /// only contributes directly when `unit+0x1e0` is armed (`0x6a1070`), while
+    /// held mana fractions scale `regenMana` plus intelligence (`0xbc9b80`). The
+    /// mana rate may be negative: the native pool integrates rate times elapsed
+    /// time, clamped to zero and the maximum.
     fn regen_rates(&self, unit: HandleId, bonuses: &HeroVitals) -> Result<(f64, f64, f64), Error> {
         let record = self.executed_unit(unit)?;
         let vitals = record.vitals.expect("filtered to vitals");
         let life = f64::from(vitals.regen.life_per_second);
-        let mut mana = f64::from(vitals.regen.mana_per_second);
+        let base_mana = f64::from(vitals.regen.mana_per_second);
+        let mut active_mana = if vitals.regen.base_mana_armed {
+            base_mana
+        } else {
+            0.0
+        };
+        let mut fraction_base = base_mana;
         let bonus = self.unit_hero_bonus(unit)?;
         let mut bonus_life = f64::from(bonus.life_regen) + self.aura_life_regen(unit);
         if let Some(image) = &record.illusion {
             bonus_life += f64::from(image.attributes.strength + image.attributes.strength_bonus)
                 * f64::from(bonuses.life_regen_per_strength);
-            mana += f64::from(image.attributes.intelligence + image.attributes.intelligence_bonus)
-                * f64::from(bonuses.mana_regen_per_intelligence);
+            let int_regen =
+                f64::from(image.attributes.intelligence + image.attributes.intelligence_bonus)
+                    * f64::from(bonuses.mana_regen_per_intelligence);
+            active_mana += int_regen;
+            fraction_base += int_regen;
         } else if record.definition.rawcode[0].is_ascii_uppercase() {
             let progress = self.hero_initial_level().zip(
                 record
@@ -968,10 +985,13 @@ impl ObjectHost {
                     .map_err(|e| self.inner.error(REGEN, Failure::UnitActivity(e)))
             };
             bonus_life += f64::from(derive("STR")?) * f64::from(bonuses.life_regen_per_strength);
-            mana += f64::from(derive("INT")?) * f64::from(bonuses.mana_regen_per_intelligence);
+            let int_regen =
+                f64::from(derive("INT")?) * f64::from(bonuses.mana_regen_per_intelligence);
+            active_mana += int_regen;
+            fraction_base += int_regen;
         }
         let mana_fraction = f64::from(bonus.mana_regen_fraction);
-        if mana < 0.0 && mana_fraction != 0.0 {
+        if fraction_base < 0.0 && mana_fraction != 0.0 {
             // The native fraction scaling of a draining rate is not decoded.
             return Err(self.inner.error(
                 REGEN,
@@ -980,8 +1000,7 @@ impl ObjectHost {
                 ),
             ));
         }
-        mana *= 1.0 + mana_fraction;
-        mana += self.aura_mana_regen(unit);
+        let mana = active_mana + fraction_base * mana_fraction + self.aura_mana_regen(unit);
         if !(life.is_finite()
             && life >= 0.0
             && mana.is_finite()
@@ -1188,6 +1207,7 @@ mod tests {
         let regen = Regen {
             life_per_second: 0.25,
             mana_per_second: 0.01,
+            base_mana_armed: true,
             life_type: RegenType::Always,
             through: 0.0,
         };

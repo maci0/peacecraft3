@@ -486,3 +486,29 @@ blight gain, except the off phase after the radius phase (residual +2.006, as ab
 A corrected run (records split below 259 characters, blight placed at the unit's
 position after creation, and a pathable start) needs a new reservation. No run has been
 started for it.
+
+## Hero base mana regen arming (`Huth` 1.650/s vs 1.660/s)
+
+Static native-code inspection of `Warcraft III.exe` 1.29.2.9231 (SHA-256
+`3f2ed0120d80578bf07e4423296dade1adfb959d59a2d20a7584224559570eed`) confirms:
+
+- `CUnit::Init` (`0x66f422..0x66f454`) initializes pool `unit+0x1c0` upper clamp
+  (`max_mana`) from `UnitBalance.manaN` (`[type+0x290]`), copies `regenMana`
+  (`[type+0x2a8]`) into `unit+0x1dc`, and calls `0x6a1070` at `0x66f65f`.
+- `0x6a1070` skips arming `unit+0x1e0` whenever `max_mana <= 0.0`
+  (`0x6a10bd..0x6a10c4`). Heroes whose base `manaN` is `0` therefore do not arm
+  `unit+0x1e0` at spawn; later INT-derived max-mana growth (`0x680350`) does not
+  call `0x6a1070`.
+- Hero INT mana regen (`0xb3e9c0`) installs a separate rate op via `0xb3ff40`,
+  yielding `INT * IntRegenBonus` (`33 * 0.05 = 1.650/s` for `Huth`, matching
+  `+0.4125/0.25s`).
+- `AIrm` (`0xbc9b80`) separately reads `0xb3e9c0()` plus `UnitBalance.regenMana`
+  via `0x697330` and scales their sum by the held fraction (`(1.65 + 0.01) * 0.50
+  = 0.830/s`, matching [passive-intelligence.md](passive-intelligence.md)).
+- Upgrade `rmnr` (`0x680310`) calls `0x6a1070` at `0x680341`, re-arming
+  `unit+0x1e0` when `max_mana > 0.0`.
+
+Implementation: `Regen::base_mana_armed` in `unit_vitals_host.rs` is initialized
+from `manaN > 0.0` before hero INT max-mana growth, updated by `Effect::ManaRegen`
+in `unit_upgrade_effects_host.rs`, excluded from direct mana regeneration when
+`false`, and retained in `fraction_base` for held mana-regeneration fractions.

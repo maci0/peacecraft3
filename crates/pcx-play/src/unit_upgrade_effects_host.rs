@@ -161,6 +161,7 @@ fn change_pools(
                     return Err(format!("{name}: invalid mana regeneration rate"));
                 }
                 vitals.regen.mana_per_second = rate;
+                vitals.regen.base_mana_armed = vitals.max_mana > 0.0;
             }
             Effect::LifeRegen => {
                 let rate = vitals.regen.life_per_second + delta;
