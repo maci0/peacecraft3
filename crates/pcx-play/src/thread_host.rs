@@ -320,15 +320,20 @@ impl ObjectHost {
             if wait.is_nan() || wait <= 0.0 {
                 return false;
             }
-            self.threads.pending = Some(if self.native_clock_driving() {
-                Err("TriggerWaitForSound native queue family is not qualified".into())
-            } else {
-                Ok(Sleep {
+            // Native headless/muted branch (`Warcraft III.exe` 1.29.2.9231 `0x4faf62..0x4fb005`)
+            // schedules a one-shot `Domain::Real` timer wait identical to `TriggerSleepAction`
+            // (`0x4fbe29..0x4fbe31`).
+            let mut work = 1;
+            let prepared = self
+                .prepare_native_sleep(Domain::Real, wait as f32, &mut work)
+                .map(|native| Sleep {
                     legacy_deadline: now + wait,
-                    native: None,
+                    native,
                 })
-            });
-            return self.threads.pending.as_ref().is_some_and(Result::is_ok);
+                .map_err(|error| error.to_string());
+            let accepted = prepared.is_ok();
+            self.threads.pending = Some(prepared);
+            return accepted;
         }
         if name != SLEEP || self.threads.limit.is_none() {
             return false;
