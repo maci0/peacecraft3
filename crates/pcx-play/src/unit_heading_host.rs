@@ -1081,14 +1081,14 @@ impl ObjectHost {
                     let Some(from) = record.position else {
                         continue;
                     };
-                    let Some(&target) = motion.path.get(motion.next) else {
+                    if motion.next >= motion.path.len() {
                         heading.velocity = [0.0, 0.0];
                         walk_updates
                             .try_reserve(1)
                             .map_err(|_| self.heading_error("physics walking storage"))?;
                         walk_updates.push((unit, heading, None, None, true));
                         continue;
-                    };
+                    }
                     let rules = self
                         .unit_activity
                         .as_ref()
@@ -1102,6 +1102,34 @@ impl ObjectHost {
                         .profile
                         .as_ref()
                         .ok_or_else(|| self.heading_error("heading profile source missing"))?;
+                    let cell_size = self.unit_placement.as_ref().map(|p| p.rules().cell_size());
+                    let mut next_motion = motion.clone();
+                    // Native `0x8b0022` calls `0x8a5760 -> 0x8a57e0` before `0x8b00a3` steering:
+                    // pop any waypoint already within `waypoint_radius_cells * cell_size`
+                    // (`0x10db0a4` = 0.49f cells, 15.68u on 32u cells) prior to computing goal.
+                    if let Some(cs) = cell_size {
+                        while next_motion.next + 1 < next_motion.path.len()
+                            && rules
+                                .waypoint_reached(
+                                    numeric,
+                                    from,
+                                    next_motion.path[next_motion.next],
+                                    cs,
+                                )
+                                .map_err(|e| self.heading_error(e.to_string()))?
+                        {
+                            next_motion.base = next_motion.path[next_motion.next];
+                            next_motion.next += 1;
+                        }
+                    }
+                    let target = next_motion.path[next_motion.next];
+                    let is_last = next_motion.next + 1 == next_motion.path.len();
+                    let at_last_waypoint = match cell_size {
+                        Some(cs) if is_last => rules
+                            .waypoint_reached(numeric, from, target, cs)
+                            .map_err(|e| self.heading_error(e.to_string()))?,
+                        _ => false,
+                    };
                     let dx = f32::from_bits(
                         real::sub(target[0].to_bits(), from[0].to_bits())
                             .map_err(|e| self.heading_error(e.to_string()))?,
@@ -1134,7 +1162,7 @@ impl ObjectHost {
                                 prop_window: heading.window,
                                 base_speed: speed,
                                 speed_delta: profile.zero,
-                                force_stop: false,
+                                force_stop: at_last_waypoint,
                             },
                             rules.period,
                         )
@@ -1144,22 +1172,23 @@ impl ObjectHost {
                     let step_len = speed * rules.period;
                     let rem = (f64::from(target[0]) - f64::from(next_kin.pos[0]))
                         .hypot(f64::from(target[1]) - f64::from(next_kin.pos[1]));
-                    let is_last = motion.next + 1 == motion.path.len();
                     // `route_outcome(..., reach)` already terminates `motion.path` at the
                     // approach point (`reach` away from `motion.goal`), so comparing `rem` to
                     // `motion.reach` double-counts `reach` and teleports arriving units. Compare
                     // `motion.reach` against `motion.goal` instead (also covers `pathing_off`).
-                    let goal_rem = (f64::from(motion.goal[0]) - f64::from(next_kin.pos[0]))
-                        .hypot(f64::from(motion.goal[1]) - f64::from(next_kin.pos[1]));
-                    let at_waypoint = rem <= f64::from(step_len);
-                    let at_goal_reach = is_last && goal_rem <= f64::from(motion.reach);
-                    let reached = at_waypoint || at_goal_reach;
-                    let next_pos = if at_waypoint && is_last {
+                    let goal_rem = (f64::from(next_motion.goal[0]) - f64::from(next_kin.pos[0]))
+                        .hypot(f64::from(next_motion.goal[1]) - f64::from(next_kin.pos[1]));
+                    let at_fallback_wp = cell_size.is_none() && rem <= f64::from(step_len);
+                    let at_goal_reach = is_last
+                        && next_motion.reach > 0.0
+                        && goal_rem <= f64::from(next_motion.reach);
+                    let reached = at_last_waypoint || at_fallback_wp || at_goal_reach;
+                    // Native `0x8a57e0` never snaps position onto the waypoint/goal coordinate.
+                    let next_pos = if at_fallback_wp && is_last {
                         target
                     } else {
                         next_kin.pos
                     };
-                    let mut next_motion = motion.clone();
                     let mut finished = false;
                     if reached {
                         if is_last {
@@ -1327,7 +1356,8 @@ impl ObjectHost {
                     self.capture_region_motion(unit, from, to, work)?;
                 }
                 if finished && !blocked {
-                    let pending = self.next_patrol_motion(unit, now, goal, work)?;
+                    let pending =
+                        self.next_patrol_motion(unit, now, goal.map(|g| (g, true)), work)?;
                     if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
                         record.activity.as_mut().expect("prepared activity").motion = pending;
                     }

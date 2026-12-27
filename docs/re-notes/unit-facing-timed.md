@@ -493,3 +493,16 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   moving-order units (`activity.motion.is_some()` and `current_order == move`)
   without installing a stale `Target::Static` (unblocks `Human09 [counter]`
   `t=498/512` `hkni`).
+- Pre-step waypoint advance and non-snapping arrival (`0x8b0022` -> `0x8a5760`
+  -> `0x8a57e0`, native-code on 1.29.2.9231): before `0x8b00a3` computes the
+  steering angle and runs `0x8b0b90`/`0x8b01c0`, `0x8a57e0` converts `pos` and
+  waypoint coordinates by `inv_cell_size = 1 / cell_size` (`[[0x1161d90->0x8b59e0()+0x1c]+0x68]`),
+  computes squared cell distance via `0x9a1110`, and compares
+  `dist_sq <= r^2` (`0x8a5948..0x8a596b`, where both operands reference
+  `0x10db0a4` = `0.49f`, i.e., `15.68` world units on `32u` cells). When
+  reached, `0x8a5b20` advances to the next waypoint without snapping position
+  onto the waypoint or goal coordinate, and final-waypoint completion sets
+  `force_stop = 1` (`0x8b001e..0x8b0053`) so `0x8b01c0` coasts on `prev_vel * dt`
+  and zeroes velocity. `unit_heading::Rules::read` decodes
+  `waypoint_radius_cells` from `0x8a5948..0x8a596b`; `next_patrol_motion`
+  reverses the leg on arrival without requiring exact `position == goal`.

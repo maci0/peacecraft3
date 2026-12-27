@@ -1370,7 +1370,7 @@ impl ObjectHost {
                     }
                     let arrival = credited_time(&motion, speed, motion.last_distance);
                     let Some(next) =
-                        self.next_patrol_motion(unit, arrival, Some(motion.goal), work)?
+                        self.next_patrol_motion(unit, arrival, Some((motion.goal, false)), work)?
                     else {
                         break;
                     };
@@ -1948,7 +1948,7 @@ impl ObjectHost {
         &mut self,
         unit: HandleId,
         at: f64,
-        finished: Option<[f32; 2]>,
+        finished: Option<([f32; 2], bool)>,
         work: &mut usize,
     ) -> Result<Option<Box<Motion>>, Error> {
         let record = self.executed_unit(unit)?;
@@ -1978,10 +1978,11 @@ impl ObjectHost {
             self.inner
                 .error("patrol", Failure::UnitState("accepted position required"))
         })?;
-        if finished.is_some_and(|goal| goal != patrol.goal() || position != goal) {
+        if finished.is_some_and(|(goal, near)| goal != patrol.goal() || (!near && position != goal))
+        {
             return Ok(None);
         }
-        if position == patrol.goal() {
+        if finished.is_some_and(|(_, near)| near) || position == patrol.goal() {
             if patrol.start == patrol.end {
                 return Ok(None);
             }

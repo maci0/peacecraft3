@@ -502,6 +502,7 @@ mod tests {
             tolerance: 0.03125,
             half_turn: 6.,
             full_turn: 12.,
+            waypoint_radius_cells: 0.5,
             visual: None,
             profile: None,
             timed: None,

@@ -21,6 +21,9 @@ pub struct Rules {
     pub tolerance: f32,
     pub half_turn: f32,
     pub full_turn: f32,
+    /// Pathing-cell waypoint-advance radius (`0x10db0a4` = `0.49f` in 1.29.2.9231)
+    /// compared squared against `dist_sq(path[wp_idx], pos_cell)` at `0x8a5948..0x8a596b`.
+    pub waypoint_radius_cells: f32,
     pub visual: Option<visual::Rules>,
     pub profile: Option<profile::Rules>,
     pub timed: Option<timed::Rules>,
@@ -151,6 +154,34 @@ impl Rules {
                 < self.tolerance)
     }
 
+    /// Native `0x8a57e0` (`0x8a580e..0x8a596b`) waypoint-advance check:
+    /// converts `from` and `waypoint` to cell coordinates via `inv_cell = 1 / cell_size`,
+    /// computes squared distance (`0x9a1110`, early-out `0` when equal bit-for-bit), and
+    /// compares `dist_sq <= waypoint_radius_cells^2` (`comiss thresh_sq, dist_sq; jb skip`).
+    pub(crate) fn waypoint_reached(
+        &self,
+        numeric: &NumericPolicy,
+        from: [f32; 2],
+        waypoint: [f32; 2],
+        cell_size: f32,
+    ) -> Result<bool, real::MathError> {
+        let one = real::from_i32(1)?;
+        let inv_cell = numeric.division(one, real::from_f32(cell_size)?)?;
+        let px = real::mul(real::from_f32(from[0])?, inv_cell)?;
+        let py = real::mul(real::from_f32(from[1])?, inv_cell)?;
+        let wx = real::mul(real::from_f32(waypoint[0])?, inv_cell)?;
+        let wy = real::mul(real::from_f32(waypoint[1])?, inv_cell)?;
+        let r = real::from_f32(self.waypoint_radius_cells)?;
+        let thresh_sq = f32::from_bits(real::mul(r, r)?);
+        if [px, py] == [wx, wy] {
+            return Ok(0.0 <= thresh_sq);
+        }
+        let dx = real::sub(wx, px)?;
+        let dy = real::sub(wy, py)?;
+        let dist_sq = f32::from_bits(real::add(real::mul(dx, dx)?, real::mul(dy, dy)?)?);
+        Ok(dist_sq <= thresh_sq)
+    }
+
     pub(crate) fn cast_ready(&self, current: f32, goal: f32) -> Result<bool, real::MathError> {
         self.facing_within(current, goal, self.window)
     }
@@ -229,6 +260,23 @@ impl Rules {
         let step = read(0x8b0169, 20, true)?;
         shape(&step, 0, &[0x8b, 0x86, 0xb8, 0, 0, 0])?;
         shape(&step, 14, &[0x0f, 0x2f, 0xc1, 0x0f, 0x47, 0xc1])?;
+        let wp = read(0x8a5948, 36, true)?;
+        call(&wp, 0x8a5948, 0, 0x9a1110)?;
+        shape(&wp, 5, &[0x68])?;
+        shape(&wp, 10, &[0x8d, 0x45, 0xf4, 0x68])?;
+        shape(&wp, 18, &[0x50])?;
+        call(&wp, 0x8a5948, 19, 0x99ffe0)?;
+        shape(
+            &wp,
+            24,
+            &[
+                0x83, 0xc4, 0x18, 0xf3, 0x0f, 0x10, 0x00, 0x0f, 0x2f, 0x45, 0xf8, 0x72,
+            ],
+        )?;
+        let wp_radius_va = word(&wp, 6)?;
+        if word(&wp, 14)? != wp_radius_va {
+            return Err("heading waypoint radius operands differ".into());
+        }
         let value = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
                      va|
          -> Result<f32, String> {
@@ -244,6 +292,7 @@ impl Rules {
             tolerance: value(read, word(&tolerance, 4)?)?,
             half_turn: value(read, word(&arc, 3)?)?,
             full_turn: value(read, word(&arc, 10)?)?,
+            waypoint_radius_cells: value(read, wp_radius_va)?,
             visual: None,
             profile: None,
             timed: None,
@@ -521,11 +570,24 @@ pub(crate) mod tests {
         step.extend([0x90; 8]);
         step.extend([0x0f, 0x2f, 0xc1, 0x0f, 0x47, 0xc1]);
         put(0x8b0169, step);
+        let mut wp = vec![0xe8];
+        wp.extend(relative(0x8a5948, 0x9a1110));
+        wp.push(0x68);
+        wp.extend(0x70440_u32.to_le_bytes());
+        wp.extend([0x8d, 0x45, 0xf4, 0x68]);
+        wp.extend(0x70440_u32.to_le_bytes());
+        wp.extend([0x50, 0xe8]);
+        wp.extend(relative(0x8a5948 + 19, 0x99ffe0));
+        wp.extend([
+            0x83, 0xc4, 0x18, 0xf3, 0x0f, 0x10, 0x00, 0x0f, 0x2f, 0x45, 0xf8, 0x72,
+        ]);
+        put(0x8a5948, wp);
         for (va, value) in [
             (0x70400, 0.25_f32),
             (0x70410, 0.03125),
             (0x70420, 6.),
             (0x70430, 12.),
+            (0x70440, 0.49),
         ] {
             put(va, value.to_bits().to_le_bytes().to_vec());
         }
@@ -583,6 +645,22 @@ pub(crate) mod tests {
         assert_eq!(rules.tolerance, 0.03125);
         assert_eq!(rules.half_turn, 6.);
         assert_eq!(rules.full_turn, 12.);
+        assert_eq!(rules.waypoint_radius_cells, 0.49);
+        let mut wp_drift = fixture();
+        wp_drift
+            .iter_mut()
+            .find(|(va, _)| *va == 0x70440)
+            .unwrap()
+            .1 = 0.375_f32.to_bits().to_le_bytes().to_vec();
+        assert_eq!(decode(&wp_drift).unwrap().waypoint_radius_cells, 0.375);
+        let mut wp_mismatch = fixture();
+        wp_mismatch
+            .iter_mut()
+            .find(|(va, _)| *va == 0x8a5948)
+            .unwrap()
+            .1[14..18]
+            .copy_from_slice(&0x70400_u32.to_le_bytes());
+        assert!(decode(&wp_mismatch).is_err());
         let mut drift = fixture();
         drift.iter_mut().find(|(va, _)| *va == 0x70400).unwrap().1 =
             0.75_f32.to_bits().to_le_bytes().to_vec();
@@ -1030,6 +1108,7 @@ pub(crate) mod tests {
             tolerance: 0.03125,
             half_turn: 6.,
             full_turn: 12.,
+            waypoint_radius_cells: 0.5,
             visual: None,
             profile: None,
             timed: None,
@@ -1040,6 +1119,50 @@ pub(crate) mod tests {
         // Wrap-around across full_turn boundary (11.75 to 0.25 -> shortest arc 0.5).
         assert!(rules.facing_within(11.75, 0.25, 0.5).unwrap());
         assert!(!rules.facing_within(11.25, 0.25, 0.5).unwrap());
+    }
+
+    #[test]
+    fn waypoint_reached_scales_by_cell_size_and_includes_boundary() {
+        let num = numeric();
+        let mut rules = decode(&fixture()).unwrap();
+        rules.waypoint_radius_cells = 0.5;
+        // Cell size 32 => radius 16.0 world units.
+        assert!(
+            rules
+                .waypoint_reached(&num, [0.0, 0.0], [16.0, 0.0], 32.0)
+                .unwrap()
+        );
+        assert!(
+            rules
+                .waypoint_reached(&num, [10.0, 10.0], [10.0, 10.0], 32.0)
+                .unwrap()
+        );
+        assert!(
+            !rules
+                .waypoint_reached(&num, [0.0, 0.0], [16.25, 0.0], 32.0)
+                .unwrap()
+        );
+        assert!(
+            rules
+                .waypoint_reached(&num, [0.0, 0.0], [12.0, 10.0], 32.0)
+                .unwrap()
+        );
+        assert!(
+            !rules
+                .waypoint_reached(&num, [0.0, 0.0], [12.0, 11.0], 32.0)
+                .unwrap()
+        );
+        // Cell size 64 => radius 32.0 world units.
+        assert!(
+            rules
+                .waypoint_reached(&num, [0.0, 0.0], [32.0, 0.0], 64.0)
+                .unwrap()
+        );
+        assert!(
+            !rules
+                .waypoint_reached(&num, [0.0, 0.0], [32.5, 0.0], 64.0)
+                .unwrap()
+        );
     }
 
     #[test]
