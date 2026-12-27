@@ -2785,30 +2785,13 @@ fn build_control_layer(
         }
         // In Reign of Chaos the Custom Campaign entry is absent; shift the
         // following Custom Game button into its authored slot.
-        let mut relocated_skirmish = false;
-        if navigation.screen == crate::menu_screens::Screen::SinglePlayer
+        let relocated_skirmish = if navigation.screen == crate::menu_screens::Screen::SinglePlayer
             && (launcher.mode.addon != Addon::Tft || !launcher.allows_addon(Addon::Tft))
-            && let Some(pos) = items
-                .iter()
-                .position(|item| item.frame == "CustomCampaignButton")
         {
-            let slot = items.remove(pos).rect;
-            // Remove any sibling backdrop/frame authored at Custom Campaign's slot.
-            items.retain(|item| {
-                if item.frame == "SkirmishButton" {
-                    return true;
-                }
-                let same_slot = (item.rect.left - slot.left).abs() < 1e-4
-                    && (item.rect.bottom - slot.bottom).abs() < 1e-4
-                    && (item.rect.width - slot.width).abs() < 1e-4
-                    && (item.rect.height - slot.height).abs() < 1e-4;
-                !(same_slot || item.frame.starts_with("CustomCampaign"))
-            });
-            if let Some(skirmish) = items.iter_mut().find(|item| item.frame == "SkirmishButton") {
-                skirmish.rect = slot;
-                relocated_skirmish = true;
-            }
-        }
+            relocate_skirmish_for_roc(&mut items)
+        } else {
+            None
+        };
         Ok((items, unsupported, relocated_skirmish))
     });
     let mut prepared_preview = None;
@@ -2870,7 +2853,7 @@ fn build_control_layer(
                     .flatten();
                 commands.queue(move |world: &mut World| {
                     configure_spawned_controls(world, root, &order, options_ok);
-                    if relocated_skirmish {
+                    if let Some(slot) = relocated_skirmish {
                         let targets: Vec<Entity> = world
                             .get::<Children>(root)
                             .map(|children| {
@@ -2886,6 +2869,7 @@ fn build_control_layer(
                             .unwrap_or_default();
                         for target in targets {
                             crate::glue_menu::detach_source_positioning(world, target);
+                            world.entity_mut(target).insert(RelocatedFrameRect(slot));
                         }
                     }
                     if let Some((version, style, font_bytes)) = version_label {
@@ -3251,6 +3235,44 @@ fn text_style(
     crate::mainmenu::menu_text_style(&texts, frame)
 }
 
+/// Overrides FDF rect lookup for labels belonging to a control relocated out of
+/// its authored slot (such as RoC `SkirmishButton` moved into row 4).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+struct RelocatedFrameRect(crate::fdf::Rect);
+
+/// Removes `CustomCampaignButton` in RoC mode, keeps row 4's outer riveted
+/// backdrop frame, moves `SkirmishButton` into row 4's slot, and removes the
+/// orphaned outer backdrop frame centered at `SkirmishButton`'s original row.
+fn relocate_skirmish_for_roc(items: &mut Vec<crate::glue_menu::Item>) -> Option<crate::fdf::Rect> {
+    let pos = items
+        .iter()
+        .position(|item| item.frame == "CustomCampaignButton")?;
+    let slot = items.remove(pos).rect;
+    let skirmish_old_rect = items
+        .iter_mut()
+        .find(|item| item.frame == "SkirmishButton")
+        .map(|skirmish| {
+            let old = skirmish.rect;
+            skirmish.rect = slot;
+            old
+        })?;
+    items.retain(|item| {
+        if !matches!(item.kind, crate::glue_menu::Kind::Backdrop(_)) {
+            return true;
+        }
+        let cx = item.rect.left + item.rect.width * 0.5;
+        let cy = item.rect.bottom + item.rect.height * 0.5;
+        let inside_old_slot = cx >= skirmish_old_rect.left
+            && cx <= skirmish_old_rect.left + skirmish_old_rect.width
+            && cy >= skirmish_old_rect.bottom
+            && cy <= skirmish_old_rect.bottom + skirmish_old_rect.height;
+        let button_sized = item.rect.width <= skirmish_old_rect.width * 2.0
+            && item.rect.height <= skirmish_old_rect.height * 2.0;
+        !(inside_old_slot && button_sized)
+    });
+    Some(slot)
+}
+
 type LabelData = (
     Entity,
     &'static crate::glue_menu::GlueLabel,
@@ -3278,6 +3300,7 @@ fn apply_menu_text(
     buttons: Query<(
         Option<&crate::glue_menu::GlueButton>,
         Has<InteractionDisabled>,
+        Option<&RelocatedFrameRect>,
     )>,
     mut nodes: Query<&mut Node>,
     mut font_policy: Option<ResMut<MenuFontPolicy>>,
@@ -3364,7 +3387,8 @@ fn apply_menu_text(
         let font_handle = faces[&style.font].clone();
         let font = bevy::text::FontSource::Handle(font_handle.clone());
         let size = bevy::text::FontSize::Vh(style.height / crate::mainmenu::FRAME_H * 100.0);
-        let (glue_button, dim) = buttons.get(label.button).unwrap_or((None, false));
+        let (glue_button, dim, relocated) =
+            buttons.get(label.button).unwrap_or((None, false, None));
         let normal = menu_colour(if dim { style.disabled } else { style.colour });
         let hot = menu_colour(if dim { style.disabled } else { style.highlight });
         let justify_offset = fdf
@@ -3425,10 +3449,13 @@ fn apply_menu_text(
                 && !parsed.visible().contains('\n')
                 && fdf.record(frame, "Width").is_none()
                 && let Some(button) = glue_button
-                && let Ok(rect) = fdf.rect(
-                    &button.frame,
-                    (crate::mainmenu::FRAME_W, crate::mainmenu::FRAME_H),
-                )
+                && let Some(rect) = relocated.map(|r| r.0).or_else(|| {
+                    fdf.rect(
+                        &button.frame,
+                        (crate::mainmenu::FRAME_W, crate::mainmenu::FRAME_H),
+                    )
+                    .ok()
+                })
             {
                 let anchor_x = match style.justify_h {
                     crate::menu_text::JustifyH::Left => rect.left,
@@ -6762,5 +6789,85 @@ mod notice_scope_tests {
         world.resource_mut::<Navigation>().notice = "Apply failed".into();
         world.resource_mut::<Navigation>().screen = Screen::Main;
         assert_eq!(update(&mut world), "Apply failed");
+    }
+
+    #[test]
+    fn roc_skirmish_relocation_keeps_row4_frame_and_drops_row5_frame() {
+        let rect = |bottom: f32, width: f32, height: f32| crate::fdf::Rect {
+            left: 0.56 - (width - 0.16) * 0.5,
+            bottom,
+            width,
+            height,
+        };
+        let empty_backdrop = || {
+            crate::glue_menu::Kind::Backdrop(crate::glue_menu::Backdrop {
+                background: None,
+                tile: false,
+                background_size: None,
+                mirrored: false,
+                inset: None,
+                edge: None,
+            })
+        };
+        let empty_button = || {
+            crate::glue_menu::Kind::Button(Box::new(crate::glue_menu::Button {
+                normal: None,
+                pushed: None,
+                disabled: None,
+                mouse_over: None,
+                text: None,
+                pushed_text_offset: None,
+                shortcut: None,
+            }))
+        };
+        let row4_slot = rect(0.30, 0.16, 0.036);
+        let row5_slot = rect(0.24, 0.16, 0.036);
+        let mut items = vec![
+            crate::glue_menu::Item {
+                frame: "SinglePlayerPanelBackdrop".into(),
+                rect: crate::fdf::Rect {
+                    left: 0.52,
+                    bottom: 0.14,
+                    width: 0.24,
+                    height: 0.36,
+                },
+                kind: empty_backdrop(),
+            },
+            crate::glue_menu::Item {
+                frame: "CustomCampaignBackdrop".into(),
+                rect: rect(0.29, 0.20, 0.056),
+                kind: empty_backdrop(),
+            },
+            crate::glue_menu::Item {
+                frame: "CustomCampaignButton".into(),
+                rect: row4_slot,
+                kind: empty_button(),
+            },
+            crate::glue_menu::Item {
+                frame: "SkirmishBackdrop".into(),
+                rect: rect(0.23, 0.20, 0.056),
+                kind: empty_backdrop(),
+            },
+            crate::glue_menu::Item {
+                frame: "SkirmishButton".into(),
+                rect: row5_slot,
+                kind: empty_button(),
+            },
+        ];
+        assert_eq!(relocate_skirmish_for_roc(&mut items), Some(row4_slot));
+        let names: Vec<&str> = items.iter().map(|item| item.frame.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "SinglePlayerPanelBackdrop",
+                "CustomCampaignBackdrop",
+                "SkirmishButton",
+            ]
+        );
+        let skirmish = items
+            .iter()
+            .find(|item| item.frame == "SkirmishButton")
+            .unwrap();
+        assert_eq!(skirmish.rect, row4_slot);
     }
 }
