@@ -28,6 +28,9 @@ pub(crate) enum CampaignHudAction {
     Menu,
 }
 #[derive(Component)]
+pub(crate) struct QuestsButton;
+
+#[derive(Component)]
 enum Action {
     Quests,
     Menu,
@@ -1416,7 +1419,7 @@ fn upper(
         if profile == UpperButton::Quests {
             commands
                 .entity(button)
-                .insert(AuthoredShortcut(source.quests_key));
+                .insert((AuthoredShortcut(source.quests_key), QuestsButton));
         }
         // Menu's key is consumed by the campaign camera; Allies has no dialog.
         if profile == UpperButton::Log && !networked(CAMPAIGN_PROVIDER) {
