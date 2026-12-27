@@ -114,11 +114,11 @@ impl ObjectHost {
         let speed = cell(&profile.turn_column)?;
         let window = cell(&profile.window_column)?;
         let selector = cell(&profile.selector_column)?;
-        if selector.fract() != profile.zero
-            || selector > u8::MAX as f32
-            || !face.is_finite()
-            || face < profile.zero
-        {
+        // Native CreateUnit (0x48ee47..0x48ee53) performs no sign/range check on `face`;
+        // it converts deg -> rad via soft_mul(face, 0x10db0f8) and passes it to 0x8aead0
+        // (`rules.normalize`), with CUnit::Init (0x66f087) passing snap=1 so visual +0xc8
+        // starts equal to normalized logical +0x8c.
+        if selector.fract() != profile.zero || selector > u8::MAX as f32 || !face.is_finite() {
             return Err(self.heading_error("heading selector or initial angle is unqualified"));
         }
         let logical = rules

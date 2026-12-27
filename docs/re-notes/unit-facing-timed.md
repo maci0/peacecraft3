@@ -445,3 +445,27 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
     `current_acquire` (`[atk+0x248]`), clamped down to `weapon.range` whenever
     `!CanMove(1, 0)` (immobile units/towers).
   Explicit `IssueTargetOrder("attack")` skips `0xd0163` / `ReactionDelay`.
+
+## Native `CreateUnit` negative angles, spawn snap, and walking turn gate (2026-12-27)
+
+Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
+`3f2ed0120d80578bf07e4423296dade1adfb959d59a2d20a7584224559570eed` (native-code).
+
+- `CreateUnitAtLoc` (`0x48eeb0`) forwards raw `facing` degrees to `CreateUnit`
+  (`0x48ee00`), which performs no sign/range check (`0x48ee47..0x48ee53`),
+  multiplies by `0x10db0f8` (`0x3c8efa35`) via soft-mul `0x99ffe0`, and wraps
+  through `0x8aead0` (`rules.normalize`). Negative headings from
+  `AngleBetweenPoints` wrap cleanly into `[0, 2π)`. `prepare_unit_heading` now
+  admits finite negative and multi-revolution initial angles rather than
+  refusing `face < profile.zero` (unblocking `Undead02`, `Human07`, `Human09`,
+  `UndeadX01`).
+- `CUnit::Init` (`0x66f087..0x66f099`) calls `0x7fe7c0(&rad, snap=1)` so visual
+  facing (`+0xc8`) starts equal to normalized logical facing (`+0x8c`) with zero
+  velocity (`+0xcc`) and no initial `0x8b0900` interpolation. `GetUnitFacing`
+  (`0x4976a5`) returns `soft_mul(normalized_rad, 0x10db11c)` (`0x42652ee1`).
+- `SetUnitFacing` (`0x4ab429`) and the `SetUnitFacingTimed` short branch
+  (`0x4ab492`) pass `snap=0`, leaving `+0xc8` to converge via `0x8b0900`.
+- Walking turn gate (`0x8b0b90`, called after `0x8af8d0` at `0x8b00a3`):
+  outputs `0.0f` speed while `force_stop != 0 || |arc| >= prop_window (+0xbc)`
+  and `soft_add(base_speed, +0xb4)` once `|arc| < prop_window`, while advancing
+  logical heading by `clamp(arc, -turn_rate (+0xb8), +turn_rate (+0xb8))`.
