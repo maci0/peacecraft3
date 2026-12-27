@@ -6,6 +6,15 @@ use crate::playercolor_host::objects::{
 };
 use pcx_script::ScriptCall;
 
+#[derive(Clone, Copy, Default)]
+struct WoundedTargs {
+    exclude_structure: bool,
+    require_organic: bool,
+    require_mech_or_struct: bool,
+    allow_structure: bool,
+    allow_mechanical: bool,
+}
+
 struct PreparedToggle {
     unit: HandleId,
     alias: [u8; 4],
@@ -867,17 +876,13 @@ impl ObjectHost {
                     self.source_constant_enumerand("ALLIANCE_SHARED_SPELLS", "alliancetype")
                         .ok()
                 };
-                let (exclude_structure, require_organic) = if *skip_under_construction {
-                    (false, false)
-                } else {
-                    self.wounded_targs_flags(caster, alias)
-                };
+                let targs = self.wounded_targs_flags(caster, alias);
                 let mut best_heal: Option<(HandleId, f64, bool, f32, f32, f32)> = None;
                 for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
-                    if !*skip_under_construction && !candidate.shown {
+                    if !candidate.shown {
                         continue;
                     }
                     if (*reject_dead || !*skip_under_construction)
@@ -886,23 +891,30 @@ impl ObjectHost {
                     {
                         continue;
                     }
-                    if exclude_structure && Self::unit_is_building(&candidate.definition) {
+                    let is_building = Self::unit_is_building(&candidate.definition);
+                    let is_mechanical = Self::unit_is_mechanical(&candidate.definition);
+                    if targs.exclude_structure && is_building {
                         continue;
                     }
-                    if require_organic && Self::unit_is_mechanical(&candidate.definition) {
+                    if targs.require_organic && is_mechanical {
                         continue;
                     }
-                    if !*skip_under_construction && candidate.illusion.is_some() {
+                    if targs.require_mech_or_struct
+                        && !((targs.allow_structure && is_building)
+                            || (targs.allow_mechanical && is_mechanical))
+                    {
+                        continue;
+                    }
+                    if candidate.illusion.is_some() {
                         continue;
                     }
                     let dist_info = candidate_dist_sq(candidate_id, candidate.position);
                     if dist_info.is_some_and(|(_, _, in_scan)| !in_scan) {
                         continue;
                     }
-                    if !*skip_under_construction
-                        && candidate
-                            .vitals
-                            .is_some_and(|v| v.regen.life_per_second < 0.0)
+                    if candidate
+                        .vitals
+                        .is_some_and(|v| v.regen.life_per_second < 0.0)
                     {
                         continue;
                     }
@@ -918,8 +930,7 @@ impl ObjectHost {
                     {
                         continue;
                     }
-                    if !*skip_under_construction
-                        && caster.owner != candidate.owner
+                    if caster.owner != candidate.owner
                         && let Ok(passive) =
                             self.source_constant_enumerand("ALLIANCE_PASSIVE", "alliancetype")
                         && self.alliance_explicitly_is(
@@ -1520,14 +1531,14 @@ impl ObjectHost {
         has_friend && !has_enemy_or_neutral
     }
 
-    fn wounded_targs_flags(&self, caster: &ExecutedUnit, alias: [u8; 4]) -> (bool, bool) {
+    fn wounded_targs_flags(&self, caster: &ExecutedUnit, alias: [u8; 4]) -> WoundedTargs {
         let Some(rank) = caster.abilities.as_ref().map(|a| a.level(alias)) else {
-            return (false, false);
+            return WoundedTargs::default();
         };
         let Ok(cell) =
             self.hero_ability_level_cell_including_marker(alias, "targs", rank, FieldKind::Token)
         else {
-            return (false, false);
+            return WoundedTargs::default();
         };
         let mut has_all = false;
         let mut has_structure = false;
@@ -1542,10 +1553,13 @@ impl ObjectHost {
                 _ => {}
             }
         }
-        (
-            !has_all && !has_structure,
-            !has_all && has_organic && !has_mechanical,
-        )
+        WoundedTargs {
+            exclude_structure: !has_all && !has_structure,
+            require_organic: !has_all && has_organic && !has_mechanical,
+            require_mech_or_struct: !has_all && !has_organic && (has_mechanical || has_structure),
+            allow_structure: has_all || has_structure,
+            allow_mechanical: has_all || has_mechanical,
+        }
     }
 
     fn unit_is_building(definition: &Definition) -> bool {

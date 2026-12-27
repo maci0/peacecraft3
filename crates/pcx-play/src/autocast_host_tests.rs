@@ -1560,6 +1560,168 @@ endfunction
 }
 
 #[test]
+fn repair_wounded_filter_skips_organic_units_when_targs_is_mechanical_or_structure() {
+    let mut fields = armed("64", "normal");
+    fields.push(column(
+        b"M001",
+        SlkId::UnitData,
+        "movetp",
+        FieldKind::Token,
+        "foot",
+    ));
+    fields.push(column(
+        b"A008",
+        SlkId::UnitAbilities,
+        "abilList",
+        FieldKind::Token,
+        "X002",
+    ));
+    fields.push(column(
+        b"A010",
+        SlkId::UnitAbilities,
+        "auto",
+        FieldKind::Token,
+        "X001",
+    ));
+    let (registry, activity) = super::super::activity::rules_with_repair();
+    let autocast = crate::autocast_rules::Rules {
+        origin: registry.binding().origin.clone(),
+        image_sha256: registry.binding().image_sha256,
+        classes: vec![crate::autocast_rules::Class {
+            code: *b"X001",
+            on: registry.id("repair").unwrap(),
+            off: registry.id("delta").unwrap(),
+            enable: enable(),
+            tick: Some(crate::autocast_rules::TickTiming {
+                retry: 3.0,
+                minimum_after_cast: 1.0,
+            }),
+            negative_filter: Some(crate::autocast_rules::NegativeFilter::WoundedUnit {
+                threshold: 1.0,
+                skip_under_construction: true,
+                reject_dead: true,
+            }),
+            cooldown_pad: None,
+            min_life_ratio: None,
+        }],
+        groups: vec![(*b"X001", GROUP)],
+        alarm_code: Some(*b"X005"),
+        mana_minimum: Some(0.0),
+        clock: None,
+        slow: None,
+    };
+    let mut hero = hero_rules().0;
+    hero.binding.image_sha256 = autocast.image_sha256;
+    let hero = hero.with_autocast(Ok(autocast));
+    let data = sylk(
+        &[
+            "alias",
+            "code",
+            "levels",
+            "reqLevel",
+            "levelSkip",
+            "hero",
+            "Rng1",
+            "targs1",
+        ],
+        &[&[
+            "X002",
+            "X001",
+            "1",
+            "0",
+            "0",
+            "0",
+            "50",
+            "air,ground,mechanical,structure,friend,self,neutral,vuln,invu",
+        ]],
+    );
+    let tables = DefaultTables::from_bytes(
+        Identity {
+            install: source().install,
+            edition_version: "fixture".into(),
+        },
+        &[(SlkId::AbilityData.path(), &data)],
+        &[("Units\\HumanAbilityFunc.txt", PROFILE)],
+        pcx_objects::editor::EditorReadLimits {
+            max_listed_paths: 4,
+            max_asset_bytes: 65536,
+            max_aggregate_input_bytes: 131072,
+        },
+    )
+    .unwrap();
+    let script = r#"
+globals
+unit A=null
+endglobals
+function main takes nothing returns nothing
+set A=CreateUnit(Player(4),'u001',16.,16.,0.)
+endfunction
+"#;
+    let extra = format!(
+        "{}\n{}{DECLARATIONS}",
+        enumeration::TRIGGERS,
+        super::super::activity::ORDERS
+    );
+    let mut h = position_host_admitting(1000, 16, script, &extra, &fields, |h| h)
+        .with_locations()
+        .unwrap()
+        .with_player_unit_events(8)
+        .unwrap()
+        .with_unit_states(crate::playercolor_host::UnitStateBudget { max_records: 8 })
+        .unwrap()
+        .with_player_alliances(crate::playercolor_host::PlayerAllianceBudget { max_records: 8 })
+        .unwrap()
+        .with_unit_explosions(8)
+        .unwrap()
+        .with_player_scores()
+        .unwrap()
+        .with_order_registry(registry)
+        .unwrap()
+        .with_script_random(Arc::new(crate::script_random::profile::fixture()), 64)
+        .unwrap()
+        .with_hero_skills(
+            tables,
+            crate::scripts::AssetIdentity {
+                source: source().install,
+                edition: "fixture".into(),
+                version: "fixture".into(),
+            },
+            Default::default(),
+            hero,
+            crate::playercolor_host::HeroBudget {
+                abilities_per_unit: 8,
+                overlay_objects: 0,
+                modifications_per_ability: 0,
+            },
+        )
+        .unwrap();
+    h.admit_unit_activity(activity, 65536).unwrap();
+    h.admit_unit_vitals(HeroVitals {
+        life_per_strength: 25.0,
+        mana_per_intelligence: 15.0,
+        life_regen_per_strength: 0.0,
+        mana_regen_per_intelligence: 0.0,
+    })
+    .unwrap();
+    h.admit_combat(rules(), "alpha").unwrap();
+    h.set_neutral_passive(15);
+    let context = Arc::clone(h.player_context().unwrap());
+    let mut vm = context.scripts.clone().owned_vm(h);
+    vm.call("main", &[]).unwrap();
+    let Value::Handle(a) = vm.global("A") else {
+        panic!("unit");
+    };
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    vm.host().inner.set_test_life(a, 10.0);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+}
+
+#[test]
 fn unready_caster_lifecycle_rearms_at_retry_cadence() {
     let (mut vm, a, b) = open_autocast_combat_vm(
         crate::autocast_rules::NegativeFilter::WoundedUnit {
