@@ -131,7 +131,9 @@ impl ObjectHost {
     /// draw on the primary stream for fresh units carrying `Awan`).
     ///
     /// Returns the soft-float initial `0xd01c1` scan delay (`cadence * draw`) when
-    /// the created unit has a weapon and the host carries an admitted `NumericPolicy`.
+    /// the created unit has a weapon and the host carries an admitted `NumericPolicy`,
+    /// and seeds `combat.next_acquire_scan_at` / `initial_scan_pending` via
+    /// [`Self::seed_initial_acquire_scan`] so `advance_combat` does not draw twice.
     pub fn on_unit_created_startup_random(
         &mut self,
         unit_id: HandleId,
@@ -175,6 +177,9 @@ impl ObjectHost {
         } else {
             None
         };
+        if let Some(delay) = scan_delay {
+            self.seed_initial_acquire_scan(unit_id, delay)?;
+        }
         if has_wander {
             let unit_ordinal = self
                 .script_random_calls()
