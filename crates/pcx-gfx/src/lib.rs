@@ -20,6 +20,7 @@ pub mod performance;
 pub mod texture_quality;
 pub mod texture_quality_consumer;
 pub mod viewer;
+pub mod water;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
@@ -28,6 +29,7 @@ pub use ground::{
     SelectedGroundBlp, decode_ground_slots, spawn_admitted_ground,
 };
 pub use texture_quality::{PolicyError, TextureQuality, derive_texture_quality};
+pub use water::{WaterMaterial, WaterMaterialPlugin};
 
 /// A texture ready for the GPU.
 #[derive(Debug, Clone)]

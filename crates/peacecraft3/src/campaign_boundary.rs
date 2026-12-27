@@ -8,7 +8,7 @@
 use crate::{
     browser_configuration::SelectedMapSources,
     map_binding::{AssetReceipt, receipt},
-    map_ground::{GroundPublication, GroundSupply},
+    map_ground::{GroundPublication, GroundSupply, WaterPublication},
     map_requests::MapRequests,
     map_script_session::MapScriptSession,
 };
@@ -18,7 +18,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     render::renderer::RenderDevice,
 };
-use pcx_gfx::GroundMaterial;
+use pcx_gfx::{GroundMaterial, WaterMaterial};
 use pcx_objects::editor::fog_boundary::BoundaryColor;
 use pcx_play::{map_startup_host::MapStartupHost, playercolor_host::VisionState};
 use pcx_script::HandleId;
@@ -153,7 +153,9 @@ struct FogKey {
 pub struct GroundFogOfWar {
     session: Option<Weak<()>>,
     material: Option<Handle<GroundMaterial>>,
+    water_material: Option<Handle<WaterMaterial>>,
     image: Option<Handle<Image>>,
+    bounds: Option<Vec4>,
     colors: Option<Result<FogOfWarColors, String>>,
     boundary_mask: Option<Result<pcx_tera::boundary::BoundaryMask, String>>,
     last_key: Option<FogKey>,
@@ -190,24 +192,80 @@ fn clear_fog_of_war(
     state: &mut GroundFogOfWar,
     images: &mut Assets<Image>,
     materials: &mut Assets<GroundMaterial>,
+    water_materials: &mut Assets<WaterMaterial>,
 ) {
     if let Some(mut material) = state.material.take().and_then(|h| materials.get_mut(&h)) {
+        material.clear_fog_of_war();
+    }
+    if let Some(mut material) = state
+        .water_material
+        .take()
+        .and_then(|h| water_materials.get_mut(&h))
+    {
         material.clear_fog_of_war();
     }
     if let Some(image) = state.image.take() {
         images.remove(image.id());
     }
+    state.bounds = None;
     state.last_key = None;
+}
+
+fn sync_water_fog(
+    state: &mut GroundFogOfWar,
+    context: &Arc<pcx_play::map_admission::ParsedMapContext>,
+    water: &WaterPublication,
+    water_draws: &Query<&MeshMaterial3d<WaterMaterial>>,
+    water_materials: &mut Assets<WaterMaterial>,
+    rebuilt: bool,
+) {
+    let wanted = water
+        .context
+        .as_ref()
+        .is_some_and(|w| Arc::ptr_eq(w, context))
+        .then_some(water.entity)
+        .flatten()
+        .and_then(|e| water_draws.get(e).ok())
+        .map(|m| m.0.clone());
+    let unchanged = !rebuilt
+        && state
+            .water_material
+            .as_ref()
+            .zip(wanted.as_ref())
+            .is_some_and(|(prev, next)| prev.id() == next.id());
+    if unchanged {
+        return;
+    }
+    if let Some(prev) = state.water_material.as_ref()
+        && wanted.as_ref().is_none_or(|w| w.id() != prev.id())
+        && let Some(mut material) = water_materials.get_mut(prev)
+    {
+        material.clear_fog_of_war();
+    }
+    let (Some(texture), Some(bounds), Some(handle)) =
+        (state.image.as_ref(), state.bounds, wanted.as_ref())
+    else {
+        state.water_material = None;
+        return;
+    };
+    if let Some(mut material) = water_materials.get_mut(handle) {
+        let _ = material.set_fog_of_war(texture.clone(), bounds);
+        state.water_material = Some(handle.clone());
+    } else {
+        state.water_material = None;
+    }
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Inputs<'w, 's> {
     ground: Res<'w, GroundPublication>,
+    water: Res<'w, WaterPublication>,
     supply: Res<'w, GroundSupply>,
     sources: Res<'w, SelectedMapSources>,
     requests: Res<'w, MapRequests>,
     device: Option<Res<'w, RenderDevice>>,
     draws: Query<'w, 's, &'static MeshMaterial3d<GroundMaterial>>,
+    water_draws: Query<'w, 's, &'static MeshMaterial3d<WaterMaterial>>,
 }
 
 fn project(
@@ -386,9 +444,15 @@ fn project_fog_of_war(
     mut state: ResMut<GroundFogOfWar>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<GroundMaterial>>,
+    mut water_materials: ResMut<Assets<WaterMaterial>>,
 ) {
     let Some(mut session) = session else {
-        clear_fog_of_war(&mut state, &mut images, &mut materials);
+        clear_fog_of_war(
+            &mut state,
+            &mut images,
+            &mut materials,
+            &mut water_materials,
+        );
         state.session = None;
         state.colors = None;
         state.boundary_mask = None;
@@ -402,7 +466,12 @@ fn project_fog_of_war(
         .zip(witness.as_ref())
         .is_some_and(|(a, b)| Weak::ptr_eq(a, b));
     if !same {
-        clear_fog_of_war(&mut state, &mut images, &mut materials);
+        clear_fog_of_war(
+            &mut state,
+            &mut images,
+            &mut materials,
+            &mut water_materials,
+        );
         state.session = witness;
         state.colors = None;
         state.boundary_mask = None;
@@ -436,15 +505,30 @@ fn project_fog_of_war(
         };
         let objects = host.objects();
         if !objects.shared_vision_admitted() || objects.vision_readiness().is_err() {
-            clear_fog_of_war(&mut state, &mut images, &mut materials);
+            clear_fog_of_war(
+                &mut state,
+                &mut images,
+                &mut materials,
+                &mut water_materials,
+            );
             return Ok(());
         }
         let Some(settings) = objects.startup_settings() else {
-            clear_fog_of_war(&mut state, &mut images, &mut materials);
+            clear_fog_of_war(
+                &mut state,
+                &mut images,
+                &mut materials,
+                &mut water_materials,
+            );
             return Ok(());
         };
         if !settings.fog_enabled && !settings.fog_mask_enabled {
-            clear_fog_of_war(&mut state, &mut images, &mut materials);
+            clear_fog_of_war(
+                &mut state,
+                &mut images,
+                &mut materials,
+                &mut water_materials,
+            );
             return Ok(());
         }
         let Some(local) = objects.local_player_settings() else {
@@ -463,6 +547,14 @@ fn project_fog_of_war(
             boundary,
         };
         if state.last_key == Some(key) && state.image.is_some() {
+            sync_water_fog(
+                &mut state,
+                &context,
+                &input.water,
+                &input.water_draws,
+                &mut water_materials,
+                false,
+            );
             return Ok(());
         }
         let Some(bindings) = input.requests.bindings.as_ref() else {
@@ -608,7 +700,16 @@ fn project_fog_of_war(
             .map_err(str::to_owned)?;
         state.material = Some(material);
         state.image = Some(texture);
+        state.bounds = Some(bounds);
         state.last_key = Some(key);
+        sync_water_fog(
+            &mut state,
+            &context,
+            &input.water,
+            &input.water_draws,
+            &mut water_materials,
+            true,
+        );
         Ok(())
     })();
     state.last_error = result.err();

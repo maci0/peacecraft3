@@ -21,7 +21,7 @@ use bevy::prelude::*;
 use bevy::render::{render_resource::WgpuLimits, renderer::RenderDevice};
 use pcx_gfx::{
     GroundDraw, GroundError, GroundMaterial, GroundMaterialPlugin, GroundMemory, SelectedGroundBlp,
-    spawn_admitted_ground,
+    WaterMaterial, WaterMaterialPlugin, spawn_admitted_ground,
 };
 use pcx_map::Terrain;
 use pcx_play::map_admission::ParsedMapContext;
@@ -99,7 +99,7 @@ pub enum MapGroundError {
 
 /// Registers the ground material and the admitted-map publisher.
 pub fn install(app: &mut App) {
-    app.add_plugins(GroundMaterialPlugin)
+    app.add_plugins((GroundMaterialPlugin, WaterMaterialPlugin))
         .insert_resource(NoOcclusionPass);
     register_publisher(app);
     crate::campaign_boundary::install(app);
@@ -139,7 +139,7 @@ fn register_publisher(app: &mut App) {
     app.init_resource::<GroundPublication>()
         .init_resource::<WaterPublication>()
         .init_resource::<GroundSupply>()
-        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<WaterMaterial>>()
         .init_resource::<SelectedMapSources>()
         .add_systems(
             Update,
@@ -468,7 +468,7 @@ fn publish_admitted_water(
     device: Option<Res<RenderDevice>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
 ) {
     let publication = &mut *publication;
     let Some(attempt) = admitted_attempt(
@@ -543,7 +543,7 @@ fn publish_admitted_water(
 /// the infallible ECS publication below.
 type PreparedWater = Option<(
     Handle<Mesh>,
-    Handle<StandardMaterial>,
+    Handle<WaterMaterial>,
     WaterFrames,
     Vec<AssetReceipt>,
 )>;
@@ -631,8 +631,8 @@ fn animate_water_surface(
             crate::map_script_session::MapScriptSession<pcx_play::map_startup_host::MapStartupHost>,
         >,
     >,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut query: Query<(&mut WaterFrames, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+    mut query: Query<(&mut WaterFrames, &MeshMaterial3d<WaterMaterial>)>,
 ) {
     let dt = time.map_or(0.0, |t| t.delta_secs());
     let base_color = session
@@ -652,10 +652,10 @@ fn animate_water_surface(
         let next_frame = water.advance(dt);
         if let Some(mut material) = materials.get_mut(&material_handle.0) {
             if let Some(frame) = next_frame {
-                material.base_color_texture = Some(frame);
+                material.set_texture(frame);
             }
-            if material.base_color != base_color {
-                material.base_color = base_color;
+            if material.base_color() != base_color {
+                material.set_base_color(base_color);
             }
         }
     }
@@ -884,7 +884,7 @@ fn prepare_water(
     device: Option<&WgpuLimits>,
     meshes: &mut Assets<Mesh>,
     images: &mut Assets<Image>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<WaterMaterial>,
 ) -> Result<PreparedWater, MapGroundError> {
     use bevy::{
         asset::RenderAssetUsages,
@@ -997,15 +997,7 @@ fn prepare_water(
         receipts.push(receipt(&asset));
     }
     let water_frames = WaterFrames::new(frame_handles, tex_rate, tex_offset);
-    let material = materials.add(StandardMaterial {
-        base_color_texture: water_frames.current_handle(),
-        base_color: Color::linear_rgba(1.0, 1.0, 1.0, 1.0),
-        unlit: true,
-        alpha_mode: AlphaMode::Blend,
-        double_sided: true,
-        cull_mode: None,
-        ..default()
-    });
+    let material = materials.add(WaterMaterial::new(water_frames.current_handle()));
     let mut render_mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -1037,6 +1029,8 @@ fn prepare_water(
             .collect();
         render_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         receipts.push(receipt(&misc_asset));
+    } else {
+        render_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0_f32; 4]; positions.len()]);
     }
     // Native `Warcraft III.exe` `0x74a16f..0x74a495`: one water texture tiles
     // across `Water.slk` `cells` terrain tiles (`u = cx / cells, v = cy / cells`).
@@ -1596,7 +1590,7 @@ mod tests {
         );
         let mut meshes = Assets::<Mesh>::default();
         let mut images = Assets::<Image>::default();
-        let mut materials = Assets::<StandardMaterial>::default();
+        let mut materials = Assets::<WaterMaterial>::default();
         let prepared = prepare_water(
             &terrain(0x40),
             &fixture.resolver(),
@@ -1612,8 +1606,8 @@ mod tests {
         assert_eq!(images.len(), 3);
         assert_eq!(receipts.len(), 4);
         let mat = materials.get(&material).unwrap();
-        assert_eq!(mat.base_color_texture, Some(frames.frames[0].clone()));
-        assert!(mat.unlit);
+        assert_eq!(mat.texture(), Some(&frames.frames[0]));
+        assert_eq!(mat.base_color(), Color::linear_rgba(1.0, 1.0, 1.0, 1.0));
         let first = images.get(&frames.frames[0]).unwrap();
         assert_eq!(
             first.texture_descriptor.format,
@@ -1703,7 +1697,7 @@ mod tests {
         );
         let mut meshes = Assets::<Mesh>::default();
         let mut images = Assets::<Image>::default();
-        let mut materials = Assets::<StandardMaterial>::default();
+        let mut materials = Assets::<WaterMaterial>::default();
         let error = prepare_water(
             &terrain(0x40),
             &fixture.resolver(),
@@ -1877,7 +1871,7 @@ mod tests {
         let expected = selected_frame_paths(&selected).unwrap();
         let mut meshes = Assets::<Mesh>::default();
         let mut images = Assets::<Image>::default();
-        let mut materials = Assets::<StandardMaterial>::default();
+        let mut materials = Assets::<WaterMaterial>::default();
         let (_, _, frames, _) = prepare_water(
             &terrain,
             &resolver,
