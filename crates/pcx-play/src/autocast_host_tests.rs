@@ -1344,6 +1344,48 @@ fn dispellable_buff_filter_retries_when_clear() {
 }
 
 #[test]
+fn dispellable_buff_filter_ignores_aura_buffs_and_refuses_non_aura_buffs() {
+    let (mut vm, _, b) =
+        open_autocast_combat_vm(crate::autocast_rules::NegativeFilter::DispellableBuff, None);
+    let aura = crate::playercolor_host::BuffTraits {
+        positive: true,
+        aura: true,
+        auto_dispellable: false,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    vm.host()
+        .inner
+        .attach_unit_buff(b, crate::playercolor_host::ActiveBuff::new(*b"BHad", aura))
+        .unwrap();
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    let magic = crate::playercolor_host::BuffTraits {
+        positive: true,
+        magic: true,
+        magic_decoded: true,
+        auto_dispellable: true,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    vm.host()
+        .inner
+        .attach_unit_buff(b, crate::playercolor_host::ActiveBuff::new(*b"Bblo", magic))
+        .unwrap();
+    let err = advance(&mut vm, first + 3.0).unwrap_err();
+    assert!(err.contains("active buff or timed unit present"), "{err}");
+    assert!(vm.host().inner.detach_unit_buff(b, *b"Bblo"));
+    advance(&mut vm, first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+}
+
+#[test]
 fn wounded_unit_filter_skips_dead_and_out_of_scan_range_candidates() {
     let (mut vm, a, b) = open_autocast_combat_vm_with_targs(
         crate::autocast_rules::NegativeFilter::WoundedUnit {

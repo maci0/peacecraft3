@@ -150,8 +150,11 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn has_any_active(&self) -> bool {
-        self.active.values().any(|buffs| !buffs.is_empty())
+    pub(super) fn has_any_non_aura_active(&self) -> bool {
+        self.active
+            .values()
+            .flat_map(|buffs| buffs.iter())
+            .any(|buff| !buff.traits.aura)
     }
 
     pub(super) fn has_buff(&self, unit: HandleId, rawcode: [u8; 4]) -> bool {

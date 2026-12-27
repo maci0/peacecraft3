@@ -1420,10 +1420,11 @@ impl ObjectHost {
                 }
             }
             crate::autocast_rules::NegativeFilter::DispellableBuff => {
-                if self.unit_buffs.has_any_active()
+                // Both `Aadm` (`0x6d76a0`) and `Asps` (`0xbf9040` -> `0x6d77e0`)
+                // reject non-dispellable aura buffs (`BHad`/`BHab`, etc.).
+                if self.unit_buffs.has_any_non_aura_active()
                     || self.curses.as_ref().is_some_and(|c| c.has_any_active())
                     || self.purges.has_any_active()
-                    || self.auras.has_any_active()
                     || !self.unit_expirations.is_empty()
                 {
                     return Err(fail(

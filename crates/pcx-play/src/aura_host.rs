@@ -101,12 +101,6 @@ pub(super) struct State {
     buffs: BTreeMap<(HandleId, [u8; 4]), AppliedBuff>,
 }
 
-impl State {
-    pub(super) fn has_any_active(&self) -> bool {
-        !self.buffs.is_empty()
-    }
-}
-
 /// Which event of the clocks runs next.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Due {
