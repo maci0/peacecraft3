@@ -199,12 +199,29 @@ fn literals_and_equality_use_the_bound_data_and_preserve_distinct_operators() {
         "-1.0",
         ".",
         "1.00000000000000000000000000000000000000000000000000000000000000000",
-        "2147483648.0",
-        "9999999999.0",
-        "0.9999999999",
+        // 32 fractional digits wrap the denominator to zero.
+        "0.00000000000000000000000000000001",
     ] {
         assert!(p.literal(text).is_err(), "{text}");
     }
+    // Native `0x8df660` wraps whole, fractional and denominator accumulators.
+    assert_eq!(p.literal("4294967296.0").unwrap(), 0.0);
+    assert_eq!(
+        p.literal("2147483648.0").unwrap().to_bits(),
+        real::from_i32(i32::MIN).unwrap()
+    );
+    assert_eq!(
+        p.literal("9999999999.0").unwrap().to_bits(),
+        real::from_i32(1_410_065_407).unwrap()
+    );
+    assert_eq!(
+        p.literal("0.9999999999").unwrap().to_bits(),
+        p.division(
+            real::from_i32(1_410_065_407).unwrap(),
+            real::from_i32(1_410_065_408).unwrap()
+        )
+        .unwrap()
+    );
     for value in [f32::INFINITY, f32::NAN, f32::from_bits(1)] {
         assert!(p.binary(BinOp::Add, value, 1.0).is_err());
     }

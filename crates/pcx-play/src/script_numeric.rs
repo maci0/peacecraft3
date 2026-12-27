@@ -501,21 +501,20 @@ impl RealOps for NumericPolicy {
         {
             return Err(self.runtime_error("unsupported or over-budget real literal"));
         }
-        // Reject rather than wrap: a long digit run must not silently become
-        // a small (or negative) real through two's-complement overflow.
-        let accumulate = |s: &str| -> Result<i32, String> {
-            s.bytes().try_fold(0i32, |n, b| {
-                n.checked_mul(10)
-                    .and_then(|n| n.checked_add(i32::from(b - b'0')))
-                    .ok_or_else(|| self.runtime_error("over-budget real literal integer range"))
+        // Native literal conversion (`0x8df660`) accumulates the whole digits,
+        // fractional digits and the power-of-ten denominator with 32-bit
+        // wrapping `lea` arithmetic (`10 * n - 0x30 + c`), so a shipped literal
+        // such as `4294967296.0` (Orc01 `SetSoundPitch`) wraps to `0.0`.
+        // A denominator that wraps to zero (32+ fractional digits) is refused
+        // by the shared division helper below.
+        let accumulate = |s: &str| -> i32 {
+            s.bytes().fold(0i32, |n, b| {
+                n.wrapping_mul(10).wrapping_add(i32::from(b - b'0'))
             })
         };
-        let fractional_value = accumulate(fractional)?;
-        let whole_value = accumulate(whole)?;
-        let denominator = fractional
-            .bytes()
-            .try_fold(1i32, |n, _| n.checked_mul(10))
-            .ok_or_else(|| self.runtime_error("over-budget real literal integer range"))?;
+        let fractional_value = accumulate(fractional);
+        let whole_value = accumulate(whole);
+        let denominator = fractional.bytes().fold(1i32, |n, _| n.wrapping_mul(10));
         let result = (|| {
             let fractional = self.division(
                 real::from_i32(fractional_value)?,
