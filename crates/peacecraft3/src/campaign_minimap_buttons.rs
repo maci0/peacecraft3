@@ -105,6 +105,7 @@ struct Source {
     console: String,
     art: Vec<ButtonArt>,
     idle_icon: Handle<Image>,
+    idle_disabled_icon: Option<Handle<Image>>,
     idle_tip: Result<Tip, String>,
     badge: command_layout::RankBadge,
     badge_art: Handle<Image>,
@@ -173,6 +174,7 @@ struct Inputs<'w, 's> {
     camera: Res<'w, CampaignCamera>,
     prepared: Res<'w, crate::hud_render::HudPrepare>,
     launcher: Option<Res<'w, crate::launch_gui::Launcher>>,
+    hud: Option<Res<'w, crate::campaign_hud::CampaignHud>>,
     frames: Query<'w, 's, (Entity, &'static crate::hud_render::HudSourceAttachment)>,
 }
 
@@ -317,8 +319,28 @@ fn load(
             rect: button.rect,
         });
     }
-    let idle_icon = load_key(&rules.idle.art_key, Some(rules.texture_filters))?;
     let badge_art = load_key(&command.badge.art_key, Some(rules.texture_filters))?;
+    let idle_icon_path = skin_file(&skin, &sections, &rules.idle.art_key)?;
+    let idle_icon = load_image(
+        reader,
+        &idle_icon_path,
+        Some(rules.texture_filters),
+        images,
+        &mut receipts,
+    )?;
+    let idle_disabled_icon = skin_file(&skin, &sections, &command.disabled_key)
+        .ok()
+        .and_then(|folder| command.disabled_art(&folder, &idle_icon_path).ok())
+        .and_then(|path| {
+            load_image(
+                reader,
+                &path,
+                Some(rules.texture_filters),
+                images,
+                &mut receipts,
+            )
+            .ok()
+        });
     let idle_tip = tip(&globals, &rules.idle.tip_key, &rules.idle.desc_key);
     let font_path = skin_file(&skin, &sections, &command.badge.font_key)?;
     let font_bytes = read(reader, &font_path, FONT_BYTES, &mut receipts)?;
@@ -348,6 +370,7 @@ fn load(
         console,
         art,
         idle_icon,
+        idle_disabled_icon,
         idle_tip,
         badge: command.badge,
         badge_art,
@@ -366,6 +389,12 @@ fn reset(commands: &mut Commands, state: &mut MinimapButtons, witness: Option<We
     };
 }
 
+#[derive(SystemParam)]
+struct IdleUi<'w, 's> {
+    images: Query<'w, 's, &'static mut ImageNode, With<IdleButton>>,
+    texts: Query<'w, 's, &'static mut Text, With<IdleCount>>,
+}
+
 fn project(
     mut commands: Commands,
     mut state: ResMut<MinimapButtons>,
@@ -373,7 +402,7 @@ fn project(
     mut session: ResMut<MapScriptSession<MapStartupHost>>,
     art: ButtonAssets,
     mut nodes: Query<&mut Node>,
-    mut texts: Query<&mut Text, With<IdleCount>>,
+    mut idle_ui: IdleUi,
 ) {
     let witness = session.session_witness();
     let ButtonAssets {
@@ -531,9 +560,25 @@ fn project(
         if node.display != display {
             node.display = display;
         }
+        let modal_disabled = inputs.hud.as_deref().is_some_and(|hud| hud.quest_log_open);
+        if let (Some(source), Ok(mut image_node)) =
+            (state.source.as_ref(), idle_ui.images.get_mut(button))
+        {
+            let wanted = if modal_disabled {
+                source
+                    .idle_disabled_icon
+                    .as_ref()
+                    .unwrap_or(&source.idle_icon)
+            } else {
+                &source.idle_icon
+            };
+            if image_node.image != *wanted {
+                image_node.image = wanted.clone();
+            }
+        }
     }
     if let Some(entity) = state.idle_count
-        && let Ok(mut label) = texts.get_mut(entity)
+        && let Ok(mut label) = idle_ui.texts.get_mut(entity)
     {
         let count = state.idle.len().to_string();
         if label.0 != count {

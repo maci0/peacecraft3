@@ -386,6 +386,7 @@ pub(crate) struct CommandCard {
     view: Option<View>,
     page: SkillPage,
     shown: SkillPage,
+    modal_disabled: bool,
     signature: Option<Signature>,
     pending_pointer: bool,
     custom_keys_settled: bool,
@@ -393,6 +394,7 @@ pub(crate) struct CommandCard {
     hero_root: Option<Entity>,
     hero_parent: Option<Entity>,
     hero_rows: Vec<HeroRow>,
+    hero_modal_disabled: bool,
     hero_fills: Vec<HeroFill>,
     pub hero_error: Option<String>,
     group: group_panel::State,
@@ -531,6 +533,7 @@ struct Inputs<'w, 's> {
     camera: Res<'w, CampaignCamera>,
     prepared: Res<'w, crate::hud_render::HudPrepare>,
     launcher: Option<Res<'w, crate::launch_gui::Launcher>>,
+    hud: Option<Res<'w, crate::campaign_hud::CampaignHud>>,
     frames: Query<'w, 's, (Entity, &'static crate::hud_render::HudSourceAttachment)>,
 }
 
@@ -1170,14 +1173,21 @@ fn standard_active(
     (kind == Kind::Stop && current == 0) || current == order
 }
 
-fn command_art(source: &Source, icon: &Icon) -> Result<String, String> {
+fn command_art(source: &Source, icon: &Icon, modal_disabled: bool) -> Result<String, String> {
     if icon.blocked_learning {
-        source
+        return source
+            .rules
+            .disabled_art(&source.disabled_path, &icon.data.art);
+    }
+    if modal_disabled
+        && let Ok(disabled) = source
             .rules
             .disabled_art(&source.disabled_path, &icon.data.art)
-    } else {
-        Ok(icon.data.art.clone())
+        && source.images.contains_key(&disabled)
+    {
+        return Ok(disabled);
     }
+    Ok(icon.data.art.clone())
 }
 
 /// The authored unavailability reason, for tooltips. Names the gate, not a
@@ -1229,13 +1239,14 @@ fn paint(
     source: &Source,
     view: &View,
     witness: &Weak<()>,
+    modal_disabled: bool,
 ) -> Result<(), String> {
     let mut nodes = Vec::new();
     for icon in &view.icons {
         let rect = source
             .rules
             .slot(icon.data.position[0], icon.data.position[1])?;
-        let art = command_art(source, icon)?;
+        let art = command_art(source, icon, modal_disabled)?;
         let image = source
             .images
             .get(&art)
@@ -1688,6 +1699,9 @@ fn project(
             card.page = SkillPage::Main;
         }
         let page_changed = card.shown != card.page;
+        let modal_disabled = inputs.hud.as_deref().is_some_and(|hud| hud.quest_log_open);
+        let modal_changed = card.modal_disabled != modal_disabled;
+        card.modal_disabled = modal_disabled;
         if changed || page_changed {
             card.view = wanted(host.objects(), &source, card.page)?;
             card.shown = card.page;
@@ -1709,7 +1723,7 @@ fn project(
         if nodes.get(root).map_or(true, |node| node.display != display) {
             commands.entity(root).insert(root_node(display));
         }
-        if rebuilt || changed || page_changed || card.last_error.is_some() {
+        if rebuilt || changed || page_changed || modal_changed || card.last_error.is_some() {
             if let Some(view) = &card.view {
                 if view.icons.iter().any(|icon| icon.active) && source.active_material.is_none() {
                     let art = source.active_art.clone();
@@ -1725,10 +1739,18 @@ fn project(
                     image(&reader, &mut source, &art, &mut images)?;
                 }
                 for icon in &view.icons {
-                    let art = command_art(&source, icon)?;
+                    if modal_disabled
+                        && !icon.blocked_learning
+                        && let Ok(disabled) = source
+                            .rules
+                            .disabled_art(&source.disabled_path, &icon.data.art)
+                    {
+                        let _ = image(&reader, &mut source, &disabled, &mut images);
+                    }
+                    let art = command_art(&source, icon, modal_disabled)?;
                     image(&reader, &mut source, &art, &mut images)?;
                 }
-                paint(&mut commands, root, &source, view, &witness)?;
+                paint(&mut commands, root, &source, view, &witness, modal_disabled)?;
             } else {
                 commands.entity(root).despawn_children();
             }
@@ -1877,6 +1899,7 @@ fn sync_hero_bar(
     witness: &Weak<()>,
     active: bool,
 ) -> Result<(), String> {
+    let modal_disabled = card.modal_disabled;
     let Some(parent) = card.parent else {
         return Ok(());
     };
@@ -1891,7 +1914,11 @@ fn sync_hero_bar(
     let mounted = card
         .hero_root
         .filter(|root| frame.nodes.get(*root).is_ok())
-        .filter(|_| card.hero_parent == Some(parent) && card.hero_rows == rows);
+        .filter(|_| {
+            card.hero_parent == Some(parent)
+                && card.hero_rows == rows
+                && card.hero_modal_disabled == modal_disabled
+        });
     if let Some(root) = mounted {
         if frame
             .nodes
@@ -1926,7 +1953,15 @@ fn sync_hero_bar(
     let (health_art, mana_art) = (hero.health_art.clone(), hero.mana_art.clone());
     let icons = rows
         .iter()
-        .map(|row| image(reader, source, &row.art, frame.images))
+        .map(|row| {
+            if modal_disabled
+                && let Ok(disabled) = source.rules.disabled_art(&source.disabled_path, &row.art)
+                && let Ok(handle) = image(reader, source, &disabled, frame.images)
+            {
+                return Ok(handle);
+            }
+            image(reader, source, &row.art, frame.images)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let fills = [
         image(reader, source, &health_art, frame.images)?,
@@ -1997,6 +2032,7 @@ fn sync_hero_bar(
     card.hero_root = Some(root);
     card.hero_parent = Some(parent);
     card.hero_rows = rows;
+    card.hero_modal_disabled = modal_disabled;
     Ok(())
 }
 
@@ -2741,6 +2777,7 @@ mod tests {
             &source,
             &view,
             &Arc::downgrade(&session),
+            false,
         )
         .unwrap();
         queue.apply(app.world_mut());
@@ -2867,6 +2904,7 @@ mod tests {
             &source,
             &view,
             &witness,
+            false,
         )
         .unwrap();
         queue.apply(&mut world);
@@ -2916,7 +2954,8 @@ mod tests {
                 root,
                 &source,
                 &view,
-                &witness
+                &witness,
+                false,
             )
             .is_err()
         );
@@ -2945,7 +2984,8 @@ mod tests {
                 root,
                 &source,
                 &view,
-                &witness
+                &witness,
+                false,
             )
             .is_err()
         );
