@@ -152,7 +152,7 @@ pub struct OfferedResolution {
 impl OfferedResolution {
     pub fn render_size(width: u32, height: u32) -> Self {
         Self {
-            label: format!("{width} x {height}"),
+            label: format!("{width}x{height}"),
             size: (width, height),
             depth: None,
             refresh_millihertz: None,

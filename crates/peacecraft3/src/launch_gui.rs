@@ -2783,6 +2783,19 @@ fn build_control_layer(
                 .map_err(crate::fdf::FdfError::UnknownFrame)?;
             crate::glue_menu::edition_button_art(fdf, &mut items, &art)?;
         }
+        // In Reign of Chaos the Custom Campaign entry is absent; shift the
+        // following Custom Game button into its authored slot.
+        if navigation.screen == crate::menu_screens::Screen::SinglePlayer
+            && (launcher.mode.addon != Addon::Tft || !launcher.allows_addon(Addon::Tft))
+            && let Some(pos) = items
+                .iter()
+                .position(|item| item.frame == "CustomCampaignButton")
+        {
+            let slot = items.remove(pos).rect;
+            if let Some(skirmish) = items.iter_mut().find(|item| item.frame == "SkirmishButton") {
+                skirmish.rect = slot;
+            }
+        }
         Ok((items, unsupported))
     });
     let mut prepared_preview = None;

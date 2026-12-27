@@ -692,6 +692,8 @@ pub struct GlueImages {
     images: std::collections::HashMap<(String, bool, usize), Handle<Image>>,
     /// Reported once; a browser keeps retrying because its store fills late.
     failed: std::collections::HashSet<String>,
+    /// Cached `UI\war3skins.txt` table for resolving skin-keyed backdrop tokens.
+    skin: Option<Option<crate::menu_skin::SkinTable>>,
     pub install: Option<std::path::PathBuf>,
 }
 
@@ -700,6 +702,7 @@ impl GlueImages {
     pub fn reset(&mut self, install: Option<std::path::PathBuf>) {
         self.images.clear();
         self.failed.clear();
+        self.skin = None;
         self.install = install;
     }
 
@@ -1497,6 +1500,32 @@ struct ArtQueries<'w, 's> {
     sources: Query<'w, 's, &'static ArtSource>,
 }
 
+fn resolve_art_bytes(cache: &mut GlueImages, path: &str) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = art_bytes(cache.install.as_deref(), path) {
+        return Ok(bytes);
+    }
+    if !path.contains(['\\', '/']) {
+        let skin = cache.skin.get_or_insert_with(|| {
+            let bytes = art_bytes(cache.install.as_deref(), crate::mainmenu::SKIN_TABLE)?;
+            let text = std::str::from_utf8(&bytes).ok()?;
+            crate::menu_skin::SkinTable::parse(text).ok()
+        });
+        if let Some(table) = skin {
+            let resolved = table.unique_file(path).map(|b| b.file).or_else(|_| {
+                // Glue menus have no player race; when a skin key appears in
+                // multiple sections, fall back strictly to `[Default]`.
+                crate::campaign_hud::upper_buttons::skin_file(table, &["Default".to_string()], path)
+            });
+            if let Ok(file) = resolved
+                && let Some(bytes) = art_bytes(cache.install.as_deref(), &file)
+            {
+                return Ok(bytes);
+            }
+        }
+    }
+    Err(format!("{path} is not readable"))
+}
+
 fn load_art(
     mut commands: Commands,
     mut cache: ResMut<GlueImages>,
@@ -1524,8 +1553,7 @@ fn load_art(
                         .resolve_bounded(&art.path, SELECTED_ART_BYTES)
                         .map(|asset| asset.bytes)
                         .map_err(|e| format!("{}: {e}", art.path)),
-                    None => art_bytes(cache.install.as_deref(), &art.path)
-                        .ok_or_else(|| format!("{} is not readable", art.path)),
+                    None => resolve_art_bytes(&mut cache, &art.path),
                 };
                 let decoded = bytes.and_then(|bytes| {
                     pcx_gfx::load_image_bounded(&bytes, &art.path, MAX_GLUE_ART_RGBA_BYTES)

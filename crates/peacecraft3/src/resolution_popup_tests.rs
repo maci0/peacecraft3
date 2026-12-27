@@ -158,7 +158,7 @@ fn resolution_popup_keeps_source_border_fixed_around_scrollable_rows() {
         assert_eq!(world.get::<ChildOf>(row).unwrap().parent(), scroller);
         assert_eq!(
             world.get::<Name>(row).unwrap().as_str(),
-            format!("{} x {}", 101 + index, 201 + index)
+            format!("{}x{}", 101 + index, 201 + index)
         );
         assert_eq!(world.get::<BackgroundColor>(row).unwrap().0, Color::NONE);
     }

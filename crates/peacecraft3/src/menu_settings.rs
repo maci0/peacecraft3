@@ -1747,7 +1747,7 @@ fn labels(
                         .as_ref()
                         .filter(|offer| offer.size == (w, h))
                         .map(|offer| offer.label.clone())
-                        .unwrap_or_else(|| format!("{w} x {h}"))
+                        .unwrap_or_else(|| format!("{w}x{h}"))
                 })
                 .unwrap_or_default(),
             Widget::Popup { .. } => preview
