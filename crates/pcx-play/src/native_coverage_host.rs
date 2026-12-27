@@ -453,6 +453,7 @@ impl ObjectHost {
             "IsPointBlighted",
             "SetBlight",
             "SetBlightLoc",
+            "SetBlightRect",
             // unit_state_event_host.rs
             "TriggerRegisterUnitStateEvent",
             // unit_visibility_host.rs

@@ -140,7 +140,10 @@ impl ObjectHost {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, Error>> {
-        if !matches!(name, "SetBlight" | "SetBlightLoc" | "IsPointBlighted") {
+        if !matches!(
+            name,
+            "SetBlight" | "SetBlightLoc" | "SetBlightRect" | "IsPointBlighted"
+        ) {
             return None;
         }
         Some((|| {
@@ -173,12 +176,52 @@ impl ObjectHost {
                     .map_err(|error| fail(error.to_string()))?;
                 return Ok(Value::Bool(dynamic || flags & 0x20 != 0));
             }
-            let signature: &[&str] = if name == "SetBlightLoc" {
-                &["player", "location", "real", "boolean"]
-            } else {
-                &["player", "real", "real", "real", "boolean"]
+            let signature: &[&str] = match name {
+                "SetBlightLoc" => &["player", "location", "real", "boolean"],
+                "SetBlightRect" => &["player", "rect", "boolean"],
+                _ => &["player", "real", "real", "real", "boolean"],
             };
             Self::contract(&self.inner, name, signature, "nothing", false, None)?;
+            if name == "SetBlightRect" {
+                let (owner, rect, add) = match args {
+                    [Value::Null, Value::Null | Value::Handle(_), Value::Bool(_)]
+                    | [Value::Handle(_), Value::Null, Value::Bool(_)] => return Ok(Value::Null),
+                    [Value::Handle(owner), Value::Handle(rect), Value::Bool(add)] => {
+                        (*owner, *rect, *add)
+                    }
+                    _ => return Err(self.inner.error(name, Failure::Signature)),
+                };
+                self.player_settings(owner)?;
+                let bounds = self.rectangle_bounds(rect)?;
+                if !add {
+                    return Err(fail("script blight removal is not admitted".into()));
+                }
+                let now = self
+                    .timer_game_time()
+                    .ok_or_else(|| fail("blight clock missing".into()))?;
+                let blight = self
+                    .initial_blight
+                    .as_ref()
+                    .ok_or_else(|| fail("terrain blight state missing".into()))?;
+                let rules = blight
+                    .growth_rules
+                    .as_ref()
+                    .ok_or_else(|| fail("blight image rules missing".into()))?;
+                let patch = crate::terrain_blight::Growth::fixed_rect(
+                    bounds,
+                    blight.growth_origin(),
+                    rules.spacing,
+                    rules.fine_spacing,
+                    now,
+                )
+                .map_err(fail)?;
+                self.initial_blight
+                    .as_mut()
+                    .expect("checked")
+                    .add_script_patch(owner, patch)
+                    .map_err(fail)?;
+                return Ok(Value::Null);
+            }
             let (owner, point, radius, add) = match args {
                 [Value::Handle(owner), location, radius, Value::Bool(add)]
                     if name == "SetBlightLoc" =>

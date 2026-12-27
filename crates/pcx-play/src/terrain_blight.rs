@@ -92,6 +92,7 @@ pub struct Growth {
     target: f64,
     tolerance: f64,
     fixed: bool,
+    rect: Option<[f64; 4]>,
 }
 
 /// Growth parameters from a selected ability and executable.
@@ -140,6 +141,7 @@ impl Growth {
             target: ((f64::from(spec.target) + spacing / 2.0) / spacing).floor() * spacing,
             tolerance: f64::from(spec.tolerance),
             fixed: false,
+            rect: None,
         })
     }
 
@@ -178,6 +180,46 @@ impl Growth {
             target: f64::from(radius),
             tolerance: 0.0,
             fixed: true,
+            rect: None,
+        })
+    }
+
+    /// A script paints an axis-aligned rectangle immediately, without a growth timer.
+    pub fn fixed_rect(
+        bounds: [f32; 4],
+        grid_origin: [f32; 2],
+        spacing: f32,
+        fine_spacing: f32,
+        start: f64,
+    ) -> Result<Self, String> {
+        if bounds
+            .iter()
+            .chain(&grid_origin)
+            .any(|value| !value.is_finite())
+            || !spacing.is_finite()
+            || spacing <= 0.0
+            || !fine_spacing.is_finite()
+            || fine_spacing <= 0.0
+            || !start.is_finite()
+        {
+            return Err("script blight rect needs finite bounds and grid".into());
+        }
+        let min_x = f64::from(bounds[0]).min(f64::from(bounds[2]));
+        let min_y = f64::from(bounds[1]).min(f64::from(bounds[3]));
+        let max_x = f64::from(bounds[0]).max(f64::from(bounds[2]));
+        let max_y = f64::from(bounds[1]).max(f64::from(bounds[3]));
+        Ok(Self {
+            center: [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5],
+            grid_origin: grid_origin.map(f64::from),
+            spacing: f64::from(spacing),
+            fine_spacing: f64::from(fine_spacing),
+            start,
+            interval: 0.0,
+            increment: 0.0,
+            target: 0.0,
+            tolerance: 0.0,
+            fixed: true,
+            rect: Some([min_x, min_y, max_x, max_y]),
         })
     }
 
@@ -192,6 +234,10 @@ impl Growth {
         }
         if now < self.start {
             return Ok(false);
+        }
+        if let Some([min_x, min_y, max_x, max_y]) = self.rect {
+            let (px, py) = (f64::from(point[0]), f64::from(point[1]));
+            return Ok(px >= min_x && px <= max_x && py >= min_y && py <= max_y);
         }
         let radius = if self.fixed {
             self.increment
@@ -474,6 +520,7 @@ impl InitialBlight {
                     && existing.fixed
                     && existing.center == growth.center
                     && existing.increment == growth.increment
+                    && existing.rect == growth.rect
                     && existing.start <= growth.start
             })
         {

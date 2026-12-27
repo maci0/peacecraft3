@@ -22,6 +22,7 @@ native SetUnitPositionLoc takes unit u, location l returns nothing
 native CreateUnitAtLoc takes player id, integer unitid, location whichLocation, real face returns unit
 native CreateBlightedGoldmine takes player id, real x, real y, real face returns unit
 native SetBlight takes player p, real x, real y, real radius, boolean add returns nothing
+native SetBlightRect takes player p, rect r, boolean add returns nothing
 native IsPointBlighted takes real x, real y returns boolean
 constant native IsUnitType takes unit u, unittype t returns boolean
 native ClearSelection takes nothing returns nothing
@@ -555,6 +556,60 @@ fn scripted_blight_paints_the_shared_state_and_refuses_removal() {
         h.native("SetBlight", &remove)
             .unwrap_err()
             .contains("removal")
+    );
+
+    let rect = h
+        .native(
+            "Rect",
+            &[
+                Value::Real(80.0),
+                Value::Real(16.0),
+                Value::Real(112.0),
+                Value::Real(48.0),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        h.native(
+            "SetBlightRect",
+            &[Value::Null, rect.clone(), Value::Bool(true)]
+        )
+        .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.native(
+            "SetBlightRect",
+            &[Value::Handle(owner), Value::Null, Value::Bool(true)]
+        )
+        .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.native("IsPointBlighted", &[Value::Real(96.0), Value::Real(32.0)])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native(
+            "SetBlightRect",
+            &[Value::Handle(owner), rect.clone(), Value::Bool(true)]
+        )
+        .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.native("IsPointBlighted", &[Value::Real(96.0), Value::Real(32.0)])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert!(
+        h.native(
+            "SetBlightRect",
+            &[Value::Handle(owner), rect, Value::Bool(false)]
+        )
+        .unwrap_err()
+        .contains("removal")
     );
 }
 
