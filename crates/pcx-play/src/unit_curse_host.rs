@@ -196,8 +196,10 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn has_any_active(&self) -> bool {
-        !self.slows.is_empty() || !self.polymorphs.is_empty() || !self.conversions.is_empty()
+    pub(super) fn has_active_on(&self, unit: HandleId) -> bool {
+        self.slows.contains_key(&unit)
+            || self.polymorphs.contains_key(&unit)
+            || self.conversions.contains_key(&unit)
     }
 }
 

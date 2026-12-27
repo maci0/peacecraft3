@@ -1539,10 +1539,22 @@ impl ObjectHost {
                         return Err(unimplemented());
                     };
                     if combat.dead || candidate.vitals.is_some_and(|v| v.life <= 0.0) {
-                        return Err(fail(
-                            "corpse candidate present; positive selection is not implemented"
-                                .into(),
-                        ));
+                        // `0xb9651d..0xb96530`: only dead raisable corpses qualify (not
+                        // non-raisable heroes/structures or dying/dissipating/hidden phases).
+                        let eligible = candidate.decay.as_ref().is_none_or(|d| {
+                            d.raises
+                                && matches!(
+                                    d.phase,
+                                    crate::unit_decay::Phase::Flesh
+                                        | crate::unit_decay::Phase::Bone
+                                )
+                        });
+                        if eligible {
+                            return Err(fail(
+                                "corpse candidate present; positive selection is not implemented"
+                                    .into(),
+                            ));
+                        }
                     }
                     if let Some(abilities) = &candidate.abilities {
                         for (ab, rank) in abilities.levels() {
@@ -1605,7 +1617,8 @@ impl ObjectHost {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
-                    if candidate.combat.as_ref().is_some_and(|c| c.dead)
+                    if !candidate.shown
+                        || candidate.combat.as_ref().is_some_and(|c| c.dead)
                         || candidate.vitals.is_some_and(|v| v.life <= 0.0)
                     {
                         continue;
@@ -1627,6 +1640,9 @@ impl ObjectHost {
                     if out_of_scan_range(candidate_id, candidate.position) {
                         continue;
                     }
+                    if self.unit_buffs.has_buff(candidate_id, *b"Bweb") {
+                        continue;
+                    }
                     let movement = crate::playercolor_host::objects::unit_positions::text(
                         &candidate.definition,
                         SlkId::UnitData,
@@ -1642,22 +1658,59 @@ impl ObjectHost {
                 }
             }
             crate::autocast_rules::NegativeFilter::DispellableBuff => {
-                // Both `Aadm` (`0x6d76a0`) and `Asps` (`0xbf9040` -> `0x6d77e0`)
-                // reject non-dispellable aura buffs (`BHad`/`BHab`, etc.).
-                if self.unit_buffs.has_any_non_aura_active()
-                    || self.curses.as_ref().is_some_and(|c| c.has_any_active())
-                    || self.purges.has_any_active()
-                    || !self.unit_expirations.is_empty()
-                {
-                    return Err(fail(
-                        "active buff or timed unit present; positive Abolish Magic selection is not implemented"
-                            .into(),
-                    ));
-                }
-                for (_, candidate) in self.executed_units() {
+                // `Aadm` (`0xb9f8c0` -> `0x6d76a0`) and `Asps` (`0xbf8400` -> `0xbf9040` ->
+                // `0x6d77e0`) filter per candidate within scan range by `ALLIANCE_SHARED_SPELLS`
+                // (`0x69df20`): allies check negative magic buffs, enemies check positive magic
+                // buffs. Both skip auras and timed-life buffs; `Aadm` also requires
+                // `auto_dispellable` and damages summoned units. `Bprg` returns 0 from slot
+                // `+0x1d8` (`0xb9da00`), so `self.purges` is non-magic and never matches.
+                let is_spell_steal = code.as_bytes() == b"Asps";
+                let shared_spells_kind = self
+                    .source_constant_enumerand("ALLIANCE_SHARED_SPELLS", "alliancetype")
+                    .ok();
+                for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if !candidate.shown
+                        || candidate.combat.as_ref().is_some_and(|c| c.dead)
+                        || candidate.vitals.is_some_and(|v| v.life <= 0.0)
+                    {
+                        continue;
+                    }
+                    if out_of_scan_range(candidate_id, candidate.position) {
+                        continue;
+                    }
+                    let shared_spells = candidate.owner == caster.owner
+                        || shared_spells_kind.is_some_and(|kind| {
+                            self.alliance_explicitly_is(
+                                caster.owner,
+                                candidate.owner,
+                                kind,
+                                true,
+                                work,
+                            )
+                        });
+                    let want_positive = !shared_spells;
+                    let want_negative = shared_spells;
+                    if self.unit_buffs.has_dispellable_buff(
+                        candidate_id,
+                        want_positive,
+                        want_negative,
+                        !is_spell_steal,
+                    ) || self
+                        .curses
+                        .as_ref()
+                        .is_some_and(|c| c.has_active_on(candidate_id))
+                        || (!is_spell_steal
+                            && !shared_spells
+                            && self.unit_expirations.contains_key(&candidate_id))
+                    {
+                        return Err(fail(
+                            "active buff or timed unit present; positive Abolish Magic selection is not implemented"
+                                .into(),
+                        ));
+                    }
                     if candidate.illusion.is_some() {
                         return Err(fail(
                             "illusion candidate present; positive Abolish Magic selection is not implemented"
@@ -1702,7 +1755,8 @@ impl ObjectHost {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
-                    if candidate.combat.as_ref().is_some_and(|c| c.dead)
+                    if !candidate.shown
+                        || candidate.combat.as_ref().is_some_and(|c| c.dead)
                         || candidate.vitals.is_some_and(|v| v.life <= 0.0)
                     {
                         continue;
@@ -1722,6 +1776,10 @@ impl ObjectHost {
                                 )
                             }))
                     {
+                        continue;
+                    }
+                    // `0xc99e3f..0xc99e55`: skip targets already carrying `BNpa`.
+                    if self.unit_buffs.has_buff(candidate_id, *b"BNpa") {
                         continue;
                     }
                     return Err(fail(
@@ -1866,6 +1924,17 @@ impl ObjectHost {
         self.begin_synchronous_events_with_result(events, Value::Bool(true))
             .map(Some)
     }
+    #[cfg(test)]
+    pub(crate) fn set_test_decay(
+        &mut self,
+        unit: HandleId,
+        decay: Option<crate::unit_decay::State>,
+    ) {
+        if let Ok(Entry::Unit { record }) = self.inner.entry_mut(unit) {
+            record.decay = decay;
+        }
+    }
+
     pub(crate) fn settle_autocast_event(&mut self, context: Option<(HandleId, u64)>) {
         let Some(context) = context else { return };
         if self.autocast_event_pending(context) {

@@ -240,24 +240,31 @@ that all 23 periodic autocast classes below share outer filter `+0x454`
   - `CAbilityBloodlust` (`Ablo`), `CAbilityFrenzy` (`Afzy`) (`0xbfc6a0`), and
     `CAbilityInnerFire` (`Ainf`, `0xbf1000`): unconditional attack target.
 - **`CorpseTarget`** (`+0x3f8` = `0xb964d0`: requires `[unit+0x164] & 0x100` dead
-  unit or corpse cargo via `0xb980e0`):
-  `CAbilityRaiseDead` (`Arai`), `CAbilityCarrionScarabs` (`AUcb`),
+  unit, excludes `[unit+0x164] & 0x1000`, requires `[unit+0x164] & 0xc00`
+  raisable corpse bits at `0xb9651d..0xb96530`, or corpse cargo via
+  `0xb980e0`): `CAbilityRaiseDead` (`Arai`), `CAbilityCarrionScarabs` (`AUcb`),
   `CAbilityVengeance` (`Avng`).
 - **`AirUnit`** (`CAbilityWeb` `Aweb`/`ACwb`, `+0x3f8` = `0xc19830` requiring
   `CAbilityMove`, `+0x458` = `0xc197f0` calling `0xb9ca70`, `0x6d7e90`, `0x6d7e30`):
   when authored `targs` is air-only (contains `air` and none of `ground`,
-  `self`, `all`, `structure`, `item`, `debris`) and no live unit has
-  `movetp == "fly"`, periodic acquisition cannot select a target.
+  `self`, `all`, `structure`, `item`, `debris`), skips hidden/dead/out-of-range
+  and already-`Bweb` units, and no live unit has `movetp == "fly"`, periodic
+  acquisition cannot select a target.
 - **`DispellableBuff`** (`CAbilityAutoDispelMagic` `Aadm`, `+0x458` = `0xb9f8c0`
-  calling `0xb9ca70`, `0x69df20`, `0x6d76a0`; and `CAbilitySpellSteal` `Asps`,
-  `+0x458` = `0xbf8400` calling `0xb9ca70`, `0xbf9040` -> `0x6d77e0`): when no
-  unit carries any active buff, aura, purge, curse, timed expiration, or
-  illusion state, neither helper can select a target.
+  calling `0xb9ca70`, `0x69df20` `ALLIANCE_SHARED_SPELLS`, and `0x6d76a0` with
+  `physical=0, magic=1, timed_life=0, aura=0, auto_dispel=1,
+  remove_positive=!shared, remove_negative=shared`; and `CAbilitySpellSteal`
+  `Asps`, `+0x458` = `0xbf8400` calling `0xb9ca70`, `0xbf9040` -> `0x6d77e0`
+  with `arg10=0 (no physical), arg14=1 (magic), arg18=0 (no timed_life),
+  vt+0x33c() != 0 (no aura), vt+0x340(caster) != 0` and polarity by
+  `is_enemy`/`shared_spells`): evaluated per shown, living candidate inside
+  scan range. `Bprg` slot `+0x1d8` (`0xb9da00`) returns `0` (non-magic), so
+  active Purge buffs do not match either filter.
 - **`ParasiteTarget`** (`CAbilityParasite` `ANpa`, `+0x3f8` = `0xc99e70`
   rejecting `[target+0x454] & 4` with `0x9f`, `+0x458` = `0xc99e20` calling
-  `0xb9ca70`, `0x6d6570('BNpa')`, `0xbb8630`): combined with scan range and
-  `targs` enemy-only alliance checks, no candidate qualifies when no eligible
-  enemy is in range.
+  `0xb9ca70`, `0x6d6570('BNpa')` at `0xc99e3f..0xc99e55`, `0xbb8630`): skips
+  hidden, dead, out-of-range, non-enemy (when `targs` is enemy-only), and
+  already-`BNpa` units.
 
 `NegativeFilter::read` in `autocast_rules.rs` decodes these eight shapes from
 the client binary, and `advance_autocast` in `autocast_host.rs` atomically

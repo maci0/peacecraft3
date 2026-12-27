@@ -1099,7 +1099,7 @@ set B=CreateUnit(Player(5),'u001',120.,16.,0.)
 endfunction
 "#;
     let extra = format!(
-        "{}\n{}{DECLARATIONS}\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
+        "{}\n{}{DECLARATIONS}\nnative SetUnitPosition takes unit u, real x, real y returns nothing\nnative ShowUnit takes unit u, boolean shown returns nothing\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
         enumeration::TRIGGERS,
         super::super::activity::ORDERS
     );
@@ -1276,6 +1276,69 @@ fn corpse_target_filter_retries_while_all_alive_and_refuses_once_dead() {
         .native("KillUnit", &[Value::Handle(b)])
         .unwrap();
     let err = advance(&mut vm, first + 3.0).unwrap_err();
+    assert!(err.contains("corpse candidate present"), "{err}");
+}
+
+#[test]
+fn corpse_target_filter_skips_non_raisable_and_dying_dead_units() {
+    let (mut vm, _, b) =
+        open_autocast_combat_vm(crate::autocast_rules::NegativeFilter::CorpseTarget, None);
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    vm.host()
+        .inner
+        .native("KillUnit", &[Value::Handle(b)])
+        .unwrap();
+    vm.host().inner.set_test_decay(
+        b,
+        Some(crate::unit_decay::State {
+            kind: crate::unit_decay::Kind::Hero,
+            death: 1.0,
+            raises: false,
+            decays: false,
+            phase: crate::unit_decay::Phase::Bone,
+            deadline: None,
+            remaining: 0.0,
+            suspended: false,
+        }),
+    );
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    vm.host().inner.set_test_decay(
+        b,
+        Some(crate::unit_decay::State {
+            kind: crate::unit_decay::Kind::Unit,
+            death: 1.0,
+            raises: true,
+            decays: true,
+            phase: crate::unit_decay::Phase::Dying,
+            deadline: None,
+            remaining: 1.0,
+            suspended: false,
+        }),
+    );
+    advance(&mut vm, first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+    vm.host().inner.set_test_decay(
+        b,
+        Some(crate::unit_decay::State {
+            kind: crate::unit_decay::Kind::Unit,
+            death: 1.0,
+            raises: true,
+            decays: true,
+            phase: crate::unit_decay::Phase::Flesh,
+            deadline: None,
+            remaining: 1.0,
+            suspended: false,
+        }),
+    );
+    let err = advance(&mut vm, first + 6.0).unwrap_err();
     assert!(err.contains("corpse candidate present"), "{err}");
 }
 
@@ -1821,6 +1884,258 @@ fn parasite_target_filter_skips_same_owner_and_out_of_range_and_refuses_in_range
 }
 
 #[test]
+fn dispellable_buff_filter_respects_range_polarity_magic_and_auto_dispel() {
+    // `targs = Some(...)` enables `Rng1 = 50`; `b` at x=120 is out of scan range of `a` at x=16.
+    let (mut vm, a, b) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::DispellableBuff,
+        None,
+        Some("air,ground,friend,enemy,neutral"),
+        "foot",
+    );
+    let pos_magic = crate::playercolor_host::BuffTraits {
+        positive: true,
+        magic: true,
+        magic_decoded: true,
+        auto_dispellable: true,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    let neg_magic = crate::playercolor_host::BuffTraits {
+        negative: true,
+        magic: true,
+        magic_decoded: true,
+        auto_dispellable: true,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    let non_magic = crate::playercolor_host::BuffTraits {
+        positive: true,
+        magic: false,
+        magic_decoded: true,
+        auto_dispellable: true,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    let non_auto = crate::playercolor_host::BuffTraits {
+        positive: true,
+        magic: true,
+        magic_decoded: true,
+        auto_dispellable: false,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    // Disable `b`'s autocast so we test `a`'s perspective exclusively.
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    // Out-of-range enemy with positive magic auto-dispellable buff retries.
+    vm.host()
+        .inner
+        .attach_unit_buff(
+            b,
+            crate::playercolor_host::ActiveBuff::new(*b"Bblo", pos_magic),
+        )
+        .unwrap();
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    // Same-owner `a` carrying positive magic buff (`Bblo`) is skipped (ally checks negative only).
+    vm.host()
+        .inner
+        .attach_unit_buff(
+            a,
+            crate::playercolor_host::ActiveBuff::new(*b"Bblo", pos_magic),
+        )
+        .unwrap();
+    advance(&mut vm, first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+    // Bring `b` into scan range (x=40 -> distance 24 <= 55).
+    vm.host()
+        .inner
+        .native(
+            "SetUnitPosition",
+            &[Value::Handle(b), Value::Real(40.0), Value::Real(16.0)],
+        )
+        .unwrap();
+    assert!(vm.host().inner.detach_unit_buff(b, *b"Bblo"));
+    // Non-magic positive buff (`Bprg`), non-auto-dispellable positive buff (for Aadm/X001),
+    // and negative magic buff on non-shared enemy all retry.
+    vm.host()
+        .inner
+        .attach_unit_buff(
+            b,
+            crate::playercolor_host::ActiveBuff::new(*b"Bprg", non_magic),
+        )
+        .unwrap();
+    vm.host()
+        .inner
+        .attach_unit_buff(
+            b,
+            crate::playercolor_host::ActiveBuff::new(*b"Binf", non_auto),
+        )
+        .unwrap();
+    vm.host()
+        .inner
+        .attach_unit_buff(
+            b,
+            crate::playercolor_host::ActiveBuff::new(*b"Bslo", neg_magic),
+        )
+        .unwrap();
+    advance(&mut vm, first + 6.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 20.0),
+        Some(first + 9.0)
+    );
+    // Positive auto-dispellable magic buff on in-range enemy refuses.
+    vm.host()
+        .inner
+        .attach_unit_buff(
+            b,
+            crate::playercolor_host::ActiveBuff::new(*b"Bblo", pos_magic),
+        )
+        .unwrap();
+    let err = advance(&mut vm, first + 9.0).unwrap_err();
+    assert!(err.contains("active buff or timed unit present"), "{err}");
+    // Detaching `Bblo` and placing negative magic buff on same-owner `a` refuses.
+    assert!(vm.host().inner.detach_unit_buff(b, *b"Bblo"));
+    vm.host()
+        .inner
+        .attach_unit_buff(
+            a,
+            crate::playercolor_host::ActiveBuff::new(*b"Bslo", neg_magic),
+        )
+        .unwrap();
+    let err = advance(&mut vm, first + 9.0).unwrap_err();
+    assert!(err.contains("active buff or timed unit present"), "{err}");
+}
+
+#[test]
+fn air_unit_filter_skips_already_webbed_and_hidden_flyers() {
+    let (mut vm, _, b) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::AirUnit,
+        None,
+        Some("air,enemy,neutral,organic"),
+        "fly",
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    vm.host()
+        .inner
+        .native(
+            "SetUnitPosition",
+            &[Value::Handle(b), Value::Real(40.0), Value::Real(16.0)],
+        )
+        .unwrap();
+    let web = crate::playercolor_host::BuffTraits {
+        negative: true,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    vm.host()
+        .inner
+        .attach_unit_buff(b, crate::playercolor_host::ActiveBuff::new(*b"Bweb", web))
+        .unwrap();
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    // Removing `Bweb` makes in-range enemy flyer `b` qualify again.
+    assert!(vm.host().inner.detach_unit_buff(b, *b"Bweb"));
+    let err = advance(&mut vm, first + 3.0).unwrap_err();
+    assert!(err.contains("air candidate present"), "{err}");
+    // Hiding `b` skips it again.
+    vm.host()
+        .inner
+        .native("ShowUnit", &[Value::Handle(b), Value::Bool(false)])
+        .unwrap();
+    advance(&mut vm, first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+}
+
+#[test]
+fn parasite_target_filter_skips_hidden_and_already_parasited_targets() {
+    let (mut vm, _, b) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::ParasiteTarget,
+        None,
+        Some("air,ground,enemy,neutral,organic"),
+        "foot",
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    vm.host()
+        .inner
+        .native(
+            "SetUnitPosition",
+            &[Value::Handle(b), Value::Real(40.0), Value::Real(16.0)],
+        )
+        .unwrap();
+    let para = crate::playercolor_host::BuffTraits {
+        negative: true,
+        ..crate::playercolor_host::BuffTraits::default()
+    };
+    vm.host()
+        .inner
+        .attach_unit_buff(b, crate::playercolor_host::ActiveBuff::new(*b"BNpa", para))
+        .unwrap();
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    // Hiding `b` without `BNpa` also retries.
+    assert!(vm.host().inner.detach_unit_buff(b, *b"BNpa"));
+    vm.host()
+        .inner
+        .native("ShowUnit", &[Value::Handle(b), Value::Bool(false)])
+        .unwrap();
+    advance(&mut vm, first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+    // Showing unparasited in-range enemy `b` refuses.
+    vm.host()
+        .inner
+        .native("ShowUnit", &[Value::Handle(b), Value::Bool(true)])
+        .unwrap();
+    let err = advance(&mut vm, first + 6.0).unwrap_err();
+    assert!(err.contains("parasite candidate present"), "{err}");
+}
+
+#[test]
 fn heal_autocast_prefers_lowest_ratio_in_range_debits_mana_and_rearms_padded_cooldown() {
     let mut fields = armed("64", "normal");
     fields.push(column(
@@ -1960,7 +2275,7 @@ set OutOfRange=CreateUnit(Player(4),'u001',120.,16.,0.)
 endfunction
 "#;
     let extra = format!(
-        "{}\n{}{DECLARATIONS}\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
+        "{}\n{}{DECLARATIONS}\nnative SetUnitPosition takes unit u, real x, real y returns nothing\nnative ShowUnit takes unit u, boolean shown returns nothing\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
         enumeration::TRIGGERS,
         super::super::activity::ORDERS
     );
@@ -2231,7 +2546,7 @@ set B=CreateUnit(Player(5),'u001',60.,16.,0.)
 endfunction
 "#;
     let extra = format!(
-        "{}\n{}{DECLARATIONS}\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
+        "{}\n{}{DECLARATIONS}\nnative SetUnitPosition takes unit u, real x, real y returns nothing\nnative ShowUnit takes unit u, boolean shown returns nothing\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
         enumeration::TRIGGERS,
         super::super::activity::ORDERS
     );

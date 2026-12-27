@@ -150,11 +150,31 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn has_any_non_aura_active(&self) -> bool {
-        self.active
-            .values()
-            .flat_map(|buffs| buffs.iter())
-            .any(|buff| !buff.traits.aura)
+    /// Checks whether `unit` carries a non-aura, non-timed-life buff matching `0x6d76a0`
+    /// (`Aadm`) or `0x6d77e0` (`Asps`). Undecoded magic bits stay conservatively matched
+    /// because the base buff class slot `+0x1d8` returns 1.
+    pub(super) fn has_dispellable_buff(
+        &self,
+        unit: HandleId,
+        want_positive: bool,
+        want_negative: bool,
+        require_auto_dispel: bool,
+    ) -> bool {
+        self.active.get(&unit).is_some_and(|buffs| {
+            buffs.iter().any(|buff| {
+                let t = buff.traits;
+                if t.aura || t.timed_life {
+                    return false;
+                }
+                if t.magic_decoded && !t.magic {
+                    return false;
+                }
+                if require_auto_dispel && !t.auto_dispellable {
+                    return false;
+                }
+                (want_positive && t.positive) || (want_negative && t.negative)
+            })
+        })
     }
 
     pub(super) fn has_buff(&self, unit: HandleId, rawcode: [u8; 4]) -> bool {
