@@ -287,8 +287,10 @@ impl ObjectHost {
             // startup_clock_host.rs
             "GetFloatGameState",
             // startup_settings_host.rs
+            "EnableMinimapFilterButtons",
             "FogEnable",
             "FogMaskEnable",
+            "GetCreepCampFilterState",
             "GetDefaultDifficulty",
             "GetGameDifficulty",
             "GetGameSpeed",
@@ -296,6 +298,7 @@ impl ObjectHost {
             "IsFogMaskEnabled",
             "SetCampaignMenuRace",
             "SetCampaignMenuRaceEx",
+            "SetCreepCampFilterState",
             "SetDefaultDifficulty",
             "SetGameDifficulty",
             "SetGameSpeed",

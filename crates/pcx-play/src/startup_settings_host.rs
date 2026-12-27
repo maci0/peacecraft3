@@ -411,6 +411,8 @@ impl ObjectHost {
             self.campaign_menu_race = Some(race);
             // Legacy `SetCampaignMenuRace` (0x47e490) disables the ally and creep buttons.
             self.minimap_filters_disabled = true;
+            self.minimap_ally_button_enabled = Some(false);
+            self.minimap_creep_button_enabled = Some(false);
             return Ok(Value::Null);
         }
         Err(fail(Failure::SettingsState(
@@ -445,6 +447,8 @@ impl ObjectHost {
         self.campaign_menu_index = Some(*index);
         // Legacy `SetCampaignMenuRaceEx` (0x4a7440 -> 0x47e490) disables the ally and creep buttons.
         self.minimap_filters_disabled = true;
+        self.minimap_ally_button_enabled = Some(false);
+        self.minimap_creep_button_enabled = Some(false);
         Ok(Value::Null)
     }
 
@@ -462,6 +466,63 @@ impl ObjectHost {
     pub fn minimap_filters_disabled(&self) -> bool {
         self.minimap_filters_disabled
     }
+    /// Explicit enabled override for the minimap ally button (`0x48fc90` / `0x47e490`).
+    pub fn minimap_ally_button_enabled(&self) -> Option<bool> {
+        self.minimap_ally_button_enabled
+    }
+    /// Explicit enabled override for the minimap creep button (`0x48fc90` / `0x47e490`).
+    pub fn minimap_creep_button_enabled(&self) -> Option<bool> {
+        self.minimap_creep_button_enabled
+    }
+    /// Last value written by `SetCreepCampFilterState` (`0x4a79a0`, option `0x39`).
+    pub fn creep_camp_filter(&self) -> Option<bool> {
+        self.creep_camp_filter
+    }
+    fn minimap_filter_native(&mut self, name: &str, args: &[Value]) -> Result<Value, Error> {
+        match name {
+            "EnableMinimapFilterButtons" => {
+                Self::contract(
+                    &self.inner,
+                    name,
+                    &["boolean", "boolean"],
+                    "nothing",
+                    false,
+                    None,
+                )?;
+                let [Value::Bool(enable_ally), Value::Bool(enable_creep)] = args else {
+                    return Err(self.inner.error(
+                        name,
+                        Failure::SettingsState("expected two boolean filter flags"),
+                    ));
+                };
+                self.minimap_ally_button_enabled = Some(*enable_ally);
+                self.minimap_creep_button_enabled = Some(*enable_creep);
+                Ok(Value::Null)
+            }
+            "SetCreepCampFilterState" => {
+                Self::contract(&self.inner, name, &["boolean"], "nothing", false, None)?;
+                let [Value::Bool(show)] = args else {
+                    return Err(self.inner.error(
+                        name,
+                        Failure::SettingsState("expected boolean creep filter state"),
+                    ));
+                };
+                self.creep_camp_filter = Some(*show);
+                Ok(Value::Null)
+            }
+            "GetCreepCampFilterState" => {
+                Self::contract(&self.inner, name, &[], "boolean", false, None)?;
+                if !args.is_empty() {
+                    return Err(self
+                        .inner
+                        .error(name, Failure::SettingsState("expected no arguments")));
+                }
+                // `OPTION_TABLE[0x39]` (`creepFilter`) defaults to `'1'` in 1.29.2.9231.
+                Ok(Value::Bool(self.creep_camp_filter.unwrap_or(true)))
+            }
+            _ => unreachable!("guarded by caller"),
+        }
+    }
     pub(super) fn startup_settings_native(
         &mut self,
         name: &str,
@@ -473,6 +534,12 @@ impl ObjectHost {
                 "SetCampaignMenuRaceEx" => return Some(self.extended_campaign_menu_native(args)),
                 _ => {}
             }
+        }
+        if matches!(
+            name,
+            "EnableMinimapFilterButtons" | "SetCreepCampFilterState" | "GetCreepCampFilterState"
+        ) {
+            return Some(self.minimap_filter_native(name, args));
         }
         if matches!(name, "GetGameDifficulty" | "SetGameDifficulty") {
             self.game_difficulty?;

@@ -357,3 +357,54 @@ fn extended_campaign_selection_is_checked_and_keeps_the_source_index_verbatim() 
     );
     assert_eq!(h.take_campaign_menu_index(), None);
 }
+
+#[test]
+fn minimap_filter_buttons_and_creep_state_follow_native_contracts() {
+    let c = format!(
+        "{}\nnative EnableMinimapFilterButtons takes boolean enableAlly, boolean enableCreep returns nothing\nnative SetCreepCampFilterState takes boolean show returns nothing\nnative GetCreepCampFilterState takes nothing returns boolean\n",
+        common()
+    );
+    let (mut h, _ctx) = object(&c, "// map", true);
+    assert_eq!(h.minimap_ally_button_enabled(), None);
+    assert_eq!(h.minimap_creep_button_enabled(), None);
+    assert_eq!(h.creep_camp_filter(), None);
+    assert_eq!(
+        h.native("GetCreepCampFilterState", &[]).unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        h.native(
+            "EnableMinimapFilterButtons",
+            &[Value::Bool(false), Value::Bool(true)]
+        )
+        .unwrap(),
+        Value::Null
+    );
+    assert_eq!(h.minimap_ally_button_enabled(), Some(false));
+    assert_eq!(h.minimap_creep_button_enabled(), Some(true));
+    assert_eq!(h.creep_camp_filter(), None);
+    assert_eq!(
+        h.native("SetCreepCampFilterState", &[Value::Bool(false)])
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(h.creep_camp_filter(), Some(false));
+    assert_eq!(
+        h.native("GetCreepCampFilterState", &[]).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(h.minimap_ally_button_enabled(), Some(false));
+    assert_eq!(h.minimap_creep_button_enabled(), Some(true));
+    assert!(
+        h.native("EnableMinimapFilterButtons", &[Value::Bool(true)])
+            .is_err()
+    );
+    assert!(
+        h.native("SetCreepCampFilterState", &[Value::Int(0)])
+            .is_err()
+    );
+    assert!(
+        h.native("GetCreepCampFilterState", &[Value::Bool(true)])
+            .is_err()
+    );
+}

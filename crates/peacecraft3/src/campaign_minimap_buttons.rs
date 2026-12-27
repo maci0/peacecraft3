@@ -70,10 +70,22 @@ impl Filters {
             }
         }
     }
+    /// `0x4a79a0` (`SetCreepCampFilterState`) updates option `0x39` (`creepFilter`).
+    fn set_creep_filter(&mut self, rules: &Rules, show: bool) {
+        for (button, value) in rules.buttons.iter().zip(&mut self.0) {
+            if button.control == Control::Creep {
+                *value = u8::from(show);
+            }
+        }
+    }
 }
 
-fn button_disabled(control: Control, filters_disabled: bool) -> bool {
-    filters_disabled && matches!(control, Control::Ally | Control::Creep)
+fn button_disabled(control: Control, disabled: [bool; 2]) -> bool {
+    match control {
+        Control::Ally => disabled[0],
+        Control::Creep => disabled[1],
+        Control::Signal | Control::Terrain | Control::Formation => false,
+    }
 }
 
 struct Tip {
@@ -119,7 +131,9 @@ pub(crate) struct MinimapButtons {
     witness: Option<Weak<()>>,
     source: Option<Source>,
     filters: Option<Filters>,
-    filters_disabled: bool,
+    cleared_campaign_ally: bool,
+    seen_creep_filter: Option<bool>,
+    disabled_buttons: [bool; 2],
     attempted: bool,
     root: Option<Entity>,
     parent: Option<Entity>,
@@ -421,13 +435,26 @@ fn project(
         return;
     }
     let filters_disabled = host.objects().minimap_filters_disabled();
-    if filters_disabled && !state.filters_disabled {
-        state.filters_disabled = true;
+    if filters_disabled && !state.cleared_campaign_ally {
+        state.cleared_campaign_ally = true;
         let state = &mut *state;
         if let (Some(source), Some(filters)) = (&state.source, &mut state.filters) {
             filters.disable_campaign_filters(&source.rules);
         }
     }
+    if let Some(show) = host.objects().creep_camp_filter()
+        && state.seen_creep_filter != Some(show)
+    {
+        state.seen_creep_filter = Some(show);
+        let state = &mut *state;
+        if let (Some(source), Some(filters)) = (&state.source, &mut state.filters) {
+            filters.set_creep_filter(&source.rules, show);
+        }
+    }
+    state.disabled_buttons = [
+        host.objects().minimap_ally_button_enabled() == Some(false),
+        host.objects().minimap_creep_button_enabled() == Some(false),
+    ];
     let Some(source) = state.source.as_ref() else {
         return;
     };
@@ -455,7 +482,7 @@ fn project(
             source,
             &witness,
             state.filters.as_ref(),
-            state.filters_disabled,
+            state.disabled_buttons,
         );
         if let Some(old) = state.root {
             commands.entity(old).try_despawn();
@@ -522,7 +549,7 @@ fn mount(
     source: &Source,
     witness: &Weak<()>,
     filters: Option<&Filters>,
-    filters_disabled: bool,
+    disabled_buttons: [bool; 2],
 ) -> (Entity, Vec<Entity>, Entity, Entity) {
     let viewport = source.rules.viewport;
     let root = commands
@@ -539,7 +566,7 @@ fn mount(
         let value = filters
             .and_then(|f| f.0.get(index).copied())
             .unwrap_or(spec.initial);
-        let disabled = button_disabled(spec.control, filters_disabled);
+        let disabled = button_disabled(spec.control, disabled_buttons);
         let state_slot = if disabled { 2 } else { 0 };
         let mut button = commands.spawn((
             viewport_node(art.rect, viewport),
@@ -710,7 +737,7 @@ fn show_state(
         let Some(pair) = states.get(usize::from(*value)) else {
             continue;
         };
-        let want_disabled = button_disabled(spec.control, state.filters_disabled);
+        let want_disabled = button_disabled(spec.control, state.disabled_buttons);
         if want_disabled && !is_disabled {
             commands
                 .entity(entity)
@@ -874,13 +901,19 @@ mod tests {
         assert_eq!(filters.0, [0, 1, 1, 1]);
         filters.disable_campaign_filters(&rules);
         assert_eq!(filters.0, [0, 1, 0, 1]);
-        assert!(!button_disabled(Control::Signal, true));
-        assert!(!button_disabled(Control::Terrain, true));
-        assert!(button_disabled(Control::Ally, true));
-        assert!(button_disabled(Control::Creep, true));
-        assert!(!button_disabled(Control::Formation, true));
-        assert!(!button_disabled(Control::Ally, false));
-        assert!(!button_disabled(Control::Creep, false));
+        filters.set_creep_filter(&rules, false);
+        assert_eq!(filters.0, [0, 1, 0, 0]);
+        filters.set_creep_filter(&rules, true);
+        assert_eq!(filters.0, [0, 1, 0, 1]);
+        assert!(!button_disabled(Control::Signal, [true, true]));
+        assert!(!button_disabled(Control::Terrain, [true, true]));
+        assert!(button_disabled(Control::Ally, [true, false]));
+        assert!(!button_disabled(Control::Creep, [true, false]));
+        assert!(!button_disabled(Control::Ally, [false, true]));
+        assert!(button_disabled(Control::Creep, [false, true]));
+        assert!(!button_disabled(Control::Formation, [true, true]));
+        assert!(!button_disabled(Control::Ally, [false, false]));
+        assert!(!button_disabled(Control::Creep, [false, false]));
     }
 
     #[cfg(all(feature = "test-fixtures", not(target_arch = "wasm32")))]
@@ -938,7 +971,7 @@ mod tests {
                 assert!(!tooltip.name.is_empty() && !tooltip.ubertip.is_empty());
                 let spec =
                     &source.rules.buttons[app.world().get::<FilterButton>(*entity).unwrap().index];
-                let disabled = button_disabled(spec.control, state.filters_disabled);
+                let disabled = button_disabled(spec.control, state.disabled_buttons);
                 let value = if disabled && spec.control == Control::Ally {
                     0
                 } else {
