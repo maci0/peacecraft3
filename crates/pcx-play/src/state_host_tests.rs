@@ -52,6 +52,7 @@ native VolumeGroupSetVolume takes volumegroup g, real s returns nothing
 native VolumeGroupReset takes nothing returns nothing
 native AddIndicator takes widget w, integer r, integer g, integer b, integer a returns nothing
 native PingMinimap takes real x, real y, real d returns nothing
+native PingMinimapEx takes real x, real y, real d, integer r, integer g, integer b, boolean extra returns nothing
 native SetCinematicScene takes integer portrait, playercolor color, string speaker, string text, real a, real b returns nothing
 native EndCinematicScene takes nothing returns nothing
 native CreateCameraSetup takes nothing returns camerasetup
@@ -235,6 +236,28 @@ fn presentation_records_keep_executed_arguments_for_their_consumers() {
     }
     let pings: Vec<f32> = h.minimap_pings().iter().map(|p| p.x).collect();
     assert_eq!(pings, [2.0, 3.0], "bounded to the newest two");
+    assert!(
+        h.minimap_pings()
+            .iter()
+            .all(|p| p.color.is_none() && !p.extra_effects)
+    );
+    h.native(
+        "PingMinimapEx",
+        &[
+            Value::Real(4.0),
+            Value::Real(-5.0),
+            Value::Real(2.5),
+            Value::Int(0x1ff),
+            Value::Int(128),
+            Value::Int(-1),
+            Value::Bool(true),
+        ],
+    )
+    .unwrap();
+    let last = *h.minimap_pings().last().unwrap();
+    assert_eq!((last.x, last.y, last.duration), (4.0, -5.0, 2.5));
+    assert_eq!(last.color, Some([0xff, 128, 0xff]));
+    assert!(last.extra_effects);
     h.native(
         "AddIndicator",
         &[

@@ -1,7 +1,7 @@
 //! Executed widget indicator flashes (`AddIndicator`, `UnitAddIndicator`) and
-//! minimap pings (`PingMinimap`) for the renderer: target or point, authored
-//! color/duration and game time. Flash duration and blending are unqualified;
-//! nothing here draws.
+//! minimap pings (`PingMinimap`, `PingMinimapEx`) for the renderer: target or
+//! point, authored color/duration and game time. Flash duration and blending
+//! are unqualified; nothing here draws.
 use super::{Error, Failure, ObjectHost};
 use pcx_script::{HandleId, Value};
 
@@ -14,6 +14,7 @@ pub struct Indicator {
 
 const NATIVES: [(&str, &str); 2] = [("AddIndicator", "widget"), ("UnitAddIndicator", "unit")];
 const PING: &str = "PingMinimap";
+const PING_EX: &str = "PingMinimapEx";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MinimapPing {
@@ -21,6 +22,9 @@ pub struct MinimapPing {
     pub y: f32,
     pub duration: f32,
     pub at: f64,
+    /// Optional RGB tint from `PingMinimapEx` (low byte of each integer, `0x4a3fe0`).
+    pub color: Option<[u8; 3]>,
+    pub extra_effects: bool,
 }
 
 impl ObjectHost {
@@ -44,6 +48,19 @@ impl ObjectHost {
                 &self.inner,
                 PING,
                 &["real", "real", "real"],
+                "nothing",
+                false,
+                None,
+                false,
+            )?;
+        }
+        if self.inner.program.natives().get(PING_EX).is_some() {
+            Self::contract_in(
+                &self.inner,
+                PING_EX,
+                &[
+                    "real", "real", "real", "integer", "integer", "integer", "boolean",
+                ],
                 "nothing",
                 false,
                 None,
@@ -84,7 +101,49 @@ impl ObjectHost {
                 self.pings.remove(0);
             }
             let at = self.timer_game_time().unwrap_or(0.0);
-            self.pings.push(MinimapPing { x, y, duration, at });
+            self.pings.push(MinimapPing {
+                x,
+                y,
+                duration,
+                at,
+                color: None,
+                extra_effects: false,
+            });
+            return Some(Ok(Value::Null));
+        }
+        if name == PING_EX {
+            self.inner.program.natives().get(name)?;
+            let [
+                x_val,
+                y_val,
+                duration_val,
+                Value::Int(r),
+                Value::Int(g),
+                Value::Int(b),
+                Value::Bool(extra_effects),
+            ] = args
+            else {
+                return Some(Err(self.inner.error(name, Failure::Signature)));
+            };
+            let (Some(x), Some(y), Some(duration)) =
+                (x_val.as_real(), y_val.as_real(), duration_val.as_real())
+            else {
+                return Some(Err(self.inner.error(name, Failure::Signature)));
+            };
+            if self.pings.len() >= max {
+                self.pings.remove(0);
+            }
+            let at = self.timer_game_time().unwrap_or(0.0);
+            // Matches `0x4a4009..0x4a403b`: low byte (`movzx`) of each color component.
+            let color = Some([r.to_le_bytes()[0], g.to_le_bytes()[0], b.to_le_bytes()[0]]);
+            self.pings.push(MinimapPing {
+                x,
+                y,
+                duration,
+                at,
+                color,
+                extra_effects: *extra_effects,
+            });
             return Some(Ok(Value::Null));
         }
         if !NATIVES.iter().any(|&(n, _)| n == name) {
