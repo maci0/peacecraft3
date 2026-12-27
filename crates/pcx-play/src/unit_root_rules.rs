@@ -38,6 +38,9 @@ pub struct Rules {
     pub origin: AssetIdentity,
     pub image_sha256: Sha256Digest,
     pub class: Class,
+    /// `Misc/RootAngle` truncated modulo 360 (`0xb8f498..0xb8f4b3`), applied with `snap = 0`
+    /// when `CAbilityRoot` attaches on unit creation. `None` when no profiles were supplied.
+    pub root_angle_deg: Option<f32>,
 }
 fn word(b: &[u8], at: usize) -> Result<u32, String> {
     b.get(at..at + 4)
@@ -170,7 +173,25 @@ impl Rules {
                 unroot,
                 rooted_state_bit,
             },
+            root_angle_deg: None,
         })
+    }
+
+    /// Attach `Misc/RootAngle` from the admitted profile stack, truncated modulo 360 to match
+    /// `0xb8f498..0xb8f4b3` (`CAbilityRoot` attach).
+    pub fn with_root_profiles(
+        mut self,
+        profiles: &[(&str, &[u8])],
+        max_bytes: usize,
+    ) -> Result<Self, String> {
+        let ([angle], _) =
+            pcx_objects::editor::misc::misc_scalars(profiles, ["RootAngle"], max_bytes)?;
+        let angle = angle.ok_or("missing Misc/RootAngle")?;
+        if !angle.is_finite() || angle <= i32::MIN as f32 || angle >= i32::MAX as f32 {
+            return Err("Misc/RootAngle is not a representable angle".into());
+        }
+        self.root_angle_deg = Some(((angle as i32) % 360) as f32);
+        Ok(self)
     }
 }
 

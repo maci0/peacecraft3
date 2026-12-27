@@ -530,11 +530,22 @@ pub fn prepare(
         camera_origin,
         progression,
     )?;
+    let stock_root_misc = reader
+        .resolve_bounded("Units/MiscData.txt", 4 << 20)
+        .map_err(|e| e.to_string())?;
+    let (stock_root_label, _) = campaign_assets::identity(&stock_root_misc, edition, 16 << 10)?;
+    let mut root_profiles = vec![(stock_root_label.as_str(), stock_root_misc.bytes.as_slice())];
+    if let Some(bytes) = &map_misc {
+        root_profiles.push((map_sources.map_label.as_str(), bytes.as_slice()));
+    }
     source.hero = source
         .hero
         .with_autocast(crate::autocast_rules::Rules::read(image, client.clone()))
         .with_morph(crate::unit_morph_rules::Rules::read(image, client.clone()))
-        .with_root(crate::unit_root_rules::Rules::read(image, client.clone()));
+        .with_root(
+            crate::unit_root_rules::Rules::read(image, client.clone())
+                .and_then(|rules| rules.with_root_profiles(&root_profiles, 8 << 20)),
+        );
     source.hero = source.hero.with_mirror_image(
         crate::mirror_image_rules::Rules::read(image, client.clone())
             .and_then(|rules| rules.with_random(&source.random)),

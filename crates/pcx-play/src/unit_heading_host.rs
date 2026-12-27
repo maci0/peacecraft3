@@ -211,6 +211,32 @@ impl ObjectHost {
         Ok(Some(current))
     }
 
+    /// Update a heading's logical angle in degrees without snapping visual orientation (`snap=0`,
+    /// matching `0x7fe7c0(&rad, 0)` used by `CAbilityRoot` attach `0xb8f470`).
+    pub(crate) fn apply_native_logical_heading(
+        &self,
+        heading: &mut Heading,
+        degrees: f32,
+    ) -> Result<(), String> {
+        let rules = self
+            .unit_activity
+            .as_ref()
+            .and_then(|s| s.rules.heading_rules())
+            .ok_or("heading source missing")?;
+        let profile = rules.profile.as_ref().ok_or("heading profile missing")?;
+        if !degrees.is_finite() {
+            return Err("finite logical heading required".into());
+        }
+        let numeric = self
+            .numeric
+            .as_ref()
+            .ok_or("heading numeric source missing")?;
+        heading.state.logical = rules
+            .normalize(numeric, profile.radians(degrees)?)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub(super) fn prepare_native_timed_facing(
         &self,
         unit: HandleId,

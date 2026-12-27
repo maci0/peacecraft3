@@ -480,6 +480,7 @@ fn prepared_host(abilities: &str, cast: &str, duration: &str, first_attack: bool
             unroot: registry.id("unroot").unwrap(),
             rooted_state_bit: 1 << 27,
         },
+        root_angle_deg: None,
     };
     let rules = rules.with_morph(Ok(morph)).with_root(Ok(root));
     let mut fields = hero_fields("STR");

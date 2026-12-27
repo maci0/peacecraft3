@@ -61,7 +61,14 @@ Observed:
   unrooting enables the `DataB` slots and disables the rest. `0xb1fcb0`/`0xb1fc20` also refresh the
   command card (`0x46e070`).
 - Creation (observed): `0xb8d9f0` (class vtable `+0x80`, called by the add-by-alias routine
-  `0x6d8e77`) runs `0xb8f470`, which calls `0xb8ed70(1)` and then sets unit bit `0x8000000`.
+  `0x6d8e77`) runs `0xb8f470` (`0xb8db6f`, its sole caller). Before applying the weapon mask,
+  `0xb8f488..0xb8f4df` reads `Misc/RootAngle` (`Units\MiscData.txt` `RootAngle=250`,
+  shipped-byte), truncates (`0x9a07b0`), takes `% 360` (`idiv 0x168`), converts to `f32`
+  (`0x9a1620`), multiplies by `0x10db0f8` (degrees to radians), and calls `0x7fe7c0(&rad, 0)`
+  (`snap = 0`): the logical heading moves to `RootAngle` while the visual heading starts at the
+  authored facing and converges via `0x8b0900` (observed on `NightElf01` `etol@p1[6]`, created at
+  `270.0°` and converging to `250.0°` over `t=0..8`). `0xb8f470` then calls `0xb8ed70(1)` and sets
+  unit bit `0x8000000`.
   `0x6d4560` (add ability to unit) caches the ability whose code getter returns `Aatk` into
   `[unit+0x3f4]` (`0x6d4696`). The unit initializer `0x66efc0` creates the default `Aatk` ability
   through factory `0x683420` and adds it before the type's other abilities (inferred from the

@@ -3010,10 +3010,13 @@ impl ObjectHost {
             self.apply_creation_upgrades(&mut record)?;
         }
         record.combat = self.prepare_unit_combat(&record.definition)?;
-        if let Some(combat) = &mut record.combat {
-            self.apply_creation_root_mask(&record.definition, record.abilities.as_ref(), combat)
-                .map_err(|e| self.inner.error(NATIVE, Failure::UnitActivity(e)))?;
-        }
+        self.apply_creation_root_mask(
+            &record.definition,
+            record.abilities.as_ref(),
+            record.combat.as_mut(),
+            record.activity.as_mut(),
+        )
+        .map_err(|e| self.inner.error(NATIVE, Failure::UnitActivity(e)))?;
         if birth == Birth::Corpse {
             record
                 .vitals

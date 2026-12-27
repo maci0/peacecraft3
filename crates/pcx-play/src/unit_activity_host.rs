@@ -264,6 +264,9 @@ impl UnitActivity {
     pub(super) fn release_hold(&mut self) {
         self.held = false;
     }
+    pub(super) fn heading_mut(&mut self) -> Option<&mut heading_runtime::Heading> {
+        self.heading.as_mut()
+    }
     pub fn moving(&self) -> bool {
         self.motion.is_some()
     }

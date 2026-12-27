@@ -139,6 +139,33 @@ fn ambiguous_malformed_or_inconsistent_source_refuses() {
 }
 
 #[test]
+fn root_angle_profile_truncates_modulo_full_turn_and_rejects_missing_key() {
+    let base = decode(&fixture(0)).unwrap();
+    assert_eq!(base.root_angle_deg, None);
+    for (text, expected) in [
+        ("[Misc]\nRootAngle=250\n", 250.0),
+        ("[Misc]\nRootAngle=610.75\n", 250.0),
+        ("[Misc]\nRootAngle=-15.9\n", -15.0),
+        ("[Misc]\nRootAngle=360\n", 0.0),
+    ] {
+        let rules = base
+            .clone()
+            .with_root_profiles(&[("synthetic", text.as_bytes())], 4096)
+            .unwrap();
+        assert_eq!(rules.root_angle_deg, Some(expected), "{text:?}");
+    }
+    assert!(
+        base.clone()
+            .with_root_profiles(&[("synthetic", b"[Misc]\nBuildingAngle=270\n")], 4096)
+            .is_err()
+    );
+    assert!(
+        base.with_root_profiles(&[("synthetic", b"[Misc]\nRootAngle=1e20\n")], 4096)
+            .is_err()
+    );
+}
+
+#[test]
 #[ignore = "requires PCX_WAR3_EXE pointing to the reviewed local client"]
 fn selected_original_root_class_binds() {
     let image = std::fs::read(std::env::var_os("PCX_WAR3_EXE").expect("PCX_WAR3_EXE")).unwrap();

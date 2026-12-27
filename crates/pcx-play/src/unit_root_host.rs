@@ -85,13 +85,16 @@ impl ObjectHost {
             _ => Err("ambiguous owned root ability".into()),
         }
     }
-    /// A created unit owning the root class starts rooted: the attach routine applies the
-    /// rooted attack mask (`DataA`) through `0xb8f470`, replacing the `weapsOn` set.
+    /// A created unit owning the root class starts rooted: the attach routine (`0xb8f470`) sets
+    /// the logical heading to `Misc/RootAngle` with `snap = 0` (`0x7fe7c0`), applies the rooted
+    /// attack mask (`DataA`) through `0xb8ed70(1)` replacing the `weapsOn` set, and sets unit
+    /// bit `0x8000000`.
     pub(super) fn apply_creation_root_mask(
         &self,
         definition: &Definition,
         abilities: Option<&UnitAbilities>,
-        combat: &mut Combat,
+        combat: Option<&mut Combat>,
+        activity: Option<&mut super::UnitActivity>,
     ) -> Result<(), String> {
         let (Some(Ok(rules)), Some(abilities)) = (self.admitted_root_rules(), abilities) else {
             return Ok(());
@@ -99,11 +102,19 @@ impl ObjectHost {
         let Some((ability, rank)) = self.owned_root_ability(abilities, &rules)? else {
             return Ok(());
         };
-        let mask = self
-            .hero_ability_level_cell(ability, "DataA", rank, FieldKind::Int)?
-            .parse::<i32>()
-            .map_err(|_| "malformed root DataA".to_string())?;
-        combat.weapon = super::combat::weapon_for_ability_mask(definition, mask)?;
+        if self.native_clock_driving()
+            && let Some(root_angle) = rules.root_angle_deg
+            && let Some(heading) = activity.and_then(|a| a.heading_mut())
+        {
+            self.apply_native_logical_heading(heading, root_angle)?;
+        }
+        if let Some(combat) = combat {
+            let mask = self
+                .hero_ability_level_cell(ability, "DataA", rank, FieldKind::Int)?
+                .parse::<i32>()
+                .map_err(|_| "malformed root DataA".to_string())?;
+            combat.weapon = super::combat::weapon_for_ability_mask(definition, mask)?;
+        }
         Ok(())
     }
     fn issue_root_order(
