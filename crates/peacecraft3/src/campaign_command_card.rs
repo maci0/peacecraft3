@@ -90,6 +90,20 @@ pub(crate) enum CardUnavailable {
     Train(pcx_play::playercolor_host::TrainUnavailable),
 }
 
+#[path = "campaign_command_overlays.rs"]
+mod overlays;
+
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct CommandSlotAbility {
+    pub(crate) unit: HandleId,
+    pub(crate) ability: [u8; 4],
+}
+
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct HeroSkillPulse {
+    pub(crate) unit: HandleId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Icon {
     active: bool,
@@ -101,6 +115,7 @@ struct Icon {
     tooltip: Result<ability_profile::Tooltip, String>,
     mana_cost: Option<i32>,
     order: Option<i32>,
+    ability: Option<[u8; 4]>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct IconData {
@@ -481,6 +496,7 @@ impl CommandCard {
                     tooltip: Err("input test".into()),
                     mana_cost: None,
                     order: None,
+                    ability: None,
                 })
                 .collect(),
         });
@@ -496,6 +512,11 @@ impl CommandCard {
 
     pub(crate) fn close_skills(&mut self) {
         self.page = SkillPage::Main;
+    }
+
+    pub(crate) fn slot_extent(&self) -> Option<Vec2> {
+        let slot = self.source.as_ref()?.rules.slot(0, 0).ok()?;
+        Some(Vec2::new(slot.width, slot.height))
     }
 }
 
@@ -514,6 +535,7 @@ struct Inputs<'w, 's> {
 }
 
 pub(crate) fn install(app: &mut App) {
+    overlays::install(app);
     app.init_resource::<CommandCard>()
         .init_resource::<Assets<crate::glue_menu::AdditiveImage>>()
         .add_observer(capture_press)
@@ -606,6 +628,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 tooltip: Ok(cancel.tooltip.clone()),
                 mana_cost: None,
                 order: None,
+                ability: None,
             }],
         }));
     }
@@ -659,6 +682,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 tooltip: Ok(profile.tooltip.clone()),
                 mana_cost: None,
                 order: None,
+                ability: None,
             });
         }
     }
@@ -708,6 +732,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 tooltip,
                 mana_cost,
                 order: Some(command.order),
+                ability: Some(command.ability),
             });
         }
     }
@@ -744,6 +769,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
             tooltip: train_tooltip(command.tooltip, &option),
             mana_cost: None,
             order: None,
+            ability: None,
         });
     }
     if let Some(command) = objects
@@ -775,6 +801,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
             tooltip: command.tooltip,
             mana_cost: None,
             order: None,
+            ability: None,
         });
     }
     let listed = objects
@@ -802,6 +829,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
             tooltip: Ok(button.tooltip.clone()),
             mana_cost: None,
             order: None,
+            ability: None,
         });
     }
     represented.extend(
@@ -833,6 +861,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
             tooltip,
             mana_cost,
             order: None,
+            ability: Some(data.ability),
         });
     }
     Ok(Some(View { unit, icons }))
@@ -898,6 +927,7 @@ fn building_page(
             tooltip: command.tooltip,
             mana_cost: None,
             order: None,
+            ability: None,
         });
     }
     let (cancel, art) = &source.cancel;
@@ -921,6 +951,7 @@ fn building_page(
         tooltip: Ok(cancel.tooltip.clone()),
         mana_cost: None,
         order: None,
+        ability: None,
     });
     Ok(Some(View { unit, icons }))
 }
@@ -969,6 +1000,7 @@ fn research_page(
             }),
             mana_cost: None,
             order: None,
+            ability: None,
         });
     }
     let (button, art) = &source.cancel;
@@ -992,6 +1024,7 @@ fn research_page(
         tooltip: Ok(button.tooltip.clone()),
         mana_cost: None,
         order: None,
+        ability: None,
     });
     Ok(Some(View { unit, icons }))
 }
@@ -1226,6 +1259,7 @@ fn paint(
             &icon.tooltip,
             icon.mana_cost,
             icon.unavailable.is_some() || icon.blocked_learning,
+            icon.ability,
         ));
     }
     if view.icons.iter().any(|icon| icon.rank.is_some())
@@ -1259,7 +1293,9 @@ fn paint(
         _ => None,
     };
     commands.entity(root).despawn_children();
-    for (node, image, kind, active, rank, order, rect, tooltip, mana_cost, disabled) in nodes {
+    for (node, image, kind, active, rank, order, rect, tooltip, mana_cost, disabled, ability) in
+        nodes
+    {
         commands.entity(root).with_children(|parent| {
             let mut button = parent.spawn((
                 node,
@@ -1276,6 +1312,15 @@ fn paint(
                     order,
                 },
             ));
+            if let Some(ability) = ability {
+                button.insert(CommandSlotAbility {
+                    unit: view.unit,
+                    ability,
+                });
+            }
+            if kind == Kind::SkillMenu {
+                button.insert(HeroSkillPulse { unit: view.unit });
+            }
             let placement = crate::hud_render::SourceImageRect {
                 rect: Rect::from_corners(
                     Vec2::new(
@@ -2080,6 +2125,7 @@ mod tests {
                     hotkey: None,
                 },
                 order: None,
+                ability: None,
             });
         }
         let reader = Resolver::new(
@@ -2810,6 +2856,7 @@ mod tests {
                     hotkey: None,
                 },
                 order: None,
+                ability: None,
             }],
         };
         let mut queue = bevy::ecs::world::CommandQueue::default();
@@ -2889,6 +2936,7 @@ mod tests {
                 hotkey: None,
             },
             order: None,
+            ability: None,
         });
         assert!(
             paint(
@@ -3023,6 +3071,7 @@ mod tests {
             tooltip: Err("fixture".into()),
             mana_cost: None,
             order: None,
+            ability: None,
         }
     }
 
@@ -3300,6 +3349,7 @@ mod display_only_tests {
             tooltip: Err("fixture".into()),
             mana_cost: None,
             order: Some(1),
+            ability: None,
         }
     }
 
