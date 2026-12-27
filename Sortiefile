@@ -1,0 +1,55 @@
+# Sortie Compose manifest for PeaceCraft III build/test/release VMs.
+# Keeps all CPU-heavy builds, fmt/clippy/wasm32 checks, and tests off local
+# machines while never uploading original game assets (wc3/, *.mpq, *.iso, etc.).
+#
+# Common commands:
+#   sortie compose --file Sortiefile config
+#   sortie compose --file Sortiefile up -d
+#   sortie compose --file Sortiefile --yes scale worker=8
+#   sortie compose --file Sortiefile ps
+#   sortie compose --file Sortiefile --dry-run down
+#   sortie compose --file Sortiefile --yes down
+
+services:
+  gate:
+    backend: grok
+    profile: shell
+    connect_attempts: 5
+    setup:
+      - ./tools/sortie/bootstrap.sh
+    healthcheck:
+      command: test -f "$HOME/.sortie-ready"
+      interval: 5s
+      timeout: 10m
+    labels:
+      project: peacecraft3
+      role: gate
+
+  release:
+    backend: grok
+    profile: shell
+    connect_attempts: 5
+    setup:
+      - ./tools/sortie/bootstrap.sh
+    healthcheck:
+      command: test -f "$HOME/.sortie-ready"
+      interval: 5s
+      timeout: 10m
+    labels:
+      project: peacecraft3
+      role: release
+
+  worker:
+    backend: grok
+    profile: shell
+    replicas: 1
+    connect_attempts: 5
+    setup:
+      - ./tools/sortie/bootstrap.sh
+    healthcheck:
+      command: test -f "$HOME/.sortie-ready"
+      interval: 5s
+      timeout: 10m
+    labels:
+      project: peacecraft3
+      role: worker
