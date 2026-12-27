@@ -276,7 +276,7 @@ impl Rules {
     }
 
     /// Whether `class` is one of the aura classes.
-    pub(super) fn is_aura_class(&self, class: &str) -> bool {
+    pub(crate) fn is_aura_class(&self, class: &str) -> bool {
         self.auras.as_ref().is_some_and(|auras| {
             [
                 &auras.unholy,

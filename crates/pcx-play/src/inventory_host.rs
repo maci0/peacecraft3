@@ -230,6 +230,12 @@ impl ObjectHost {
         state.attributes = Some(rules);
         Ok(self)
     }
+    pub(crate) fn powerup_rules(&self) -> Option<&PowerupRules> {
+        self.items
+            .as_ref()
+            .and_then(|s| s.inventory.as_ref())
+            .and_then(|s| s.attributes.as_ref())
+    }
     fn inventory_state(&self) -> Result<&State, Error> {
         self.items
             .as_ref()

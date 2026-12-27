@@ -177,7 +177,7 @@ impl ObjectHost {
         self.auras.sources.remove(&item);
     }
 
-    fn aura_active(&self, holder: HandleId) -> bool {
+    pub(crate) fn aura_active(&self, holder: HandleId) -> bool {
         self.executed_unit(holder)
             .is_ok_and(|unit| !unit.combat.as_ref().is_some_and(|combat| combat.dead))
     }

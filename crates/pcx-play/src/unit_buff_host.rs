@@ -342,12 +342,11 @@ impl ObjectHost {
         Ok(icons)
     }
 
-    /// Active buff `(rawcode, Targetart, Targetattach)` entries for attaching
-    /// buff/aura effect models to a unit, deduplicated by `(rawcode, Targetart)`
-    /// in application order.
+    /// Active buff and carried aura-ability `(rawcode, Targetart, Targetattach)`
+    /// entries for attaching effect models to a unit, deduplicated by
+    /// `(rawcode, Targetart)` in application/ability order.
     pub fn unit_buff_target_effects(&self, unit: HandleId) -> Result<Vec<BuffTargetEffect>, Error> {
-        let buffs = self.unit_buffs(unit)?;
-        if buffs.is_empty() {
+        if self.unit_liveness("unit buff", unit)?.is_none() {
             return Ok(Vec::new());
         }
         let Ok(input) = self.heroes_admission() else {
@@ -355,26 +354,70 @@ impl ObjectHost {
         };
         let mut seen = Vec::new();
         let mut effects = Vec::new();
-        for buff in buffs {
-            let raw = buff.rawcode();
-            let Ok(code) = std::str::from_utf8(&raw) else {
-                continue;
-            };
-            let Ok(object) = input
-                .tables
-                .object(pcx_objects::editor::defaults::Family::Buff, code)
-            else {
-                continue;
-            };
-            let target_arts = object.profile("Targetart");
-            let target_attaches = object.profile("Targetattach");
-            parse_target_effects(
-                raw,
-                target_arts.iter().map(|cell| cell.text),
-                target_attaches.iter().map(|cell| cell.text),
-                &mut seen,
-                &mut effects,
-            );
+        if let Some(buffs) = self.unit_buffs.active.get(&unit) {
+            for buff in buffs {
+                let raw = buff.rawcode();
+                let Ok(code) = std::str::from_utf8(&raw) else {
+                    continue;
+                };
+                let Ok(object) = input
+                    .tables
+                    .object(pcx_objects::editor::defaults::Family::Buff, code)
+                else {
+                    continue;
+                };
+                let target_arts = object.profile("Targetart");
+                let target_attaches = object.profile("Targetattach");
+                parse_target_effects(
+                    raw,
+                    target_arts.iter().map(|cell| cell.text),
+                    target_attaches.iter().map(|cell| cell.text),
+                    &mut seen,
+                    &mut effects,
+                );
+            }
+        }
+        // Aura-carrier abilities (e.g. `AHad` -> `DevotionAura.mdl`) author
+        // their carrier visual on `Family::Ability`, distinct from the buff
+        // row applied to allies (`BHad` -> `GeneralAuraTarget.mdl`).
+        if self.aura_active(unit)
+            && let Some(rules) = self.powerup_rules()
+            && let Ok(record) = self.executed_unit(unit)
+        {
+            for (alias, rank) in record
+                .abilities
+                .iter()
+                .flat_map(|abilities| abilities.levels())
+            {
+                if rank <= 0 {
+                    continue;
+                }
+                let Ok(code_str) = std::str::from_utf8(&alias) else {
+                    continue;
+                };
+                let Ok(object) = input
+                    .tables
+                    .object(pcx_objects::editor::defaults::Family::Ability, code_str)
+                else {
+                    continue;
+                };
+                let Ok(class_cell) = object.cell(pcx_objects::editor::SlkId::AbilityData, "code")
+                else {
+                    continue;
+                };
+                if !rules.is_aura_class(class_cell.text.trim()) {
+                    continue;
+                }
+                let target_arts = object.profile("Targetart");
+                let target_attaches = object.profile("Targetattach");
+                parse_target_effects(
+                    alias,
+                    target_arts.iter().map(|cell| cell.text),
+                    target_attaches.iter().map(|cell| cell.text),
+                    &mut seen,
+                    &mut effects,
+                );
+            }
         }
         Ok(effects)
     }
@@ -711,5 +754,29 @@ mod tests {
                 (*b"Bcor", "second.mdl".to_string(), None),
             ]
         );
+    }
+
+    #[test]
+    fn target_effects_keep_distinct_buff_and_carrier_aura_rawcodes() {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        parse_target_effects(
+            *b"BHad",
+            ["Abilities\\Spells\\Other\\GeneralAuraTarget\\GeneralAuraTarget.mdl"],
+            ["origin"],
+            &mut seen,
+            &mut out,
+        );
+        parse_target_effects(
+            *b"AHad",
+            ["Abilities\\Spells\\Human\\DevotionAura\\DevotionAura.mdl"],
+            ["origin"],
+            &mut seen,
+            &mut out,
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, *b"BHad");
+        assert_eq!(out[1].0, *b"AHad");
+        assert!(out[1].1.ends_with("DevotionAura.mdl"));
     }
 }
