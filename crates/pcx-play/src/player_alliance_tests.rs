@@ -362,3 +362,98 @@ fn null_player_arguments_retain_no_assignment_and_other_shapes_still_refuse() {
     }
     assert!(host.player_settings(id(&a)).unwrap().alliances.is_empty());
 }
+
+#[test]
+fn is_player_ally_and_enemy_match_native_passive_alliance_and_null_guards() {
+    let common = format!(
+        "{}\n\
+constant native IsPlayerAlly takes player whichPlayer, player otherPlayer returns boolean\n\
+constant native IsPlayerEnemy takes player whichPlayer, player otherPlayer returns boolean\n",
+        common().replacen(
+            "globals\n",
+            "globals\nconstant mapcontrol Neutral = ConvertMapControl(91)\nconstant mapcontrol Active = ConvertMapControl(93)\n",
+            1,
+        )
+    );
+    let (ctx, host) = fixture(&common, "// map", true);
+    let mut host = host
+        .with_player_alliances(PlayerAllianceBudget { max_records: 4 })
+        .unwrap();
+    let p0 = host.native("Player", &[Value::Int(0)]).unwrap();
+    let p1 = host.native("Player", &[Value::Int(1)]).unwrap();
+    let p2 = host.native("Player", &[Value::Int(2)]).unwrap();
+    let passive = host
+        .native("ConvertAllianceType", &[Value::Int(-17)])
+        .unwrap();
+    let mut controls = Vec::new();
+    for slot in 0..host.player_slots().unwrap() {
+        let code = match slot {
+            0 => 91,
+            _ => 93,
+        };
+        let control = host
+            .native("ConvertMapControl", &[Value::Int(code)])
+            .unwrap();
+        controls.push((i32::try_from(slot).unwrap(), id(&control)));
+    }
+    let rules = crate::player_alliance_rules::tests::fixture([91, 92], 93, (-17_i8) as u8).unwrap();
+    host.admit_startup_alliances(&ctx, rules, &controls)
+        .unwrap();
+    // Neutral (p0) <-> active (p1) starts allied; active (p1) <-> active (p2) starts enemy.
+    assert_eq!(
+        host.native("IsPlayerAlly", &[p1.clone(), p0.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsPlayerEnemy", &[p1.clone(), p0.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsPlayerAlly", &[p1.clone(), p2.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsPlayerEnemy", &[p1.clone(), p2.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    // Explicit directional override flips only p1 -> p2.
+    host.native(
+        "SetPlayerAlliance",
+        &[p1.clone(), p2.clone(), passive, Value::Bool(true)],
+    )
+    .unwrap();
+    assert_eq!(
+        host.native("IsPlayerAlly", &[p1.clone(), p2.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsPlayerEnemy", &[p1.clone(), p2.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsPlayerAlly", &[p2.clone(), p1.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsPlayerEnemy", &[p2.clone(), p1.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    // Both natives return false when either player is null (`0x499525` / `0x499595`).
+    for native in ["IsPlayerAlly", "IsPlayerEnemy"] {
+        for args in [
+            vec![Value::Null, p0.clone()],
+            vec![p0.clone(), Value::Null],
+            vec![Value::Null, Value::Null],
+        ] {
+            assert_eq!(host.native(native, &args).unwrap(), Value::Bool(false));
+        }
+    }
+}

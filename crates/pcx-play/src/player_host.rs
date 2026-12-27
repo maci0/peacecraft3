@@ -476,6 +476,21 @@ impl ObjectHost {
                 return Err(fail(Failure::Source));
             }
         }
+        for name in ["IsPlayerAlly", "IsPlayerEnemy"] {
+            if let Some(native) = self.inner.program.natives().get(name) {
+                Self::contract(
+                    &self.inner,
+                    name,
+                    &["player", "player"],
+                    "boolean",
+                    true,
+                    Some("player"),
+                )?;
+                if native.source != player.source {
+                    return Err(self.inner.error(name, Failure::Source));
+                }
+            }
+        }
         let conversion = self
             .inner
             .conversions
@@ -618,6 +633,36 @@ impl ObjectHost {
             .player_settings(viewer)
             .map_err(|_| "query player is absent")?;
         Ok(self.effective_alliance(owner, viewer, i32::from(initial.rules.shared_control_kind)))
+    }
+
+    /// `IsPlayerAlly` (`0x499510`) and `IsPlayerEnemy` (`0x499580`) in
+    /// `Warcraft III.exe` 1.29.2.9231: either player null returns `false`;
+    /// otherwise reads `source`'s `ALLIANCE_PASSIVE` bit toward `other`
+    /// (negated for `IsPlayerEnemy`).
+    fn is_player_ally_or_enemy(
+        &self,
+        name: &'static str,
+        enemy: bool,
+        args: &[Value],
+    ) -> Result<Value, Error> {
+        let fail = |reason| self.inner.error(name, reason);
+        let [source, other] = args else {
+            return Err(fail(Failure::PlayerArguments));
+        };
+        let (source, other) = match (source, other) {
+            (Value::Null, Value::Null | Value::Handle(_)) | (Value::Handle(_), Value::Null) => {
+                return Ok(Value::Bool(false));
+            }
+            (Value::Handle(source), Value::Handle(other)) => (*source, *other),
+            _ => return Err(fail(Failure::PlayerArguments)),
+        };
+        let kind = self
+            .initial_alliance_kind()
+            .ok_or_else(|| fail(Failure::PlayerState("startup alliances are not admitted")))?;
+        let source = self.player_settings(source).map_err(|e| fail(e.failure))?;
+        let other = self.player_settings(other).map_err(|e| fail(e.failure))?;
+        let allied = self.effective_alliance(source, other, kind);
+        Ok(Value::Bool(if enemy { !allied } else { allied }))
     }
 
     fn set_player_alliance(&mut self, args: &[Value]) -> Result<Value, Error> {
@@ -1552,6 +1597,18 @@ impl ObjectHost {
         if name == SET_ALLIANCE {
             players.alliance.as_ref()?;
             return Some(self.set_player_alliance(args));
+        }
+        if matches!(name, "IsPlayerAlly" | "IsPlayerEnemy")
+            && players.alliance.is_some()
+            && self.inner.program.natives().get(name).is_some()
+            && self.initial_alliance_kind().is_some()
+        {
+            let (static_name, enemy) = if name == "IsPlayerEnemy" {
+                ("IsPlayerEnemy", true)
+            } else {
+                ("IsPlayerAlly", false)
+            };
+            return Some(self.is_player_ally_or_enemy(static_name, enemy, args));
         }
         if name == "GetPlayerSlotState" {
             players.slot_states.as_ref()?;

@@ -208,6 +208,8 @@ impl ObjectHost {
             "GetPlayerSlotState",
             "GetPlayerTechCount",
             "GetPlayerTechResearched",
+            "IsPlayerAlly",
+            "IsPlayerEnemy",
             "SetPlayerHandicap",
             "SetPlayerHandicapXP",
             // preload_host.rs
