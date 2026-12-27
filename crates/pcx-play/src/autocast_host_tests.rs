@@ -143,6 +143,7 @@ fn open_setup_vm_with_code(
         enable,
         tick: None,
         negative_filter: None,
+        cooldown_pad: None,
     };
     let autocast = crate::autocast_rules::Rules {
         origin: registry.binding().origin.clone(),
@@ -1025,6 +1026,7 @@ fn open_autocast_combat_vm_with_targs(
                 minimum_after_cast: 1.0,
             }),
             negative_filter: Some(filter),
+            cooldown_pad: None,
         }],
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
@@ -1434,6 +1436,7 @@ fn wounded_unit_filter_skips_buildings_and_mechanical_when_targs_is_organic() {
                     skip_under_construction: false,
                     reject_dead: false,
                 }),
+                cooldown_pad: None,
             }],
             groups: vec![(*b"X001", GROUP)],
             alarm_code: Some(*b"X005"),
@@ -1603,5 +1606,322 @@ fn parasite_target_filter_skips_same_owner_and_out_of_range_and_refuses_in_range
     assert_eq!(
         vm.host().inner.next_timer_activity_boundary(start + 10.0),
         Some(first + 3.0)
+    );
+}
+
+#[test]
+fn heal_autocast_prefers_lowest_ratio_in_range_debits_mana_and_rearms_padded_cooldown() {
+    let mut fields = armed("64", "normal");
+    fields.push(column(
+        b"M001",
+        SlkId::UnitData,
+        "movetp",
+        FieldKind::Token,
+        "foot",
+    ));
+    fields.push(column(
+        b"A008",
+        SlkId::UnitAbilities,
+        "abilList",
+        FieldKind::Token,
+        "X002",
+    ));
+    fields.push(column(
+        b"A009",
+        SlkId::UnitAbilities,
+        "auto",
+        FieldKind::Token,
+        "X001",
+    ));
+    fields.push(column(
+        b"H000",
+        SlkId::UnitBalance,
+        "HP",
+        FieldKind::Int,
+        "20",
+    ));
+    fields.push(column(
+        b"H001",
+        SlkId::UnitBalance,
+        "manaN",
+        FieldKind::Int,
+        "20",
+    ));
+    fields.push(column(
+        b"H002",
+        SlkId::UnitBalance,
+        "mana0",
+        FieldKind::Int,
+        "10",
+    ));
+    fields.push(column(
+        b"H003",
+        SlkId::UnitBalance,
+        "regenMana",
+        FieldKind::Real,
+        "0",
+    ));
+    let (registry, activity) = super::super::activity::rules_with_repair();
+    let autocast = crate::autocast_rules::Rules {
+        origin: registry.binding().origin.clone(),
+        image_sha256: registry.binding().image_sha256,
+        classes: vec![crate::autocast_rules::Class {
+            code: *b"X001",
+            on: registry.id("repair").unwrap(),
+            off: registry.id("delta").unwrap(),
+            enable: enable(),
+            tick: Some(crate::autocast_rules::TickTiming {
+                retry: 3.0,
+                minimum_after_cast: 0.5,
+            }),
+            negative_filter: Some(crate::autocast_rules::NegativeFilter::WoundedUnit {
+                threshold: 1.0,
+                skip_under_construction: false,
+                reject_dead: false,
+            }),
+            cooldown_pad: Some(0.01),
+        }],
+        groups: vec![(*b"X001", GROUP)],
+        alarm_code: Some(*b"X005"),
+        mana_minimum: Some(0.0),
+        clock: None,
+        slow: None,
+    };
+    let mut hero = hero_rules().0;
+    hero.binding.image_sha256 = autocast.image_sha256;
+    let hero = hero.with_autocast(Ok(autocast));
+    let data = sylk(
+        &[
+            "alias",
+            "code",
+            "levels",
+            "reqLevel",
+            "levelSkip",
+            "hero",
+            "Rng1",
+            "targs1",
+            "Cost1",
+            "Cool1",
+            "DataA1",
+        ],
+        &[&[
+            "X002",
+            "X001",
+            "1",
+            "0",
+            "0",
+            "0",
+            "50",
+            "ground,friend,self,organic",
+            "5",
+            "1.5",
+            "8",
+        ]],
+    );
+    let tables = DefaultTables::from_bytes(
+        Identity {
+            install: source().install,
+            edition_version: "fixture".into(),
+        },
+        &[(SlkId::AbilityData.path(), &data)],
+        &[("Units\\HumanAbilityFunc.txt", PROFILE)],
+        pcx_objects::editor::EditorReadLimits {
+            max_listed_paths: 4,
+            max_asset_bytes: 65536,
+            max_aggregate_input_bytes: 131072,
+        },
+    )
+    .unwrap();
+    let script = r#"
+globals
+unit Caster=null
+unit HighRatio=null
+unit LowRatio=null
+unit OutOfRange=null
+endglobals
+function main takes nothing returns nothing
+set Caster=CreateUnit(Player(4),'u001',16.,16.,0.)
+set HighRatio=CreateUnit(Player(4),'u001',30.,16.,0.)
+set LowRatio=CreateUnit(Player(4),'u001',40.,16.,0.)
+set OutOfRange=CreateUnit(Player(4),'u001',120.,16.,0.)
+endfunction
+"#;
+    let extra = format!(
+        "{}\n{}{DECLARATIONS}\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
+        enumeration::TRIGGERS,
+        super::super::activity::ORDERS
+    );
+    let mut h = position_host_admitting(1000, 16, script, &extra, &fields, |h| h)
+        .with_locations()
+        .unwrap()
+        .with_player_unit_events(8)
+        .unwrap()
+        .with_unit_states(crate::playercolor_host::UnitStateBudget { max_records: 8 })
+        .unwrap()
+        .with_player_alliances(crate::playercolor_host::PlayerAllianceBudget { max_records: 8 })
+        .unwrap()
+        .with_unit_explosions(8)
+        .unwrap()
+        .with_player_scores()
+        .unwrap()
+        .with_order_registry(registry)
+        .unwrap()
+        .with_script_random(Arc::new(crate::script_random::profile::fixture()), 64)
+        .unwrap()
+        .with_hero_skills(
+            tables,
+            crate::scripts::AssetIdentity {
+                source: source().install,
+                edition: "fixture".into(),
+                version: "fixture".into(),
+            },
+            Default::default(),
+            hero,
+            crate::playercolor_host::HeroBudget {
+                abilities_per_unit: 8,
+                overlay_objects: 0,
+                modifications_per_ability: 0,
+            },
+        )
+        .unwrap();
+    h.admit_unit_activity(activity, 65536).unwrap();
+    h.admit_unit_vitals(HeroVitals {
+        life_per_strength: 25.0,
+        mana_per_intelligence: 15.0,
+        life_regen_per_strength: 0.0,
+        mana_regen_per_intelligence: 0.0,
+    })
+    .unwrap();
+    h.admit_combat(rules(), "alpha").unwrap();
+    h.set_neutral_passive(15);
+    let context = Arc::clone(h.player_context().unwrap());
+    let mut vm = context.scripts.clone().owned_vm(h);
+    vm.call("main", &[]).unwrap();
+    let (
+        Value::Handle(caster),
+        Value::Handle(high_ratio),
+        Value::Handle(low_ratio),
+        Value::Handle(out_of_range),
+    ) = (
+        vm.global("Caster"),
+        vm.global("HighRatio"),
+        vm.global("LowRatio"),
+        vm.global("OutOfRange"),
+    )
+    else {
+        panic!("units");
+    };
+    // Keep only Caster's autocast enabled.
+    for other in [high_ratio, low_ratio, out_of_range] {
+        assert_eq!(
+            vm.host()
+                .inner
+                .native(
+                    "IssueImmediateOrder",
+                    &[Value::Handle(other), Value::Str("delta".into())]
+                )
+                .unwrap(),
+            Value::Bool(true)
+        );
+    }
+    // `high_ratio` is closer (14 vs 24), `out_of_range` is lowest (1/20) but outside Rng1=50,
+    // so `0xbed270` must select `low_ratio` (10/20 < 16/20).
+    vm.host().inner.set_test_life(high_ratio, 16.0);
+    vm.host().inner.set_test_life(low_ratio, 10.0);
+    vm.host().inner.set_test_life(out_of_range, 1.0);
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host()
+            .inner
+            .executed_unit(low_ratio)
+            .unwrap()
+            .vitals
+            .unwrap()
+            .life,
+        18.0
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .executed_unit(high_ratio)
+            .unwrap()
+            .vitals
+            .unwrap()
+            .life,
+        16.0
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .executed_unit(out_of_range)
+            .unwrap()
+            .vitals
+            .unwrap()
+            .life,
+        1.0
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .executed_unit(caster)
+            .unwrap()
+            .vitals
+            .unwrap()
+            .mana,
+        5.0
+    );
+    // Next due time is `first + max(Cool1 + cooldown_pad, minimum_after_cast) = first + 1.51`.
+    let next = vm
+        .host()
+        .inner
+        .next_timer_activity_boundary(start + 10.0)
+        .unwrap();
+    assert!(
+        (next - (first + 1.51)).abs() < 1e-4,
+        "next={next}, first={first}"
+    );
+    // Second cast heals `high_ratio` (16 + 8 clamped to max_life 20) and spends last 5 mana.
+    advance(&mut vm, next).unwrap();
+    assert_eq!(
+        vm.host()
+            .inner
+            .executed_unit(high_ratio)
+            .unwrap()
+            .vitals
+            .unwrap()
+            .life,
+        20.0
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .executed_unit(caster)
+            .unwrap()
+            .vitals
+            .unwrap()
+            .mana,
+        0.0
+    );
+    // Third evaluation sees mana 0 < Cost 5 and rearms at retry cadence (3.0s).
+    let third = vm
+        .host()
+        .inner
+        .next_timer_activity_boundary(start + 10.0)
+        .unwrap();
+    assert!(
+        (third - (next + 1.51)).abs() < 1e-4,
+        "third={third}, next={next}"
+    );
+    advance(&mut vm, third).unwrap();
+    let retry = vm
+        .host()
+        .inner
+        .next_timer_activity_boundary(start + 10.0)
+        .unwrap();
+    assert!(
+        (retry - (third + 3.0)).abs() < 1e-4,
+        "retry={retry}, third={third}"
     );
 }

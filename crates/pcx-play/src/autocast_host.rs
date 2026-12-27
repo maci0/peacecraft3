@@ -17,6 +17,19 @@ struct PreparedToggle {
     peers: Vec<[u8; 4]>,
 }
 
+struct PreparedHealCast {
+    caster: HandleId,
+    target: HandleId,
+    new_caster_mana: f32,
+    new_target_life: f32,
+}
+
+struct PreparedAutocastTick {
+    next_legacy: f64,
+    next_native: Option<crate::native_game_clock::Point>,
+    heal: Option<PreparedHealCast>,
+}
+
 /// Flips `alias` away from or back to its `UnitAbilities.auto` default.
 fn set_autocast(abilities: &mut UnitAbilities, alias: [u8; 4], on: bool) {
     let (back_to_default, flipped) = if on {
@@ -480,7 +493,10 @@ impl ObjectHost {
 
     /// Evaluates due automatic-cast ticks. When a class carries a decoded negative-proof filter
     /// and tick timing and no map unit can satisfy that necessary condition, rearms `0xd01c2` with
-    /// `TickTiming::retry` (matching `0xb9d120` -> `0xb9d22a`). Otherwise refuses atomically.
+    /// `TickTiming::retry` (matching `0xb9d120` -> `0xb9d22a`). For `CAbilityHeal` /
+    /// `CAbilityNeutralHeal` with a decoded `cooldown_pad`, selects the best wounded candidate per
+    /// `0xbed270`, applies instant heal per `0xbed2f0`, debits mana, and rearms to
+    /// `max(Cool + cooldown_pad, TickTiming::minimum_after_cast)` per `0xb9d1f6..0xb9d22a`.
     pub(crate) fn advance_autocast(&mut self, now: f64) -> Result<(), Error> {
         let inner = &self.inner;
         self.autocast_ticks
@@ -496,17 +512,24 @@ impl ObjectHost {
         }
         let unit_count = self.executed_units().count();
         let per_tick_work = unit_count.saturating_mul(128).saturating_add(1024);
-        let mut updates = Vec::with_capacity(due_indices.len());
         for idx in due_indices {
             let mut work = per_tick_work;
             let (unit, alias, due, _) = self.autocast_ticks[idx];
-            let (next_legacy, next_native) =
-                self.prepare_autocast_retry(unit, alias, due, now, &mut work)?;
-            updates.push((idx, next_legacy, next_native));
-        }
-        for (idx, next_legacy, next_native) in updates {
-            self.autocast_ticks[idx].2 = next_legacy;
-            self.autocast_ticks[idx].3 = next_native;
+            let prepared = self.prepare_autocast_retry(unit, alias, due, now, &mut work)?;
+            if let Some(heal) = prepared.heal {
+                if let Entry::Unit { record } = self.inner.entry_mut(heal.caster)?
+                    && let Some(vitals) = record.vitals.as_mut()
+                {
+                    vitals.mana = heal.new_caster_mana;
+                }
+                if let Entry::Unit { record } = self.inner.entry_mut(heal.target)?
+                    && let Some(vitals) = record.vitals.as_mut()
+                {
+                    vitals.life = heal.new_target_life;
+                }
+            }
+            self.autocast_ticks[idx].2 = prepared.next_legacy;
+            self.autocast_ticks[idx].3 = prepared.next_native;
         }
         Ok(())
     }
@@ -518,7 +541,7 @@ impl ObjectHost {
         due: f64,
         now: f64,
         work: &mut usize,
-    ) -> Result<(f64, Option<crate::native_game_clock::Point>), Error> {
+    ) -> Result<PreparedAutocastTick, Error> {
         let unimplemented = || {
             self.inner.error(
                 "autocast",
@@ -562,16 +585,21 @@ impl ObjectHost {
         let caster = self.executed_unit(unit)?;
         // Native `0xb9d120` skips acquisition and rearms `0xd01c2` with `TickTiming::retry`
         // (`0xb9d22a`) when readiness or owner flags prevent casting (hidden/paused/dead).
-        let rearm = || -> Result<(f64, Option<crate::native_game_clock::Point>), Error> {
-            let next_native = self.prepare_native_autocast_delay(tick.retry)?;
+        let rearm_after = |delay: f32| -> Result<PreparedAutocastTick, Error> {
+            let next_native = self.prepare_native_autocast_delay(delay)?;
             let next_legacy = match &rules.clock {
                 Some(clock) if now.is_finite() && f64::from(now as f32) == now => {
-                    clock.deadline(now, tick.retry).map_err(fail)?
+                    clock.deadline(now, delay).map_err(fail)?
                 }
-                _ => now + f64::from(tick.retry),
+                _ => now + f64::from(delay),
             };
-            Ok((next_legacy, next_native))
+            Ok(PreparedAutocastTick {
+                next_legacy,
+                next_native,
+                heal: None,
+            })
         };
+        let rearm = || rearm_after(tick.retry);
         if !caster.shown
             || caster.paused_since.is_some()
             || caster.combat.as_ref().is_some_and(|c| c.dead)
@@ -604,20 +632,27 @@ impl ObjectHost {
                 let range = cell.trim().parse::<f32>().ok()?;
                 (range.is_finite() && range >= 0.0).then_some((pos, col, range))
             });
-        let out_of_scan_range = |candidate_id: HandleId, candidate_pos: Option<[f32; 2]>| {
+        let candidate_dist_sq = |candidate_id: HandleId, candidate_pos: Option<[f32; 2]>| {
             let (Some((cp, cc, cr)), Some(tp)) = (scan, candidate_pos) else {
-                return false;
+                return None;
             };
-            let Ok(tc) = self.unit_collision_radius(candidate_id, "autocast") else {
-                return false;
-            };
+            let tc = self.unit_collision_radius(candidate_id, "autocast").ok()?;
             if !tc.is_finite() || tc < 0.0 {
-                return false;
+                return None;
             }
             let dx = f64::from(tp[0]) - f64::from(cp[0]);
             let dy = f64::from(tp[1]) - f64::from(cp[1]);
-            let limit = f64::from(cr) + f64::from(cc) + f64::from(tc) + 1.0;
-            dx * dx + dy * dy > limit * limit
+            let cast_limit = f64::from(cr) + f64::from(cc) + f64::from(tc);
+            let scan_limit = cast_limit + 1.0;
+            let dist_sq = dx * dx + dy * dy;
+            Some((
+                dist_sq,
+                dist_sq <= cast_limit * cast_limit,
+                dist_sq <= scan_limit * scan_limit,
+            ))
+        };
+        let out_of_scan_range = |candidate_id: HandleId, candidate_pos: Option<[f32; 2]>| {
+            candidate_dist_sq(candidate_id, candidate_pos).is_some_and(|(_, _, in_scan)| !in_scan)
         };
         match filter {
             crate::autocast_rules::NegativeFilter::NeverSelects
@@ -638,10 +673,14 @@ impl ObjectHost {
                 } else {
                     self.wounded_targs_flags(caster, alias)
                 };
+                let mut best_heal: Option<(HandleId, f64, bool, f32, f32, f32)> = None;
                 for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if !*skip_under_construction && !candidate.shown {
+                        continue;
+                    }
                     if (*reject_dead || !*skip_under_construction)
                         && (candidate.combat.as_ref().is_some_and(|c| c.dead)
                             || candidate.vitals.is_some_and(|v| v.life <= 0.0))
@@ -654,7 +693,11 @@ impl ObjectHost {
                     if require_organic && Self::unit_is_mechanical(&candidate.definition) {
                         continue;
                     }
-                    if out_of_scan_range(candidate_id, candidate.position) {
+                    if !*skip_under_construction && candidate.illusion.is_some() {
+                        continue;
+                    }
+                    let dist_info = candidate_dist_sq(candidate_id, candidate.position);
+                    if dist_info.is_some_and(|(_, _, in_scan)| !in_scan) {
                         continue;
                     }
                     if !*skip_under_construction
@@ -707,12 +750,111 @@ impl ObjectHost {
                         )
                         .map_err(|e| fail(format!("missing-life arithmetic: {e}")))?,
                     );
-                    if !missing.is_finite() || missing >= *threshold {
+                    if !missing.is_finite() || missing < *threshold || missing <= 0.0 {
+                        continue;
+                    }
+                    if *skip_under_construction {
                         return Err(fail(
                             "wounded candidate present; positive selection is not implemented"
                                 .into(),
                         ));
                     }
+                    if class.cooldown_pad.is_none() {
+                        return Err(fail(
+                            "wounded candidate present; positive selection is not implemented"
+                                .into(),
+                        ));
+                    }
+                    let (dist_sq, in_cast_range) =
+                        dist_info.map_or((0.0, true), |(d, in_cast, _)| (d, in_cast));
+                    let ratio = if vitals.max_life > 0.0 {
+                        vitals.life / vitals.max_life
+                    } else {
+                        f32::INFINITY
+                    };
+                    // `0xbed270`: prefer candidates within cast range; among in-range candidates
+                    // pick the lowest `life / max_life` ratio; among out-of-range pick nearest.
+                    let beats = match best_heal {
+                        None => true,
+                        Some((_, best_dist, best_in_range, best_ratio, _, _)) => {
+                            if in_cast_range {
+                                !best_in_range || ratio < best_ratio
+                            } else {
+                                !best_in_range && dist_sq < best_dist
+                            }
+                        }
+                    };
+                    if beats {
+                        best_heal = Some((
+                            candidate_id,
+                            dist_sq,
+                            in_cast_range,
+                            ratio,
+                            vitals.life,
+                            vitals.max_life,
+                        ));
+                    }
+                }
+                if let Some((target_id, _, _, _, target_life, target_max_life)) = best_heal {
+                    let cooldown_pad = class.cooldown_pad.expect("checked above");
+                    let rank = caster
+                        .abilities
+                        .as_ref()
+                        .ok_or_else(|| fail("ability state not admitted".into()))?
+                        .level(alias);
+                    let caster_vitals = caster
+                        .vitals
+                        .ok_or_else(|| fail("caster vitals not admitted".into()))?;
+                    let read_f32 = |stem: &str, kind: FieldKind| -> Result<f32, Error> {
+                        let cell = self
+                            .hero_ability_level_cell_including_marker(alias, stem, rank, kind)
+                            .map_err(fail)?;
+                        let v = cell
+                            .trim()
+                            .parse::<f32>()
+                            .map_err(|_| fail(format!("{stem}{rank} is not numeric")))?;
+                        if !v.is_finite() || v < 0.0 {
+                            return Err(fail(format!(
+                                "{stem}{rank} must be finite and non-negative"
+                            )));
+                        }
+                        Ok(v)
+                    };
+                    let heal_amount = read_f32("DataA", FieldKind::Unreal)?;
+                    let cooldown = read_f32("Cool", FieldKind::Unreal)?;
+                    let mana_cost = read_f32("Cost", FieldKind::Int)?;
+                    if caster_vitals.mana < mana_cost {
+                        return rearm();
+                    }
+                    let new_caster_mana = f32::from_bits(
+                        crate::script_random::real::sub(
+                            caster_vitals.mana.to_bits(),
+                            mana_cost.to_bits(),
+                        )
+                        .map_err(|e| fail(format!("heal mana debit arithmetic: {e}")))?,
+                    )
+                    .max(0.0);
+                    let new_target_life = f32::from_bits(
+                        crate::script_random::real::add(
+                            target_life.to_bits(),
+                            heal_amount.to_bits(),
+                        )
+                        .map_err(|e| fail(format!("heal life arithmetic: {e}")))?,
+                    )
+                    .min(target_max_life);
+                    let padded_cooldown = f32::from_bits(
+                        crate::script_random::real::add(cooldown.to_bits(), cooldown_pad.to_bits())
+                            .map_err(|e| fail(format!("heal cooldown arithmetic: {e}")))?,
+                    );
+                    let delay = padded_cooldown.max(tick.minimum_after_cast);
+                    let mut prepared = rearm_after(delay)?;
+                    prepared.heal = Some(PreparedHealCast {
+                        caster: unit,
+                        target: target_id,
+                        new_caster_mana,
+                        new_target_life,
+                    });
+                    return Ok(prepared);
                 }
             }
             crate::autocast_rules::NegativeFilter::AttackingUnit {

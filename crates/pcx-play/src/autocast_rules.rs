@@ -86,6 +86,8 @@ pub struct Class {
     pub tick: Option<TickTiming>,
     /// `None` when the class's candidate filter does not match a decoded negative-proof shape.
     pub negative_filter: Option<NegativeFilter>,
+    /// Cooldown additive operand read from `CAbilityHeal`/`CAbilityNeutralHeal` `+0x42c` (`0xbed2f0`).
+    pub cooldown_pad: Option<f32>,
 }
 #[derive(Clone, Debug)]
 pub struct Rules {
@@ -141,6 +143,29 @@ const CLASS_NAMES: [&str; 33] = [
 const SCANS_PER_CLASS: usize = 3;
 /// One data scan for the vtables that share an ON handler.
 const FAMILY_SCANS: usize = 1;
+fn decode_heal_cooldown_pad(
+    vtable: &[u8],
+    read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+) -> Result<f32, String> {
+    // `CAbilityHeal` / `CAbilityNeutralHeal` slot `+0x42c` (`0xbed2f0`):
+    // `+0x84: push <imm32>` supplies the float added to `Cool` (`0xbed374`).
+    let slot = 0x42cusize;
+    if vtable.len() < slot + 4 {
+        return Err("heal effect slot outside vtable".into());
+    }
+    let effect_va = word(vtable, slot)?;
+    let b = read(effect_va, 0x90, true)?;
+    shape(&b, 0x84, &[0x68])?;
+    shape(&b, 0x89, &[0xff, 0x77, 0x50])?;
+    let pad_va = word(&b, 0x85)?;
+    let raw = read(pad_va, 4, true)?;
+    let pad = f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    if !pad.is_finite() || pad < 0.0 {
+        return Err("heal cooldown pad is not finite and non-negative".into());
+    }
+    Ok(pad)
+}
+
 fn word(b: &[u8], at: usize) -> Result<u32, String> {
     b.get(at..at + 4)
         .and_then(|s| s.try_into().ok())
@@ -361,6 +386,7 @@ impl Rules {
                 enable: None,
                 tick: None,
                 negative_filter: None,
+                cooldown_pad: None,
             };
             if !class.code.iter().all(u8::is_ascii_alphanumeric)
                 || class.on == 0
@@ -408,6 +434,7 @@ impl Rules {
                 enable: enable.map(|e| e.enable),
                 tick: TickTiming::read(table, &mut read).ok(),
                 negative_filter: NegativeFilter::read(table, &mut read).ok(),
+                cooldown_pad: decode_heal_cooldown_pad(&vtable, &mut read).ok(),
                 ..class
             });
             if let Some(e) = enable
