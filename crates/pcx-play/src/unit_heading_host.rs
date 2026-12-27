@@ -1125,10 +1125,13 @@ impl ObjectHost {
                         }
                     }
                     // Native `0x8a599f -> 0x8a5c10 -> 0x8a7ac0` resets segment selection when a
-                    // waypoint is popped and walks forward along the remaining path to the
-                    // farthest clear waypoint (stopping before the first blocked segment).
-                    if advanced
-                        && next_motion.reach <= 0.0
+                    // route starts or a waypoint is popped, walking forward along the remaining
+                    // path to the farthest clear waypoint (stopping before the first blocked
+                    // segment). This keeps the final waypoint intact so `reach > 0.0` approaches
+                    // still walk all the way into `goal_rem <= reach`.
+                    let needs_segment_pick =
+                        advanced || (next_motion.next == 0 && next_motion.base == from);
+                    if needs_segment_pick
                         && next_motion.next + 1 < next_motion.path.len()
                         && let Some(placement) = self.unit_placement.as_ref()
                     {
