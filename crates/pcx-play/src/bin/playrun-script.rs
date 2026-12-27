@@ -610,13 +610,16 @@ fn run_trace_map(args: &[String]) -> std::process::ExitCode {
     let mut catalog_hex: Option<String> = None;
     let mut preload_files: Vec<String> = Vec::new();
 
-    match pcx_play::headless_startup::start(
+    match pcx_play::headless_startup::start_with(
         &cfg.install,
         mode,
         &map_label,
         &map_bytes,
         cfg.seed,
         None,
+        pcx_play::headless_startup::StartOptions {
+            counter_platform: cfg.step_mode == StepMode::Counter,
+        },
     ) {
         Err(error) => {
             frontier = Some(serde_json::json!({
@@ -635,23 +638,6 @@ fn run_trace_map(args: &[String]) -> std::process::ExitCode {
                 .objects_mut()
                 .enable_combat_trace(65536);
 
-            let mut counter_ok = true;
-            if cfg.step_mode == StepMode::Counter
-                && let Err(error) = startup
-                    .session
-                    .host()
-                    .expect("admitted session")
-                    .objects_mut()
-                    .select_native_counter_platform()
-            {
-                frontier = Some(serde_json::json!({
-                    "tick": 0,
-                    "phase": "counter_init",
-                    "error": error.to_string(),
-                }));
-                counter_ok = false;
-            }
-
             let mut prev_rng_len = 0usize;
             let mut prev_combat_len = 0usize;
             ticks_json.push(snapshot_tick(
@@ -661,65 +647,62 @@ fn run_trace_map(args: &[String]) -> std::process::ExitCode {
                 &mut prev_combat_len,
             ));
 
-            if counter_ok {
-                let step_dur = std::time::Duration::from_micros(cfg.step_us);
-                for tick in 1..=cfg.ticks {
-                    if cfg.escape_at == Some(tick)
-                        && let Err(error) = startup
-                            .session
-                            .host()
-                            .expect("admitted session")
-                            .objects_mut()
-                            .fire_local_player_event("EVENT_PLAYER_END_CINEMATIC")
-                    {
-                        frontier = Some(serde_json::json!({
-                            "tick": tick,
-                            "phase": "escape",
-                            "error": error.to_string(),
-                        }));
-                        ticks_json.push(snapshot_tick(
-                            tick,
-                            &mut startup,
-                            &mut prev_rng_len,
-                            &mut prev_combat_len,
-                        ));
-                        break;
-                    }
+            let step_dur = std::time::Duration::from_micros(cfg.step_us);
+            for tick in 1..=cfg.ticks {
+                if cfg.escape_at == Some(tick)
+                    && let Err(error) = startup
+                        .session
+                        .host()
+                        .expect("admitted session")
+                        .objects_mut()
+                        .fire_local_player_event("EVENT_PLAYER_END_CINEMATIC")
+                {
+                    frontier = Some(serde_json::json!({
+                        "tick": tick,
+                        "phase": "escape",
+                        "error": error.to_string(),
+                    }));
+                    ticks_json.push(snapshot_tick(
+                        tick,
+                        &mut startup,
+                        &mut prev_rng_len,
+                        &mut prev_combat_len,
+                    ));
+                    break;
+                }
 
-                    let step_result = match cfg.step_mode {
-                        StepMode::Legacy => {
-                            startup.step_clock(1).map(|_| ()).map_err(|e| e.to_string())
-                        }
-                        StepMode::Counter => startup
-                            .session
-                            .advance_native_counter_frame(Some(step_dur), 4096)
-                            .map(|_| ())
-                            .map_err(|e| e.to_string()),
-                    };
-
-                    if let Err(error) = step_result {
-                        frontier = Some(serde_json::json!({
-                            "tick": tick,
-                            "phase": "step",
-                            "error": error,
-                        }));
-                        ticks_json.push(snapshot_tick(
-                            tick,
-                            &mut startup,
-                            &mut prev_rng_len,
-                            &mut prev_combat_len,
-                        ));
-                        break;
+                let step_result = match cfg.step_mode {
+                    StepMode::Legacy => {
+                        startup.step_clock(1).map(|_| ()).map_err(|e| e.to_string())
                     }
+                    StepMode::Counter => startup
+                        .step_counter_frame(step_dur)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
+                };
 
-                    if tick % cfg.sample_every == 0 || tick == cfg.ticks {
-                        ticks_json.push(snapshot_tick(
-                            tick,
-                            &mut startup,
-                            &mut prev_rng_len,
-                            &mut prev_combat_len,
-                        ));
-                    }
+                if let Err(error) = step_result {
+                    frontier = Some(serde_json::json!({
+                        "tick": tick,
+                        "phase": "step",
+                        "error": error,
+                    }));
+                    ticks_json.push(snapshot_tick(
+                        tick,
+                        &mut startup,
+                        &mut prev_rng_len,
+                        &mut prev_combat_len,
+                    ));
+                    break;
+                }
+
+                if tick % cfg.sample_every == 0 || tick == cfg.ticks {
+                    ticks_json.push(snapshot_tick(
+                        tick,
+                        &mut startup,
+                        &mut prev_rng_len,
+                        &mut prev_combat_len,
+                    ));
                 }
             }
 
