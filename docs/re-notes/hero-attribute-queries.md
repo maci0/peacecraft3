@@ -82,7 +82,7 @@ gains into the `includeBonuses` false total is inference until those are read.
   as strength and agility. `GetHeroInt(false)` stays at the base total.
 - With `includeBonuses` true, a held item that refuses also refuses `GetHeroStr`,
   `GetHeroAgi` and `GetHeroInt`.
-- `SetHeroStr`/`SetHeroAgi`/`SetHeroInt` are not implemented.
+- `SetHeroStr`/`SetHeroAgi`/`SetHeroInt` (`unit, integer, boolean -> nothing`, `0x4a8ac0`/`0x4a87d0`/`0x4a8840`) are implemented in `unit_hero_host.rs` using `permanent_strength` plus `ObjectHost` side maps (`hero_permanent_agility`/`hero_permanent_intelligence`) and mode 2 (`permanent == true`, flat pool delta) vs mode 1 (`permanent == false`, ratio-preserving repricing) in `0x6be8c0`/`0x680350` for STR/INT vitals. Negative target values currently refuse explicitly.
 
 ## Next static query
 

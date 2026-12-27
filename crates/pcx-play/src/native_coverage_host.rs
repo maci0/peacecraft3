@@ -87,6 +87,7 @@ impl ObjectHost {
             "GetChangingUnitPrevOwner",
             "GetConstructedStructure",
             "GetConstructingStructure",
+            "GetEventDamage",
             "GetEventPlayerState",
             "GetEventUnitState",
             "GetIssuedOrderId",
@@ -345,6 +346,9 @@ impl ObjectHost {
             // unit_construction_host.rs
             "IssueBuildOrderById",
             // unit_hero_host.rs
+            "SetHeroAgi",
+            "SetHeroInt",
+            "SetHeroStr",
             "UnitStripHeroLevel",
             // unit_host.rs
             "AddUnitAnimationProperties",

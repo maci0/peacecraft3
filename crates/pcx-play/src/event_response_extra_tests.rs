@@ -5,6 +5,7 @@ const RESPONSE_DECLARATIONS: &str = r#"
 constant native GetOrderedUnit takes nothing returns unit
 constant native GetChangingUnit takes nothing returns unit
 constant native GetChangingUnitPrevOwner takes nothing returns player
+constant native GetEventDamage takes nothing returns real
 "#;
 
 #[test]
@@ -68,4 +69,22 @@ fn ordered_and_changing_unit_responses_gate_on_their_event_fields() {
     assert_eq!(h.native("GetOrderedUnit", &[]).unwrap(), Value::Null);
     assert_eq!(h.native("GetChangingUnit", &[]).unwrap(), unit);
     assert_eq!(h.native("GetChangingUnitPrevOwner", &[]).unwrap(), prev);
+}
+
+#[test]
+fn get_event_damage_returns_zero_without_damage_context_and_event_amount_with_it() {
+    let mut h = position_host_admitting(
+        1000,
+        16,
+        "// synthetic event damage response",
+        RESPONSE_DECLARATIONS,
+        &[],
+        |h| h,
+    );
+    assert_eq!(h.native("GetEventDamage", &[]).unwrap(), Value::Real(0.0));
+    h.set_event_subject_for_test(EventSubject {
+        damage_bits: Some(42.5_f32.to_bits()),
+        ..EventSubject::default()
+    });
+    assert_eq!(h.native("GetEventDamage", &[]).unwrap(), Value::Real(42.5));
 }

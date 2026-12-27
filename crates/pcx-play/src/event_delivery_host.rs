@@ -42,6 +42,8 @@ pub struct EventSubject {
     pub trained: Option<HandleId>,
     pub trained_type: Option<i32>,
     pub construction: Option<super::unit_construction::Context>,
+    /// Damage amount of the active damage event (`GetEventDamage`), stored as `f32` bits.
+    pub damage_bits: Option<u32>,
 }
 
 /// Units captured when a summoning effect creates a unit.
@@ -102,7 +104,7 @@ struct DeliveryContext {
     active: bool,
 }
 
-const RESPONSES: [&str; 35] = [
+const RESPONSES: [&str; 36] = [
     "GetConstructingStructure",
     "GetConstructedStructure",
     "GetCancelledStructure",
@@ -134,6 +136,7 @@ const RESPONSES: [&str; 35] = [
     "GetClickedDialog",
     "GetClickedButton",
     "GetTriggerPlayer",
+    "GetEventDamage",
     "GetEventPlayerState",
     "GetEventUnitState",
     "GetTriggerWidget",
@@ -645,6 +648,12 @@ impl ObjectHost {
         }
         if name == "GetSpellAbilityId" {
             return Some(Ok(Value::Int(subject.spell_ability.unwrap_or(0))));
+        }
+        if name == "GetEventDamage" {
+            return Some((|| {
+                Self::contract(&self.inner, name, &[], "real", true, None)?;
+                Ok(Value::Real(subject.damage_bits.map_or(0.0, f32::from_bits)))
+            })());
         }
         if matches!(
             name,

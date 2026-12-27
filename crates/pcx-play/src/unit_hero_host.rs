@@ -54,6 +54,12 @@ const ATTRIBUTES: [(&str, &str); 3] = [
     ("GetHeroAgi", "AGI"),
     ("GetHeroInt", "INT"),
 ];
+/// Attribute setters (`unit, integer, boolean -> nothing`) and the stat each modifies.
+const SET_ATTRIBUTES: [(&str, &str); 3] = [
+    ("SetHeroStr", "STR"),
+    ("SetHeroAgi", "AGI"),
+    ("SetHeroInt", "INT"),
+];
 /// Ability-list edits on the unit's ability state. Both are `(unit, integer) returns boolean`.
 const ADD_ABILITY: &str = "UnitAddAbility";
 const REMOVE_ABILITY: &str = "UnitRemoveAbility";
@@ -546,6 +552,8 @@ pub(crate) struct Admission {
     ability: bool,
     /// Admitted `GetHeroStr`, `GetHeroAgi`, `GetHeroInt` in `ATTRIBUTES` order.
     attributes: [bool; 3],
+    /// Admitted `SetHeroStr`, `SetHeroAgi`, `SetHeroInt` in `SET_ATTRIBUTES` order.
+    set_attributes: [bool; 3],
     cooldown_natives: [bool; cooldown::NATIVES.len()],
     experience_natives: [bool; experience::NATIVES.len()],
     /// Admitted `UnitAddAbility`, `UnitRemoveAbility` in that order.
@@ -697,6 +705,24 @@ impl ObjectHost {
             }
             present[index] = true;
         }
+        let mut set_attributes = [false; 3];
+        for (index, (name, _)) in SET_ATTRIBUTES.into_iter().enumerate() {
+            let Some(native) = self.inner.program.natives().get(name) else {
+                continue;
+            };
+            Self::contract(
+                &self.inner,
+                name,
+                &["unit", "integer", "boolean"],
+                "nothing",
+                false,
+                Some(KIND),
+            )?;
+            if native.source != units.declaration_source {
+                return Err(self.inner.error(name, Failure::Source));
+            }
+            set_attributes[index] = true;
+        }
         let [
             learn,
             level,
@@ -823,6 +849,7 @@ impl ObjectHost {
             points,
             ability,
             attributes: [strength, agility, intelligence],
+            set_attributes,
             cooldown_natives,
             experience_natives,
             ability_edit,
@@ -964,6 +991,13 @@ impl ObjectHost {
             let (_, stat) = ATTRIBUTES[index];
             return input.attributes[index].then(|| self.hero_attribute(name, stat, args));
         }
+        if let Some(index) = SET_ATTRIBUTES
+            .iter()
+            .position(|(native, _)| *native == name)
+        {
+            let (_, stat) = SET_ATTRIBUTES[index];
+            return input.set_attributes[index].then(|| self.set_hero_attribute(name, stat, args));
+        }
         if name == MODIFY_SKILL_POINTS {
             return input
                 .modify_skill_points
@@ -1029,6 +1063,12 @@ impl ObjectHost {
         } else {
             AttributeBonus {
                 strength: record.permanent_strength,
+                agility: self.hero_permanent_agility.get(&unit).copied().unwrap_or(0),
+                intelligence: self
+                    .hero_permanent_intelligence
+                    .get(&unit)
+                    .copied()
+                    .unwrap_or(0),
                 ..AttributeBonus::default()
             }
         };
@@ -1048,6 +1088,214 @@ impl ObjectHost {
             return Err(self.hero_error(name, format!("hero attribute {stat} exceeds integer")));
         }
         Ok(Value::Int(value as i32))
+    }
+
+    /// `SetHeroStr` (`0x4a8ac0` -> `0x69db30` -> `0xb3dd30`), `SetHeroAgi` (`0x4a87d0` ->
+    /// `0x69c990` -> `0xb3dbb0`), `SetHeroInt` (`0x4a8840` -> `0x69ce80` -> `0xb3dcc0`).
+    /// Null, removed, non-hero and illusion units are silent no-ops. The `delta` from the
+    /// current base/permanent value is applied to the hero's permanent attribute offset;
+    /// `permanent` chooses flat pool delta (`0x6be8c0`/`0x680350` mode 2) versus
+    /// ratio-preserving repricing (mode 1) for STR/INT vitals.
+    fn set_hero_attribute(
+        &mut self,
+        name: &str,
+        stat: &str,
+        args: &[Value],
+    ) -> Result<Value, Error> {
+        let [unit, Value::Int(new_value), Value::Bool(permanent)] = args else {
+            return Err(self.hero_error(name, "unit, value and permanent flag required".into()));
+        };
+        let unit = match unit {
+            Value::Null => return Ok(Value::Null),
+            Value::Handle(unit) => *unit,
+            _ => return Err(self.hero_error(name, "unit identity required".into())),
+        };
+        if matches!(self.inner.entry(unit)?, Entry::RemovedUnit { .. }) {
+            return Ok(Value::Null);
+        }
+        let record = self.created_unit(unit, name)?;
+        if record.illusion.is_some() {
+            return Ok(Value::Null);
+        }
+        let state = record
+            .abilities
+            .as_ref()
+            .ok_or_else(|| self.hero_error(name, "ability state not admitted".into()))?;
+        let Some(hero) = &state.hero else {
+            return Ok(Value::Null);
+        };
+        if *new_value < 0 {
+            return Err(self.hero_error(
+                name,
+                format!("negative hero attribute {stat} is unsupported"),
+            ));
+        }
+        let initial = self
+            .hero_initial_level()
+            .ok_or_else(|| self.hero_error(name, "hero rules not admitted".into()))?;
+        let permanent_only = AttributeBonus {
+            strength: record.permanent_strength,
+            agility: self.hero_permanent_agility.get(&unit).copied().unwrap_or(0),
+            intelligence: self
+                .hero_permanent_intelligence
+                .get(&unit)
+                .copied()
+                .unwrap_or(0),
+            ..AttributeBonus::default()
+        };
+        let current = Self::derive_hero_attribute(
+            &record.definition,
+            Some((initial, hero.level)),
+            permanent_only,
+            stat,
+        )
+        .map_err(|e| self.hero_error(name, e))?;
+        if f64::from(current) > f64::from(i32::MAX) {
+            return Err(self.hero_error(name, format!("hero attribute {stat} exceeds integer")));
+        }
+        let delta = new_value.checked_sub(current as i32).ok_or_else(|| {
+            self.hero_error(name, format!("hero attribute {stat} delta overflow"))
+        })?;
+        if delta == 0 {
+            return Ok(Value::Null);
+        }
+        let combined = self.unit_hero_bonus(unit)?;
+        let (next_permanent, combined_current) = match stat {
+            "STR" => (
+                record.permanent_strength.checked_add(delta),
+                combined.strength,
+            ),
+            "AGI" => (
+                self.hero_permanent_agility
+                    .get(&unit)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(delta),
+                combined.agility,
+            ),
+            "INT" => (
+                self.hero_permanent_intelligence
+                    .get(&unit)
+                    .copied()
+                    .unwrap_or(0)
+                    .checked_add(delta),
+                combined.intelligence,
+            ),
+            _ => unreachable!("known attribute stat"),
+        };
+        let next_permanent = next_permanent
+            .ok_or_else(|| self.hero_error(name, format!("permanent {stat} overflows")))?;
+        combined_current
+            .checked_add(delta)
+            .ok_or_else(|| self.hero_error(name, format!("combined hero {stat} overflows")))?;
+        let next_vitals = if let Some(mut vitals) = record.vitals {
+            let dead = record.combat.as_ref().is_some_and(|combat| combat.dead);
+            match stat {
+                "STR" => {
+                    let per_str = self
+                        .life_per_strength()
+                        .ok_or_else(|| self.hero_error(name, "life per strength missing".into()))?;
+                    let (life, max_life) = if *permanent {
+                        let change = crate::inventory_powerup_host::scale_life_component(
+                            delta as f32 * per_str,
+                            record.health_handicap,
+                            self.health_rounding(),
+                        );
+                        let next_max = vitals.max_life + change;
+                        if !change.is_finite() || !next_max.is_finite() || next_max <= 0.0 {
+                            return Err(self.hero_error(
+                                name,
+                                "permanent strength life change produces invalid max life".into(),
+                            ));
+                        }
+                        let next_life = if dead {
+                            0.0
+                        } else {
+                            (vitals.life + change).clamp(1.0, next_max)
+                        };
+                        (next_life, next_max)
+                    } else {
+                        let (life, max_life) = crate::inventory_powerup_host::reprice_life_scaled(
+                            vitals.life,
+                            vitals.max_life,
+                            per_str,
+                            delta,
+                            record.health_handicap,
+                            self.health_rounding(),
+                        )
+                        .map_err(|e| self.hero_error(name, e))?;
+                        crate::inventory_powerup_host::clamp_life_pools(life, max_life, dead)
+                    };
+                    vitals.life = life;
+                    vitals.max_life = max_life;
+                }
+                "INT" => {
+                    let per_int = self.mana_per_intelligence().ok_or_else(|| {
+                        self.hero_error(name, "mana per intelligence missing".into())
+                    })?;
+                    let (mana, max_mana) = if *permanent {
+                        let change =
+                            crate::inventory_powerup_host::round_life(delta as f32 * per_int);
+                        let next_max = vitals.max_mana + change;
+                        if !change.is_finite() || !next_max.is_finite() || next_max < 0.0 {
+                            return Err(self.hero_error(
+                                name,
+                                "permanent intelligence mana change produces invalid max mana"
+                                    .into(),
+                            ));
+                        }
+                        ((vitals.mana + change).clamp(0.0, next_max), next_max)
+                    } else {
+                        let (mana, max_mana) = crate::inventory_powerup_host::reprice_mana(
+                            vitals.mana,
+                            vitals.max_mana,
+                            per_int,
+                            delta,
+                        )
+                        .map_err(|e| self.hero_error(name, e))?;
+                        crate::inventory_powerup_host::clamp_mana_pools(mana, max_mana)
+                    };
+                    vitals.mana = mana;
+                    vitals.max_mana = max_mana;
+                }
+                "AGI" => {}
+                _ => unreachable!("known attribute stat"),
+            }
+            Some(vitals)
+        } else {
+            None
+        };
+        match stat {
+            "STR" => {
+                let Entry::Unit { record } = self.inner.entry_mut(unit)? else {
+                    unreachable!("matched a unit above")
+                };
+                record.permanent_strength = next_permanent;
+            }
+            "AGI" => {
+                if next_permanent == 0 {
+                    self.hero_permanent_agility.remove(&unit);
+                } else {
+                    self.hero_permanent_agility.insert(unit, next_permanent);
+                }
+            }
+            "INT" => {
+                if next_permanent == 0 {
+                    self.hero_permanent_intelligence.remove(&unit);
+                } else {
+                    self.hero_permanent_intelligence
+                        .insert(unit, next_permanent);
+                }
+            }
+            _ => unreachable!("known attribute stat"),
+        }
+        if let Some(vitals) = next_vitals {
+            let Entry::Unit { record } = self.inner.entry_mut(unit)? else {
+                unreachable!("matched a unit above")
+            };
+            record.vitals = Some(vitals);
+        }
+        Ok(Value::Null)
     }
 
     /// `UnitIgnoreAlarm` and `UnitIgnoreAlarmToggled` (`0x4af2d0`, `0x4af330`): the first ability

@@ -46,6 +46,9 @@ native SetItemDropID takes item whichItem, integer unitId returns nothing
 native GetHeroStr takes unit whichHero, boolean includeBonuses returns integer
 native GetHeroAgi takes unit whichHero, boolean includeBonuses returns integer
 native GetHeroInt takes unit whichHero, boolean includeBonuses returns integer
+native SetHeroStr takes unit whichHero, integer newStr, boolean permanent returns nothing
+native SetHeroAgi takes unit whichHero, integer newAgi, boolean permanent returns nothing
+native SetHeroInt takes unit whichHero, integer newInt, boolean permanent returns nothing
 native PauseUnit takes unit u, boolean paused returns nothing
 native RemoveUnit takes unit u returns nothing
 native SetUnitPosition takes unit u, real x, real y returns nothing
@@ -4728,6 +4731,122 @@ fn removed_hero_reads_zero_because_the_native_handle_gate_fails() {
     h.native("RemoveUnit", &[Value::Handle(hero)]).unwrap();
     assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, true), Ok(0));
     assert_eq!(hero_attribute(&mut h, "GetHeroInt", hero, false), Ok(0));
+}
+
+#[test]
+fn set_hero_attributes_update_base_stats_and_apply_permanent_or_ratio_vital_modes() {
+    let Fixture {
+        mut h,
+        ordinary,
+        hero,
+    } = open();
+    let base_vitals = h.unit_vitals(hero).unwrap().unwrap();
+    assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, false), Ok(10));
+    assert_eq!(hero_attribute(&mut h, "GetHeroAgi", hero, false), Ok(5));
+    assert_eq!(hero_attribute(&mut h, "GetHeroInt", hero, false), Ok(7));
+
+    // Held passive item bonuses (+5 STR, +2 AGI) remain outside `includeBonuses == false`.
+    let passive = item(&mut h, b"pstr", 0.0);
+    assert_eq!(add(&mut h, hero, passive), Ok(Value::Bool(true)));
+    set_life(&mut h, hero, base_vitals.max_life / 2.0);
+    let damaged_before = h.unit_vitals(hero).unwrap().unwrap();
+
+    // Permanent STR increase (+4): flat +100 delta to both current and max life.
+    assert_eq!(
+        h.native(
+            "SetHeroStr",
+            &[Value::Handle(hero), Value::Int(14), Value::Bool(true)],
+        ),
+        Ok(Value::Null)
+    );
+    assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, false), Ok(14));
+    assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, true), Ok(19));
+    let after_perm_str = h.unit_vitals(hero).unwrap().unwrap();
+    assert_eq!(
+        after_perm_str.max_life,
+        damaged_before.max_life + 4.0 * LIFE_PER_STRENGTH
+    );
+    assert_eq!(
+        after_perm_str.life,
+        damaged_before.life + 4.0 * LIFE_PER_STRENGTH
+    );
+
+    // Non-permanent STR change (-4): ratio-preserving repricing back to base max life.
+    assert_eq!(
+        h.native(
+            "SetHeroStr",
+            &[Value::Handle(hero), Value::Int(10), Value::Bool(false)],
+        ),
+        Ok(Value::Null)
+    );
+    assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, false), Ok(10));
+    assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, true), Ok(15));
+    let after_ratio_str = h.unit_vitals(hero).unwrap().unwrap();
+    assert_eq!(after_ratio_str.max_life, damaged_before.max_life);
+    let expected_ratio_life =
+        (after_ratio_str.max_life * (after_perm_str.life / after_perm_str.max_life) + 0.5).floor();
+    assert_eq!(after_ratio_str.life, expected_ratio_life);
+
+    // AGI updates base and bonus totals without altering life or mana.
+    let before_agi = h.unit_vitals(hero).unwrap().unwrap();
+    assert_eq!(
+        h.native(
+            "SetHeroAgi",
+            &[Value::Handle(hero), Value::Int(11), Value::Bool(true)],
+        ),
+        Ok(Value::Null)
+    );
+    assert_eq!(hero_attribute(&mut h, "GetHeroAgi", hero, false), Ok(11));
+    assert_eq!(hero_attribute(&mut h, "GetHeroAgi", hero, true), Ok(13));
+    assert_eq!(h.unit_vitals(hero).unwrap().unwrap(), before_agi);
+
+    // Permanent INT increase (+2): flat +30 delta to both current and max mana.
+    let before_int = h.unit_vitals(hero).unwrap().unwrap();
+    assert_eq!(
+        h.native(
+            "SetHeroInt",
+            &[Value::Handle(hero), Value::Int(9), Value::Bool(true)],
+        ),
+        Ok(Value::Null)
+    );
+    assert_eq!(hero_attribute(&mut h, "GetHeroInt", hero, false), Ok(9));
+    assert_eq!(hero_attribute(&mut h, "GetHeroInt", hero, true), Ok(9));
+    let after_int = h.unit_vitals(hero).unwrap().unwrap();
+    assert_eq!(after_int.max_mana, before_int.max_mana + 30.0);
+    assert_eq!(after_int.mana, before_int.mana + 30.0);
+
+    // Negative attribute requests refuse explicitly without mutating state.
+    assert!(
+        h.native(
+            "SetHeroStr",
+            &[Value::Handle(hero), Value::Int(-1), Value::Bool(true)],
+        )
+        .is_err()
+    );
+    assert_eq!(hero_attribute(&mut h, "GetHeroStr", hero, false), Ok(10));
+
+    // Ordinary, null, and removed units are silent no-ops.
+    for native in ["SetHeroStr", "SetHeroAgi", "SetHeroInt"] {
+        assert_eq!(
+            h.native(
+                native,
+                &[Value::Handle(ordinary), Value::Int(20), Value::Bool(true)],
+            ),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            h.native(native, &[Value::Null, Value::Int(20), Value::Bool(true)]),
+            Ok(Value::Null)
+        );
+    }
+    h.native("RemoveUnit", &[Value::Handle(hero)]).unwrap();
+    assert_eq!(
+        h.native(
+            "SetHeroStr",
+            &[Value::Handle(hero), Value::Int(25), Value::Bool(true)],
+        ),
+        Ok(Value::Null)
+    );
 }
 
 #[test]

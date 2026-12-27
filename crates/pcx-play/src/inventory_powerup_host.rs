@@ -14,13 +14,13 @@ pub struct Grant {
 
 /// Legacy half-up rounding for paths that have not yet admitted the selected
 /// unit-pool rounder. New health and strength paths pass `LifeRounding` instead.
-pub(super) fn round_life(value: f32) -> f32 {
+pub(crate) fn round_life(value: f32) -> f32 {
     (value + 0.5).floor()
 }
 
 /// One health component after the owner's handicap factor. The native unit-pool
 /// callback rounds the scaled component before it computes the pool delta.
-pub(super) fn scale_life_component(value: f32, factor: f32, rounding: Option<LifeRounding>) -> f32 {
+pub(crate) fn scale_life_component(value: f32, factor: f32, rounding: Option<LifeRounding>) -> f32 {
     if factor == 1.0 {
         value
     } else {

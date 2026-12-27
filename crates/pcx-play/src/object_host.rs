@@ -69,6 +69,10 @@ pub struct ObjectHost {
     unit_loaded_in: std::collections::BTreeMap<HandleId, HandleId>,
     /// Uniform model scale set by `SetUnitScale` (`scaleX`; `scaleY`/`scaleZ` ignored per `0x4abb60`).
     unit_model_scale: std::collections::BTreeMap<HandleId, f32>,
+    /// Permanent agility adjustment from `SetHeroAgi`, keyed by unit handle.
+    hero_permanent_agility: std::collections::BTreeMap<HandleId, i32>,
+    /// Permanent intelligence adjustment from `SetHeroInt`, keyed by unit handle.
+    hero_permanent_intelligence: std::collections::BTreeMap<HandleId, i32>,
     morph_fault: Option<String>,
     unit_expirations: std::collections::BTreeMap<HandleId, f64>,
     training: unit_training::State,
@@ -417,6 +421,8 @@ impl ObjectHost {
             rooted_defense: std::collections::BTreeMap::new(),
             unit_loaded_in: std::collections::BTreeMap::new(),
             unit_model_scale: std::collections::BTreeMap::new(),
+            hero_permanent_agility: std::collections::BTreeMap::new(),
+            hero_permanent_intelligence: std::collections::BTreeMap::new(),
             morph_fault: None,
             unit_expirations: std::collections::BTreeMap::new(),
             indicators: None,

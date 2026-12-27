@@ -530,12 +530,17 @@ impl ObjectHost {
             .is_some_and(|rules| rules.is_hero_reincarnation(class))
     }
 
-    /// Flat hero bonus of a unit: retained powerup strength plus passive bonuses of held items.
+    /// Flat hero bonus of a unit: retained powerup/setter attributes plus passive bonuses of held items.
     pub(crate) fn unit_hero_bonus(&self, unit: HandleId) -> Result<AttributeBonus, Error> {
+        let record = self.executed_unit(unit)?;
         let mut bonus = AttributeBonus {
-            strength: self.executed_unit(unit)?.permanent_strength,
-            agility: 0,
-            intelligence: 0,
+            strength: record.permanent_strength,
+            agility: self.hero_permanent_agility.get(&unit).copied().unwrap_or(0),
+            intelligence: self
+                .hero_permanent_intelligence
+                .get(&unit)
+                .copied()
+                .unwrap_or(0),
             armor: 0,
             damage: 0,
             max_life: 0,

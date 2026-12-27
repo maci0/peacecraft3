@@ -251,7 +251,8 @@ pub struct ExecutedUnit {
     pub vitals: Option<super::Vitals>,
     /// Weapon, armor and attack state when combat is admitted.
     pub combat: Option<super::Combat>,
-    /// Permanent strength granted by automatic powerups, added to derived STR. Zero before any grant.
+    /// Permanent strength granted by automatic powerups or `SetHeroStr`, added to derived STR.
+    /// Zero before any grant or adjustment.
     pub permanent_strength: i32,
     /// Health factor applied to this unit's base and strength life terms.
     /// Ownership changes retain it; a new unit uses its owner's current factor.
