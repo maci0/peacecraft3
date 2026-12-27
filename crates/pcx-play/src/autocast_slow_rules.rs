@@ -77,9 +77,12 @@ impl Rules {
             return Err("Slow ranked numeric fallback differs from its comparison".into());
         }
 
-        let load = read(loader, 43, true)?;
+        let load = read(loader, 44, true)?;
         shape(&load, 0, &[0xff, 0x35])?;
-        shape(&load, 40, &[0x89, 0x47, column_offset])?;
+        // `Aslo` emits `mov [edi+0x28], eax; push esi` (offset 40); `Afae` emits `push esi; mov [edi+0x24], eax` (offset 41).
+        if shape(&load, 40, &[0x89, 0x47, column_offset]).is_err() {
+            shape(&load, 40, &[0x56, 0x89, 0x47, column_offset])?;
+        }
         if call(&load, loader, 32)? != 0x6b06a0 {
             return Err("Slow ranked column loader differs".into());
         }
