@@ -2993,9 +2993,11 @@ fn held_intelligence_scales_regeneration_before_the_mana_fraction() {
     )
     .unwrap();
     advance_passive_regen(&mut h, 3.);
+    // With base `manaN = 50`, removing `pint` reprices `6.25 * (155 / 200) = 4.84375 -> 5.0`,
+    // then adds `(2.0 + 7 * 0.05) * 1.5 = 3.525`.
     assert_close(
         mana_of(&h, hero),
-        7.525,
+        8.525,
         "drop reprices current before regen",
     );
 }

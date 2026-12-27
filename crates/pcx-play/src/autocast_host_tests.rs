@@ -1063,7 +1063,7 @@ set B=CreateUnit(Player(5),'u001',120.,16.,0.)
 endfunction
 "#;
     let extra = format!(
-        "{}\n{}\nnative KillUnit takes unit u returns nothing\n",
+        "{}\n{}{DECLARATIONS}",
         enumeration::TRIGGERS,
         super::super::activity::ORDERS
     );
