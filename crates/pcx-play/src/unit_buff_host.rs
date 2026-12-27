@@ -342,6 +342,43 @@ impl ObjectHost {
         Ok(icons)
     }
 
+    /// Active buff `(rawcode, Targetart, Targetattach)` entries for attaching
+    /// buff/aura effect models to a unit, deduplicated by `(rawcode, Targetart)`
+    /// in application order.
+    pub fn unit_buff_target_effects(&self, unit: HandleId) -> Result<Vec<BuffTargetEffect>, Error> {
+        let buffs = self.unit_buffs(unit)?;
+        if buffs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Ok(input) = self.heroes_admission() else {
+            return Ok(Vec::new());
+        };
+        let mut seen = Vec::new();
+        let mut effects = Vec::new();
+        for buff in buffs {
+            let raw = buff.rawcode();
+            let Ok(code) = std::str::from_utf8(&raw) else {
+                continue;
+            };
+            let Ok(object) = input
+                .tables
+                .object(pcx_objects::editor::defaults::Family::Buff, code)
+            else {
+                continue;
+            };
+            let target_arts = object.profile("Targetart");
+            let target_attaches = object.profile("Targetattach");
+            parse_target_effects(
+                raw,
+                target_arts.iter().map(|cell| cell.text),
+                target_attaches.iter().map(|cell| cell.text),
+                &mut seen,
+                &mut effects,
+            );
+        }
+        Ok(effects)
+    }
+
     /// Removes every active buff of `rawcode` from a unit and reports whether one was present.
     pub(crate) fn detach_unit_buff(&mut self, unit: HandleId, rawcode: [u8; 4]) -> bool {
         let Some(active) = self.unit_buffs.active.get_mut(&unit) else {
@@ -467,6 +504,37 @@ impl ObjectHost {
             self.remove_matching_buffs(id, &options)?;
             Ok(Value::Null)
         })())
+    }
+}
+
+/// `(rawcode, Targetart, Targetattach)` entry for one active buff effect.
+pub type BuffTargetEffect = ([u8; 4], String, Option<String>);
+
+fn parse_target_effects<'a>(
+    raw: [u8; 4],
+    target_arts: impl IntoIterator<Item = &'a str>,
+    target_attaches: impl IntoIterator<Item = &'a str>,
+    seen: &mut Vec<([u8; 4], String)>,
+    out: &mut Vec<BuffTargetEffect>,
+) {
+    let attach = target_attaches
+        .into_iter()
+        .map(str::trim)
+        .find(|text| !text.is_empty() && !matches!(*text, "_" | "-"))
+        .map(str::to_string);
+    for entry in target_arts {
+        for art in entry.split(',') {
+            let art = art.trim();
+            if art.is_empty() || matches!(art, "_" | "-") {
+                continue;
+            }
+            let key = (raw, art.to_ascii_lowercase());
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            out.push((raw, art.to_string(), attach.clone()));
+        }
     }
 }
 
@@ -614,5 +682,34 @@ mod tests {
         assert!(should_remove(&dispellable, &require_auto));
         assert!(!should_remove(&opaque, &require_auto));
         assert!(should_remove(&opaque, &keep_timed));
+    }
+
+    #[test]
+    fn target_effects_split_dedup_and_preserve_attach() {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        parse_target_effects(
+            *b"BHad",
+            [
+                " _, Abilities\\Spells\\Human\\DevotionAura\\DevotionAura.mdl , - , abilities\\spells\\human\\devotionaura\\devotionaura.mdl ",
+            ],
+            ["_", "origin"],
+            &mut seen,
+            &mut out,
+        );
+        parse_target_effects(*b"BHab", [" "], ["-"], &mut seen, &mut out);
+        parse_target_effects(*b"Bcor", ["first.mdl, second.mdl"], [], &mut seen, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                (
+                    *b"BHad",
+                    "Abilities\\Spells\\Human\\DevotionAura\\DevotionAura.mdl".to_string(),
+                    Some("origin".to_string()),
+                ),
+                (*b"Bcor", "first.mdl".to_string(), None),
+                (*b"Bcor", "second.mdl".to_string(), None),
+            ]
+        );
     }
 }
