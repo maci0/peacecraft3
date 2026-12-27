@@ -1125,7 +1125,7 @@ impl ObjectHost {
                     let target = next_motion.path[next_motion.next];
                     let is_last = next_motion.next + 1 == next_motion.path.len();
                     let at_last_waypoint = match cell_size {
-                        Some(cs) if is_last => rules
+                        Some(cs) if is_last && next_motion.reach <= 0.0 => rules
                             .waypoint_reached(numeric, from, target, cs)
                             .map_err(|e| self.heading_error(e.to_string()))?,
                         _ => false,
@@ -1178,12 +1178,15 @@ impl ObjectHost {
                     // `motion.reach` against `motion.goal` instead (also covers `pathing_off`).
                     let goal_rem = (f64::from(next_motion.goal[0]) - f64::from(next_kin.pos[0]))
                         .hypot(f64::from(next_motion.goal[1]) - f64::from(next_kin.pos[1]));
-                    let at_fallback_wp = cell_size.is_none() && rem <= f64::from(step_len);
+                    let at_fallback_wp = (cell_size.is_none() || next_motion.reach > 0.0)
+                        && rem <= f64::from(step_len);
                     let at_goal_reach = is_last
                         && next_motion.reach > 0.0
                         && goal_rem <= f64::from(next_motion.reach);
                     let reached = at_last_waypoint || at_fallback_wp || at_goal_reach;
-                    // Native `0x8a57e0` never snaps position onto the waypoint/goal coordinate.
+                    // Native `0x8a57e0` never snaps position onto zero-reach waypoints/goals;
+                    // reach-bounded approaches still land on their approach point so harvest
+                    // and interaction checks never strand a unit outside `reach`.
                     let next_pos = if at_fallback_wp && is_last {
                         target
                     } else {
