@@ -82,6 +82,7 @@ impl ObjectHost {
             "SetTerrainFogEx",
             // event_delivery_host.rs
             "GetAttacker",
+            "GetBuyingUnit",
             "GetCancelledStructure",
             "GetChangingUnit",
             "GetChangingUnitPrevOwner",
@@ -103,6 +104,7 @@ impl ObjectHost {
             "GetRevivingUnit",
             "GetSellingUnit",
             "GetSoldItem",
+            "GetSoldUnit",
             "GetSpellAbilityId",
             "GetSpellTargetUnit",
             "GetSummonedUnit",

@@ -1448,8 +1448,10 @@ constant native ConvertItemType takes integer i returns itemtype
 constant native ConvertPlayerState takes integer i returns playerstate
 native SetPlayerState takes player p, playerstate setting, integer value returns nothing
 constant native GetPlayerState takes player p, playerstate setting returns integer
+constant native GetBuyingUnit takes nothing returns unit
 constant native GetSellingUnit takes nothing returns unit
 constant native GetSoldItem takes nothing returns item
+constant native GetSoldUnit takes nothing returns unit
 globals
 constant playerunitevent EVENT_PLAYER_UNIT_SELL_ITEM=ConvertPlayerUnitEvent(274)
 constant playerstate PLAYER_STATE_RESOURCE_GOLD=ConvertPlayerState(1)
@@ -1734,10 +1736,12 @@ fn sale_debits_gold_places_the_item_decrements_stock_and_delivers_completed_stat
     let fired = h.take_fired_event().expect("sell event queued");
     h.begin_fired_event(&fired).unwrap().unwrap();
     assert_eq!(h.native("GetSellingUnit", &[]).unwrap(), shop);
+    assert_eq!(h.native("GetBuyingUnit", &[]).unwrap(), buyer);
     assert_eq!(
         h.native("GetSoldItem", &[]).unwrap(),
         Value::Handle(sold_item)
     );
+    assert_eq!(h.native("GetSoldUnit", &[]).unwrap(), Value::Null);
     // Callback sees the completed sale.
     let during = sale_state(&mut h, &owner, &shop, &buyer, I001);
     assert_eq!(during.gold, Value::Int(50));
@@ -1749,7 +1753,19 @@ fn sale_debits_gold_places_the_item_decrements_stock_and_delivers_completed_stat
         Value::Null,
         "no context after delivery"
     );
+    assert_eq!(h.native("GetBuyingUnit", &[]).unwrap(), Value::Null);
     assert_eq!(h.native("GetSoldItem", &[]).unwrap(), Value::Null);
+    assert_eq!(h.native("GetSoldUnit", &[]).unwrap(), Value::Null);
+    let Value::Handle(buyer_handle) = buyer else {
+        panic!("expected buyer unit handle");
+    };
+    h.set_event_subject_for_test(crate::playercolor_host::EventSubject {
+        sold_unit: Some(buyer_handle),
+        ..crate::playercolor_host::EventSubject::default()
+    });
+    assert_eq!(h.native("GetSoldUnit", &[]).unwrap(), buyer);
+    assert_eq!(h.native("GetBuyingUnit", &[]).unwrap(), Value::Null);
+    h.set_event_subject_for_test(crate::playercolor_host::EventSubject::default());
     assert!(h.take_fired_event().is_none());
 }
 

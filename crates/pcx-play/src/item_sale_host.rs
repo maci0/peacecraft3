@@ -228,6 +228,7 @@ impl ObjectHost {
                 shop,
                 item: item_handle,
             }),
+            buyer: Some(buyer),
             ..EventSubject::default()
         };
         for (trigger, filter, event) in events {

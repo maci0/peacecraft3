@@ -41,6 +41,10 @@ pub struct EventSubject {
     pub morph: Option<super::unit_morph::Context>,
     /// Shop sale in progress: the seller and the sold item, set only by a queued sale.
     pub sale: Option<SaleContext>,
+    /// Buying unit on sell/pawn events (`GetBuyingUnit`).
+    pub buyer: Option<HandleId>,
+    /// Sold unit on `EVENT_*_UNIT_SELL` events (`GetSoldUnit`).
+    pub sold_unit: Option<HandleId>,
     pub summon: Option<SummonContext>,
     pub hero: Option<HeroEvent>,
     pub trained: Option<HandleId>,
@@ -108,7 +112,8 @@ struct DeliveryContext {
     active: bool,
 }
 
-const RESPONSES: [&str; 38] = [
+const RESPONSES: [&str; 40] = [
+    "GetBuyingUnit",
     "GetConstructingStructure",
     "GetConstructedStructure",
     "GetCancelledStructure",
@@ -132,6 +137,7 @@ const RESPONSES: [&str; 38] = [
     "GetTriggerUnit",
     "GetSellingUnit",
     "GetSoldItem",
+    "GetSoldUnit",
     "GetManipulatedItem",
     "GetManipulatingUnit",
     "GetEnteringUnit",
@@ -741,7 +747,12 @@ impl ObjectHost {
         }
         if matches!(
             name,
-            "GetOrderedUnit" | "GetChangingUnit" | "GetChangingUnitPrevOwner" | "GetRevivingUnit"
+            "GetBuyingUnit"
+                | "GetOrderedUnit"
+                | "GetChangingUnit"
+                | "GetChangingUnitPrevOwner"
+                | "GetRevivingUnit"
+                | "GetSoldUnit"
         ) {
             let result_ty = if name == "GetChangingUnitPrevOwner" {
                 "player"
@@ -769,7 +780,9 @@ impl ObjectHost {
                 .then_some(subject.unit)
                 .flatten(),
             "GetChangingUnitPrevOwner" => subject.prev_owner,
+            "GetBuyingUnit" => subject.buyer,
             "GetRevivingUnit" => subject.reviving,
+            "GetSoldUnit" => subject.sold_unit,
             "GetTrainedUnit" => subject.trained,
             "GetLevelingUnit" => matches!(subject.hero, Some(HeroEvent::Level))
                 .then_some(subject.unit)
