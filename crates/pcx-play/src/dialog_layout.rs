@@ -288,6 +288,54 @@ fn decode_pause_dim_alpha(
     Ok(1.0 - r * ambient)
 }
 
+/// Decodes `CTextArea`'s unconditional right wrap margin (`0x885cda`:
+/// `subss xmm1, dword ptr [0xec8f14]` = `0.0165f`) subtracted alongside
+/// `scrollbar->GetWidth()` and `2 * inset` in `0x885c20` / `0x885320`.
+pub fn text_area_wrap_margin(image: &[u8], origin: AssetIdentity) -> Result<f32, String> {
+    let fail = |why: &str| format!("text area wrap margin {}: {why}", origin.source);
+    if image.len() > 32 << 20
+        || sha256(image) != crate::menu_lighting::REVIEWED_IMAGE
+        || [&origin.source, &origin.edition, &origin.version]
+            .iter()
+            .any(|s| s.trim().is_empty())
+    {
+        return Err(fail("unsupported client identity"));
+    }
+    let pe = Pe::parse(
+        image,
+        RuleInputBudget {
+            image_bytes: 32 << 20,
+            profile_bytes: 64 << 10,
+            sections: 96,
+        },
+    )
+    .map_err(|e| fail(&e.to_string()))?;
+    decode_text_area_wrap_margin(|va, len, code| {
+        pe.read_from(va, code)
+            .map_err(|e| e.to_string())?
+            .get(..len)
+            .ok_or_else(|| "truncated text area margin instruction/data record".into())
+            .map(<[u8]>::to_vec)
+    })
+    .map_err(|e| fail(&e))
+}
+
+fn decode_text_area_wrap_margin(
+    mut read: impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+) -> Result<f32, String> {
+    // 0x885cda: subss xmm1, dword ptr [addr]
+    let ins = read(0x885cda, 8, true)?;
+    if ins[..4] != [0xf3, 0x0f, 0x5c, 0x0d] {
+        return Err("unsupported text area wrap margin instruction".into());
+    }
+    let addr = u32::from_le_bytes(ins[4..8].try_into().unwrap());
+    let val = f32::from_le_bytes(read(addr, 4, false)?.try_into().unwrap());
+    if !val.is_finite() || !(0.0..=0.2).contains(&val) {
+        return Err("invalid text area wrap margin operand".into());
+    }
+    Ok(val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +513,51 @@ mod tests {
         )
         .unwrap();
         assert!((alpha - 0.625).abs() < 1e-6);
+    }
+    #[test]
+    fn text_area_wrap_margin_decodes_and_refuses_invalid() {
+        let build = |val: f32, opcode: [u8; 4]| {
+            let mut map = std::collections::BTreeMap::new();
+            let addr = 0x4000u32;
+            let mut ins = opcode.to_vec();
+            ins.extend(addr.to_le_bytes());
+            map.insert(0x885cdau32, ins);
+            map.insert(addr, val.to_le_bytes().to_vec());
+            map
+        };
+        let eval = |map: std::collections::BTreeMap<u32, Vec<u8>>| {
+            decode_text_area_wrap_margin(|va, len, _| {
+                map.get(&va)
+                    .filter(|b| b.len() >= len)
+                    .map(|b| b[..len].to_vec())
+                    .ok_or_else(|| "missing".into())
+            })
+        };
+        assert_eq!(
+            eval(build(0.0165, [0xf3, 0x0f, 0x5c, 0x0d])).unwrap(),
+            0.0165
+        );
+        assert_eq!(eval(build(0.0, [0xf3, 0x0f, 0x5c, 0x0d])).unwrap(), 0.0);
+        assert!(eval(build(-0.01, [0xf3, 0x0f, 0x5c, 0x0d])).is_err());
+        assert!(eval(build(0.5, [0xf3, 0x0f, 0x5c, 0x0d])).is_err());
+        assert!(eval(build(0.0165, [0x90, 0x90, 0x90, 0x90])).is_err());
+        assert!(text_area_wrap_margin(&[], origin()).is_err());
+    }
+    #[test]
+    #[ignore = "requires explicit PEACECRAFT3_DIALOG_LAYOUT_IMAGE containing the qualified local client"]
+    fn local_original_text_area_wrap_margin_reads_qualified_operand() {
+        let path =
+            std::env::var_os("PEACECRAFT3_DIALOG_LAYOUT_IMAGE").expect("explicit local client");
+        let image = std::fs::read(&path).unwrap();
+        let margin = text_area_wrap_margin(
+            &image,
+            AssetIdentity {
+                source: std::path::PathBuf::from(path).display().to_string(),
+                edition: "selected local legacy".into(),
+                version: "PE VERSIONINFO 1.29.2.9231".into(),
+            },
+        )
+        .unwrap();
+        assert!((margin - 0.0165).abs() < 1e-6);
     }
 }

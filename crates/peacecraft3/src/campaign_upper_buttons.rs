@@ -259,6 +259,7 @@ struct Source {
     fonts: HashMap<String, Handle<Font>>,
     font_policy: Arc<pcx_play::font_pair_policy::PairPolicy>,
     pause_dim_alpha: f32,
+    text_area_wrap_margin: f32,
     backdrop: glue_menu::Backdrop,
     details_backdrop: glue_menu::Backdrop,
     row_backdrop: Option<glue_menu::Backdrop>,
@@ -528,10 +529,13 @@ fn project(
                     image,
                     origin.clone(),
                 )?);
-                let pause_dim_alpha = pcx_play::dialog_layout::pause_dim_alpha(image, origin)?;
-                Ok((font_policy, pause_dim_alpha))
+                let pause_dim_alpha =
+                    pcx_play::dialog_layout::pause_dim_alpha(image, origin.clone())?;
+                let text_area_wrap_margin =
+                    pcx_play::dialog_layout::text_area_wrap_margin(image, origin)?;
+                Ok((font_policy, pause_dim_alpha, text_area_wrap_margin))
             })
-            .and_then(|(font_policy, pause_dim_alpha)| {
+            .and_then(|(font_policy, pause_dim_alpha, text_area_wrap_margin)| {
                 load(
                     &reader,
                     host.objects()
@@ -539,6 +543,7 @@ fn project(
                         .map_err(|e| e.to_string()),
                     font_policy,
                     pause_dim_alpha,
+                    text_area_wrap_margin,
                     &mut fonts,
                     &mut images,
                 )
@@ -752,6 +757,7 @@ fn load(
     race: Result<Option<String>, String>,
     font_policy: Arc<pcx_play::font_pair_policy::PairPolicy>,
     pause_dim_alpha: f32,
+    text_area_wrap_margin: f32,
     fonts: &mut Assets<Font>,
     images: &mut Assets<Image>,
 ) -> Result<Source, String> {
@@ -1005,6 +1011,7 @@ fn load(
     Ok(Source {
         font_policy,
         pause_dim_alpha,
+        text_area_wrap_margin,
         receipts,
         quests_key,
         message_log,
@@ -2091,8 +2098,9 @@ fn quest_log(
             }
         }
         if let Some(description) = quest.description {
-            // Unverified inference: reserve `QuestDisplayScrollBar`'s authored
-            // width on the right wrap edge (pending `0x885850` scrollbar trace).
+            // Native `CTextArea` (`0x885c20` / `0x885320`) unconditionally
+            // subtracts `scrollbar->GetWidth()`, `2 * inset`, and `0x885cda`
+            // (`source.text_area_wrap_margin`) from the wrap width.
             let scrollbar_width = source
                 .fdf
                 .width("QuestDisplayScrollBar")
@@ -2101,9 +2109,11 @@ fn quest_log(
                 .filter(|v| v.is_finite() && *v > 0.)
                 .unwrap_or(0.);
             let display_left = (display_rect.left - left + inset).max(0.);
-            let display_right =
-                (right - (display_rect.left + display_rect.width) + inset + scrollbar_width)
-                    .max(0.);
+            let display_right = (right - (display_rect.left + display_rect.width)
+                + inset
+                + scrollbar_width
+                + source.text_area_wrap_margin)
+                .max(0.);
             let display = commands
                 .spawn((
                     Node {
@@ -2287,6 +2297,7 @@ mod tests {
         Source {
             font_policy: Arc::new(pcx_play::font_pair_policy::fixtures::synthetic()),
             pause_dim_alpha: 0.5,
+            text_area_wrap_margin: 0.0,
             receipts: Vec::new(),
             fdf,
             globals: String::new(),
