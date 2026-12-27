@@ -678,7 +678,11 @@ fn paint(
                     session: witness.clone(),
                     order: None,
                 },
-                crate::campaign_inventory::ControlTooltip { name, ubertip: tip },
+                crate::campaign_inventory::ControlTooltip {
+                    name,
+                    ubertip: tip,
+                    mana_cost: None,
+                },
                 crate::campaign_inventory::TooltipAnchor {
                     rect: pcx_play::inventory_layout::Rect {
                         x: slot as f32 * geometry.icon,

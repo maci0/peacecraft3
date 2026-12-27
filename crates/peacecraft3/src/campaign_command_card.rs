@@ -99,6 +99,7 @@ struct Icon {
     kind: Kind,
     data: IconData,
     tooltip: Result<ability_profile::Tooltip, String>,
+    mana_cost: Option<i32>,
     order: Option<i32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,6 +479,7 @@ impl CommandCard {
                         hotkey,
                     },
                     tooltip: Err("input test".into()),
+                    mana_cost: None,
                     order: None,
                 })
                 .collect(),
@@ -602,6 +604,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                     hotkey: source.hotkey("CmdCancelBuild", Field::Hotkey, 0, Some(cancel.hotkey)),
                 },
                 tooltip: Ok(cancel.tooltip.clone()),
+                mana_cost: None,
                 order: None,
             }],
         }));
@@ -654,6 +657,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                     ),
                 },
                 tooltip: Ok(profile.tooltip.clone()),
+                mana_cost: None,
                 order: None,
             });
         }
@@ -681,6 +685,10 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 .ability_tooltip(unit, command.ability)
                 .map_err(|e| e.to_string())
                 .and_then(|tip| tip.ok_or("command has no learned tooltip".into()));
+            let mana_cost = objects
+                .ability_mana_cost(unit, command.ability)
+                .ok()
+                .flatten();
             icons.push(Icon {
                 active: false,
                 rank: None,
@@ -698,6 +706,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                     ),
                 },
                 tooltip,
+                mana_cost,
                 order: Some(command.order),
             });
         }
@@ -733,6 +742,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 ),
             },
             tooltip: train_tooltip(command.tooltip, &option),
+            mana_cost: None,
             order: None,
         });
     }
@@ -763,6 +773,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 ),
             },
             tooltip: command.tooltip,
+            mana_cost: None,
             order: None,
         });
     }
@@ -789,6 +800,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 hotkey: source.hotkey("CmdSelectSkill", Field::Hotkey, 0, Some(button.hotkey)),
             },
             tooltip: Ok(button.tooltip.clone()),
+            mana_cost: None,
             order: None,
         });
     }
@@ -806,6 +818,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
             .ability_tooltip(unit, data.ability)
             .map_err(|e| e.to_string())
             .and_then(|tip| tip.ok_or("command has no learned tooltip".into()));
+        let mana_cost = objects.ability_mana_cost(unit, data.ability).ok().flatten();
         icons.push(Icon {
             active: false,
             rank: None,
@@ -818,6 +831,7 @@ fn wanted(objects: &ObjectHost, source: &Source, page: SkillPage) -> Result<Opti
                 hotkey: None,
             },
             tooltip,
+            mana_cost,
             order: None,
         });
     }
@@ -882,6 +896,7 @@ fn building_page(
                 ),
             },
             tooltip: command.tooltip,
+            mana_cost: None,
             order: None,
         });
     }
@@ -904,6 +919,7 @@ fn building_page(
             hotkey: source.hotkey("CmdCancel", Field::Hotkey, 0, Some(cancel.hotkey)),
         },
         tooltip: Ok(cancel.tooltip.clone()),
+        mana_cost: None,
         order: None,
     });
     Ok(Some(View { unit, icons }))
@@ -951,6 +967,7 @@ fn research_page(
                 title: icon.title,
                 description: icon.description,
             }),
+            mana_cost: None,
             order: None,
         });
     }
@@ -973,6 +990,7 @@ fn research_page(
             hotkey: source.hotkey("CmdCancel", Field::Hotkey, 0, Some(button.hotkey)),
         },
         tooltip: Ok(button.tooltip.clone()),
+        mana_cost: None,
         order: None,
     });
     Ok(Some(View { unit, icons }))
@@ -1206,6 +1224,7 @@ fn paint(
             icon.order,
             rect,
             &icon.tooltip,
+            icon.mana_cost,
             icon.unavailable.is_some() || icon.blocked_learning,
         ));
     }
@@ -1217,15 +1236,37 @@ fn paint(
     if view.icons.iter().any(|icon| icon.active) && source.active_material.is_none() {
         return Err("active command overlay is not decoded".into());
     }
+    // Anchor command-card tooltips to the full authored command grid so lower-row
+    // abilities (e.g. Holy Light) display flush above the card instead of overlapping it.
+    let card_bounds = match (
+        source.rules.slot(0, 0),
+        source
+            .rules
+            .slot(source.rules.columns - 1, source.rules.rows - 1),
+    ) {
+        (Ok(tl), Ok(br)) => {
+            let min_x = tl.x.min(br.x);
+            let min_y = tl.y.min(br.y);
+            let max_x = (tl.x + tl.width).max(br.x + br.width);
+            let max_y = (tl.y + tl.height).max(br.y + br.height);
+            Some(pcx_play::inventory_layout::Rect {
+                x: min_x,
+                y: min_y,
+                width: max_x - min_x,
+                height: max_y - min_y,
+            })
+        }
+        _ => None,
+    };
     commands.entity(root).despawn_children();
-    for (node, image, kind, active, rank, order, rect, tooltip, disabled) in nodes {
+    for (node, image, kind, active, rank, order, rect, tooltip, mana_cost, disabled) in nodes {
         commands.entity(root).with_children(|parent| {
             let mut button = parent.spawn((
                 node,
                 Button,
                 bevy::picking::hover::Hovered::default(),
                 crate::campaign_inventory::TooltipAnchor {
-                    rect,
+                    rect: card_bounds.unwrap_or(rect),
                     viewport: source.rules.viewport,
                 },
                 ButtonOrder {
@@ -1357,6 +1398,7 @@ fn paint(
                     button.insert(crate::campaign_inventory::ControlTooltip {
                         name: tip.title.clone(),
                         ubertip: tip.description.clone(),
+                        mana_cost,
                     });
                 }
                 Err(error) => {
@@ -2031,6 +2073,7 @@ mod tests {
                 unavailable: None,
                 kind,
                 tooltip: Err("standalone icon fixture has no learned unit".into()),
+                mana_cost: None,
                 data: IconData {
                     art: art.text.to_owned(),
                     position: position.try_into().unwrap(),
@@ -2760,6 +2803,7 @@ mod tests {
                 unavailable: None,
                 kind: Kind::TargetUnit,
                 tooltip: Err("synthetic icon-only fixture".into()),
+                mana_cost: None,
                 data: IconData {
                     art: "fixture".into(),
                     position: [0, 0],
@@ -2838,6 +2882,7 @@ mod tests {
             unavailable: None,
             kind: Kind::Immediate,
             tooltip: Err("synthetic icon-only fixture".into()),
+            mana_cost: None,
             data: IconData {
                 art: "fixture".into(),
                 position: [source.rules.columns, 0],
@@ -2976,6 +3021,7 @@ mod tests {
                 hotkey,
             },
             tooltip: Err("fixture".into()),
+            mana_cost: None,
             order: None,
         }
     }
@@ -3252,6 +3298,7 @@ mod display_only_tests {
                 hotkey: None,
             },
             tooltip: Err("fixture".into()),
+            mana_cost: None,
             order: Some(1),
         }
     }

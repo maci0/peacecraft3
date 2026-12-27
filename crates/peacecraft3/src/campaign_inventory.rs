@@ -129,6 +129,7 @@ struct InventorySlot(usize);
 pub(crate) struct ControlTooltip {
     pub name: String,
     pub ubertip: String,
+    pub mana_cost: Option<i32>,
 }
 #[derive(Component, Clone, Copy)]
 pub(crate) struct TooltipAnchor {
@@ -165,6 +166,8 @@ struct Source {
     tooltip_font: Handle<Font>,
     tooltip_name_height: f32,
     tooltip_description_height: f32,
+    tooltip_cost_height: f32,
+    tooltip_mana_icon: Option<String>,
     tooltip_background: String,
     tooltip_edge: String,
     tooltip_materials:
@@ -450,6 +453,8 @@ fn load(
     let font_height = height(&rules.font_height_key)?;
     let tooltip_name_height = height(&rules.tooltip.name_height_key)?;
     let tooltip_description_height = height(&rules.tooltip.description_height_key)?;
+    let tooltip_cost_height = height(&rules.tooltip.cost_height_key)?;
+    let tooltip_mana_icon = skin_file(&skin, &sections, &rules.tooltip.mana_icon_key).ok();
     // Every read and check precedes `fonts.add`, so a refused load leaves no font asset.
     let font_path = skin_file(&skin, &sections, &rules.font_key)?;
     let font_bytes = read(reader, &font_path, 16 << 20, &mut receipts)?;
@@ -495,6 +500,8 @@ fn load(
         tooltip_font,
         tooltip_name_height,
         tooltip_description_height,
+        tooltip_cost_height,
+        tooltip_mana_icon,
         tooltip_background,
         tooltip_edge,
         tooltip_materials: HashMap::new(),
@@ -732,6 +739,7 @@ fn paint(
                 ControlTooltip {
                     name: item.name.clone(),
                     ubertip: item.ubertip.clone(),
+                    mana_cost: None,
                 },
             ));
         } else if index >= view.capacity {
@@ -871,6 +879,11 @@ fn project(
             ] {
                 image(&reader, &path, repeat, &mut source, &mut assets.images)?;
             }
+            if let Some(icon) = source.tooltip_mana_icon.clone()
+                && let Err(error) = image(&reader, &icon, false, &mut source, &mut assets.images)
+            {
+                warn!("tooltip mana icon {icon:?}: {error}");
+            }
             clear_tooltip(&mut commands, &mut state);
             if let Some(root) = state.root {
                 commands.entity(root).try_despawn();
@@ -948,6 +961,8 @@ struct TooltipView {
     verbose: Option<bool>,
     root: Entity,
     name: Entity,
+    cost_icon: Option<Entity>,
+    cost_text: Option<Entity>,
     description: Option<Entity>,
     slot: SourceRect,
     width: Option<f32>,
@@ -1107,6 +1122,39 @@ fn refresh_tooltip(
             colour(tooltip.name_colour),
             justified(u32::from(tooltip.name_flags))?,
         )?;
+        let (cost_icon, cost_text) = match (
+            record.mana_cost.filter(|&cost| cost > 0),
+            source
+                .tooltip_mana_icon
+                .as_ref()
+                .and_then(|path| source.images.get(&(path.clone(), false))),
+        ) {
+            (Some(cost), Some(icon_handle)) => {
+                let icon = commands
+                    .spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            ..default()
+                        },
+                        ImageNode::new(icon_handle.clone())
+                            .with_mode(bevy::ui::widget::NodeImageMode::Stretch),
+                        Pickable::IGNORE,
+                    ))
+                    .id();
+                commands.entity(root).add_child(icon);
+                let text = text_block(
+                    &mut commands,
+                    root,
+                    &cost.to_string(),
+                    source.tooltip_font.clone(),
+                    source.tooltip_cost_height / source.rules.viewport[1],
+                    colour(tooltip.cost_colour),
+                    bevy::text::Justify::Left,
+                )?;
+                (Some(icon), Some(text))
+            }
+            _ => (None, None),
+        };
         let description = if verbose == Some(true) && !record.ubertip.is_empty() {
             Some(text_block(
                 &mut commands,
@@ -1126,6 +1174,8 @@ fn refresh_tooltip(
             verbose,
             root,
             name,
+            cost_icon,
+            cost_text,
             description,
             slot: anchor.rect,
             width: None,
@@ -1187,6 +1237,8 @@ fn tooltip_art(
     let child = commands
         .spawn((
             relative(inner, size),
+            // Native 0x622213 backs ToolTipBackground with opaque black (alpha 0xff).
+            BackgroundColor(Color::BLACK),
             ImageNode::new(background.clone()).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
             ZIndex(-1),
             Pickable::IGNORE,
@@ -1270,6 +1322,21 @@ fn measure_tooltip(
         } else {
             title.size * scale
         };
+        let cost_text_size = match tip.cost_text {
+            Some(entity) => {
+                let Ok((info, _, empty)) = text.get(entity) else {
+                    return Ok(());
+                };
+                if empty {
+                    None
+                } else if info.glyphs.is_empty() {
+                    return Ok(());
+                } else {
+                    Some(info.size * scale)
+                }
+            }
+            None => None,
+        };
         let description = match tip.description {
             Some(entity) => {
                 let Ok((info, _, empty)) = text.get(entity) else {
@@ -1286,9 +1353,18 @@ fn measure_tooltip(
             None => None,
         };
         let t = &source.rules.tooltip;
+        let cost_row_w =
+            cost_text_size.map_or(0., |size| t.cost_icon_size + t.cost_text_gap + size.x);
+        let cost_row_h = cost_text_size.map_or(0., |size| t.cost_icon_size.max(size.y));
+        let cost_block_h = if cost_text_size.is_some() {
+            t.cost_row_gap + cost_row_h
+        } else {
+            0.
+        };
         if tip.width.is_none() {
             let content = name
                 .x
+                .max(cost_row_w)
                 .max(description.map_or(0., |size| size.x.min(t.description_cap)));
             let width = content + t.outer_padding;
             commands.entity(tip.root).insert(Node {
@@ -1313,8 +1389,10 @@ fn measure_tooltip(
             return Ok(());
         }
         let width = tip.width.expect("measured tooltip width");
-        let height =
-            name.y + description.map_or(0., |size| size.y + t.height_gap) + t.outer_padding;
+        let height = name.y
+            + cost_block_h
+            + description.map_or(0., |size| size.y + t.height_gap)
+            + t.outer_padding;
         let rect = source.rules.tooltip_rect(tip.slot, width, height)?;
         commands
             .entity(tip.root)
@@ -1328,11 +1406,46 @@ fn measure_tooltip(
             },
             Vec2::new(width, height),
         ));
+        if let (Some(icon), Some(text_entity), Some(size)) =
+            (tip.cost_icon, tip.cost_text, cost_text_size)
+        {
+            commands.entity(icon).insert(relative(
+                crate::fdf::Rect {
+                    left: t.title_inset[0],
+                    bottom: height
+                        - t.title_inset[1]
+                        - name.y
+                        - t.cost_row_gap
+                        - (cost_row_h + t.cost_icon_size) * 0.5,
+                    width: t.cost_icon_size,
+                    height: t.cost_icon_size,
+                },
+                Vec2::new(width, height),
+            ));
+            commands.entity(text_entity).insert(relative(
+                crate::fdf::Rect {
+                    left: t.title_inset[0] + t.cost_icon_size + t.cost_text_gap,
+                    bottom: height
+                        - t.title_inset[1]
+                        - name.y
+                        - t.cost_row_gap
+                        - (cost_row_h + size.y) * 0.5,
+                    width: size.x,
+                    height: size.y,
+                },
+                Vec2::new(width, height),
+            ));
+        }
         if let (Some(entity), Some(size)) = (tip.description, description) {
             commands.entity(entity).insert(relative(
                 crate::fdf::Rect {
                     left: t.title_inset[0],
-                    bottom: height - t.title_inset[1] - name.y - t.description_gap - size.y,
+                    bottom: height
+                        - t.title_inset[1]
+                        - name.y
+                        - cost_block_h
+                        - t.description_gap
+                        - size.y,
                     width: width - t.outer_padding,
                     height: size.y,
                 },
@@ -1699,7 +1812,7 @@ mod tests {
                 ),
                 (
                     "ui/miscui.txt",
-                    b"[Heights]\nCaption=0.02\nName=0.02\nBody=0.015\n".to_vec(),
+                    b"[Heights]\nCaption=0.02\nName=0.02\nBody=0.015\nCost=0.014\n".to_vec(),
                 ),
                 ("fonts/main.ttf", main.to_vec()),
                 ("fonts/tip.ttf", tip.to_vec()),
@@ -1722,6 +1835,8 @@ mod tests {
                 tooltip_font: Handle::default(),
                 tooltip_name_height: 0.02,
                 tooltip_description_height: 0.015,
+                tooltip_cost_height: 0.014,
+                tooltip_mana_icon: None,
                 tooltip_background: "background".into(),
                 tooltip_edge: "edge".into(),
                 tooltip_materials: HashMap::new(),
@@ -1958,6 +2073,7 @@ mod tests {
                     ControlTooltip {
                         name: name.into(),
                         ubertip: "Deals damage.".into(),
+                        mana_cost: None,
                     },
                     Hovered(hovered),
                 ))
@@ -2140,6 +2256,7 @@ mod tests {
                     ControlTooltip {
                         name: "Ranked spell".into(),
                         ubertip: "Heals 17.".into(),
+                        mana_cost: None,
                     },
                 ))
                 .id();
@@ -2217,6 +2334,8 @@ pub(crate) mod slot_input_tests {
                 tooltip_font: Handle::default(),
                 tooltip_name_height: 0.02,
                 tooltip_description_height: 0.015,
+                tooltip_cost_height: 0.014,
+                tooltip_mana_icon: None,
                 tooltip_background: String::new(),
                 tooltip_edge: String::new(),
                 tooltip_materials: HashMap::new(),
@@ -2244,6 +2363,7 @@ pub(crate) mod slot_input_tests {
                 slot.insert(ControlTooltip {
                     name: "Item".into(),
                     ubertip: "Text".into(),
+                    mana_cost: None,
                 });
             }
             slot.id()

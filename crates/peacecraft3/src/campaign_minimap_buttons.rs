@@ -535,6 +535,7 @@ fn mount(
             Ok(tip) => button.insert(crate::campaign_inventory::ControlTooltip {
                 name: tip.name.clone(),
                 ubertip: tip.ubertip.clone(),
+                mana_cost: None,
             }),
             Err(error) => button.insert(crate::campaign_inventory::TooltipFailure(error.clone())),
         };
@@ -562,6 +563,7 @@ fn mount(
         Ok(tip) => button.insert(crate::campaign_inventory::ControlTooltip {
             name: tip.name.clone(),
             ubertip: tip.ubertip.clone(),
+            mana_cost: None,
         }),
         Err(error) => button.insert(crate::campaign_inventory::TooltipFailure(error.clone())),
     };
