@@ -378,7 +378,9 @@ fn spawn(
         None,
     ));
     let extent = plan.extent;
-    // Looking down -Z from z 0: depth runs from -far to -near of the model's own extent.
+    // Looking down -Z from z 0: depth runs from -far to -near of the model's own extent, padded so
+    // vertices authored on the extent's z bounds (the GeoSphere01 back, the pip plane) are not clipped.
+    let (depth_near, depth_far) = crate::menu_sprites::panel_depth_range(extent.near, extent.far);
     let camera = commands
         .spawn((
             Camera3d::default(),
@@ -395,8 +397,8 @@ fn spawn(
                     width: extent.width,
                     height: extent.height,
                 },
-                near: -extent.far,
-                far: -extent.near,
+                near: depth_near,
+                far: depth_far,
                 ..OrthographicProjection::default_3d()
             }),
             Transform::from_xyz(

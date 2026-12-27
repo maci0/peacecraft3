@@ -693,6 +693,8 @@ fn build(
             LoadingCamera,
         ))
         .id();
+    // Authored vertices sit exactly on the extent's z bounds; pad so they stay inside clip depth.
+    let (near, far) = crate::menu_sprites::panel_depth_range(low, high);
     let model_camera = commands
         .spawn((
             Camera3d::default(),
@@ -701,8 +703,8 @@ fn build(
                     width: FRAME_W,
                     height: FRAME_H,
                 },
-                near: -high,
-                far: -low,
+                near,
+                far,
                 ..OrthographicProjection::default_3d()
             }),
             Transform::from_xyz(FRAME_W / 2.0, FRAME_H / 2.0, 0.0),
