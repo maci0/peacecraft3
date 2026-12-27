@@ -516,10 +516,36 @@ impl ObjectHost {
                 .or_else(|| activity.follow.map(|_| state.rules.movement))
                 .or_else(|| self.combat_script_order(unit)))
             .unwrap_or(if activity.moving() {
-                state.rules.movement
+                if let Some((ai_move, watch_radius)) = state.rules.ai_move
+                    && self.captain_past_watch_radius(unit, watch_radius)
+                {
+                    ai_move
+                } else {
+                    state.rules.movement
+                }
             } else {
                 0
             }))
+    }
+
+    fn captain_past_watch_radius(&self, unit: HandleId, watch_radius: f32) -> bool {
+        if !self.captain_route_owned(unit) || self.captain_assault_owned(unit) {
+            return false;
+        }
+        let Some((player, false)) = self.campaign_ai.captain_member_role(unit) else {
+            return false;
+        };
+        let Some(home) = self
+            .campaign_ai
+            .captains(player)
+            .and_then(|(_, homes)| homes[1])
+        else {
+            return false;
+        };
+        let Some(pos) = self.executed_unit(unit).ok().and_then(|u| u.position) else {
+            return false;
+        };
+        (pos[0] - home[0]).hypot(pos[1] - home[1]) > watch_radius
     }
 
     pub(super) fn activity_waypoints_empty(&self, unit: HandleId) -> Result<bool, Error> {

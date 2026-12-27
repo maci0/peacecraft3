@@ -1305,6 +1305,7 @@ pub(crate) mod tests {
             movement,
             patrol: movement - 1,
             patrol_leg: None,
+            ai_move: None,
             follow: None,
             move_speed: None,
             agi_move_bonus: None,

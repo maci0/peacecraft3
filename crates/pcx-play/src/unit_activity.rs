@@ -30,6 +30,9 @@ pub struct Rules {
     /// Internal `CAbilityMove` patrol-leg sub-order (`0xd0017` on 1.29.2.9231) returned by
     /// `GetUnitCurrentOrder` (`0x4973a0`) while patrolling (`0xb68f9a`/`0xb69239`/`0xb6a567`).
     pub(crate) patrol_leg: Option<i32>,
+    /// `AImove` order (`0xd0014`) and defensive captain `0xd01aa` watch radius (`400.0f` from
+    /// `0x416260`) used by `0xac8de0` -> `0xacc1b0` when a moving squad member leaves range.
+    pub(crate) ai_move: Option<(i32, f32)>,
     pub(crate) follow: Option<FollowRules>,
     pub(crate) move_speed: Option<pcx_objects::editor::misc::MoveSpeedLimits>,
     /// `Misc/AgiMoveBonus` (a missing key reads 0), read with the move speed limits.
@@ -103,6 +106,7 @@ impl Rules {
             movement,
             patrol,
             patrol_leg: None,
+            ai_move: None,
             follow: None,
             move_speed: None,
             agi_move_bonus: None,
@@ -194,6 +198,49 @@ impl Rules {
     /// The derived internal patrol-leg sub-order, when admitted from the selected client image.
     pub fn patrol_leg(&self) -> Option<i32> {
         self.patrol_leg
+    }
+
+    /// Reads the `AImove` order ID (`0xd0014`) and the `0xd01aa` captain watch radius (`400.0f`)
+    /// from the reviewed client image (`0xb115ac`, `0xad589f`, `0xacc088`, `0x416260`).
+    pub fn with_ai_move(mut self, image: &[u8], budget: RuleInputBudget) -> Result<Self, String> {
+        if image.len() > budget.image_bytes || sha256(image) != self.binding.image_sha256 {
+            return Err("ai move client identity or input budget".into());
+        }
+        if sha256(image) != crate::menu_lighting::REVIEWED_IMAGE {
+            return Err("ai move selected client differs".into());
+        }
+        let pe = Pe::parse(image, budget).map_err(|e| e.to_string())?;
+        let mut remaining = budget.profile_bytes;
+        let mut read = |va: u32, n: usize, code: bool| -> Result<Vec<u8>, String> {
+            remaining = remaining
+                .checked_sub(n)
+                .ok_or("ai move source read budget")?;
+            pe.read_from(va, code)
+                .map_err(|e| e.to_string())?
+                .get(..n)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| "ai move truncated source window".into())
+        };
+        let reg = read(0x00b1_15ac, 10, true)?;
+        let ctor = read(0x00ad_589f, 10, true)?;
+        let push = read(0x00ac_c088, 5, true)?;
+        let radius = read(0x0041_6260, 10, true)?;
+        let name_va = u32::from_le_bytes(reg[1..5].try_into().expect("4-byte string va"));
+        let name = read(name_va, 7, false)?;
+        self.ai_move = Some(decode_ai_move(
+            self.patrol,
+            self.movement,
+            &reg,
+            &name,
+            &ctor,
+            &push,
+            &radius,
+        )?);
+        Ok(self)
+    }
+
+    pub fn ai_move(&self) -> Option<(i32, f32)> {
+        self.ai_move
     }
 
     pub fn with_follow_profiles(
@@ -298,6 +345,108 @@ fn decode_patrol_leg(
         }
     }
     order_id.ok_or_else(|| "patrol leg order missing".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_ai_move(
+    patrol: i32,
+    movement: i32,
+    reg: &[u8],
+    name: &[u8],
+    ctor: &[u8],
+    push: &[u8],
+    radius: &[u8],
+) -> Result<(i32, f32), String> {
+    if reg.len() != 10 || reg[0] != 0x68 || reg[5] != 0x68 {
+        return Err("ai move registration instruction differs".into());
+    }
+    if name != b"AImove\0" {
+        return Err("ai move registration name differs".into());
+    }
+    if ctor.len() != 10 || !ctor.starts_with(&[0xc7, 0x83, 0x78, 0x01, 0x00, 0x00]) {
+        return Err("ai move captain init instruction differs".into());
+    }
+    if push.len() != 5 || push[0] != 0x68 {
+        return Err("ai move push instruction differs".into());
+    }
+    if radius.len() != 10 || radius[0] != 0x68 || radius[5] != 0x68 {
+        return Err("ai move watch radius instruction differs".into());
+    }
+    let reg_id = i32::from_le_bytes(reg[6..10].try_into().expect("4-byte order id"));
+    let ctor_id = i32::from_le_bytes(ctor[6..10].try_into().expect("4-byte order id"));
+    let push_id = i32::from_le_bytes(push[1..5].try_into().expect("4-byte order id"));
+    if reg_id == 0 || reg_id == patrol || reg_id == movement {
+        return Err("ai move order conflicts with patrol or movement".into());
+    }
+    if reg_id != ctor_id || reg_id != push_id {
+        return Err("ai move order builders disagree".into());
+    }
+    let raw_radius = u32::from_le_bytes(radius[1..5].try_into().expect("4-byte radius"));
+    let global_va = u32::from_le_bytes(radius[6..10].try_into().expect("4-byte global va"));
+    if global_va != 0x011b_4b8c || raw_radius == 0 || raw_radius > 0x00ff_ffff {
+        return Err("ai move watch radius operand differs".into());
+    }
+    Ok((reg_id, raw_radius as f32))
+}
+
+#[cfg(test)]
+mod ai_move_tests {
+    use super::decode_ai_move;
+
+    #[test]
+    fn ai_move_decoder_accepts_consistent_operands_and_refuses_mismatch() {
+        let mut reg = vec![0x68];
+        reg.extend(0x00eb_2b9cu32.to_le_bytes());
+        reg.push(0x68);
+        reg.extend(0x000d_0014i32.to_le_bytes());
+        let mut ctor = vec![0xc7, 0x83, 0x78, 0x01, 0x00, 0x00];
+        ctor.extend(0x000d_0014i32.to_le_bytes());
+        let mut push = vec![0x68];
+        push.extend(0x000d_0014i32.to_le_bytes());
+        let mut radius = vec![0x68];
+        radius.extend(400u32.to_le_bytes());
+        radius.push(0x68);
+        radius.extend(0x011b_4b8cu32.to_le_bytes());
+        assert_eq!(
+            decode_ai_move(
+                0x000d_0016,
+                0x000d_0012,
+                &reg,
+                b"AImove\0",
+                &ctor,
+                &push,
+                &radius
+            )
+            .unwrap(),
+            (0x000d_0014, 400.0)
+        );
+        let mut bad_push = vec![0x68];
+        bad_push.extend(0x000d_0015i32.to_le_bytes());
+        assert!(
+            decode_ai_move(
+                0x000d_0016,
+                0x000d_0012,
+                &reg,
+                b"AImove\0",
+                &ctor,
+                &bad_push,
+                &radius
+            )
+            .is_err()
+        );
+        assert!(
+            decode_ai_move(
+                0x000d_0016,
+                0x000d_0012,
+                &reg,
+                b"move\0\0\0",
+                &ctor,
+                &push,
+                &radius
+            )
+            .is_err()
+        );
+    }
 }
 
 #[cfg(test)]
