@@ -43,7 +43,7 @@ impl MapStartupHost {
         if self.ai_bridge.is_some()
             && matches!(
                 name,
-                "TriggerSleepAction" | "TriggerWaitForSound" | "StartCampaignAI"
+                "TriggerSleepAction" | "TriggerWaitForSound" | "StartCampaignAI" | "StartMeleeAI"
             )
         {
             return Err(format!(
@@ -167,14 +167,17 @@ impl MapStartupHost {
 }
 
 impl MapStartupHost {
-    pub(super) fn campaign_ai_args<'a>(&self, args: &'a [Value]) -> Result<(i32, &'a str), String> {
-        let name = "StartCampaignAI";
+    pub(super) fn campaign_ai_args<'a>(
+        &self,
+        name: &str,
+        args: &'a [Value],
+    ) -> Result<(i32, &'a str), String> {
         let scripts = &self.context().scripts;
         let declaration = scripts
             .program()
             .natives()
             .get(name)
-            .ok_or("StartCampaignAI: selected common does not declare the native")?;
+            .ok_or_else(|| format!("{name}: selected common does not declare the native"))?;
         if scripts
             .digests
             .first()
@@ -184,22 +187,22 @@ impl MapStartupHost {
             || declaration.params[1].ty.kind.name() != "string"
             || declaration.ret.kind.name() != "nothing"
         {
-            return Err("StartCampaignAI: selected common declaration differs".into());
+            return Err(format!("{name}: selected common declaration differs"));
         }
         let [Value::Handle(player), Value::Str(path)] = args else {
-            return Err("StartCampaignAI: expected player and script path".into());
+            return Err(format!("{name}: expected player and script path"));
         };
         let slots = self
             .objects()
             .player_slots()
-            .ok_or("StartCampaignAI: players are not admitted")?;
+            .ok_or_else(|| format!("{name}: players are not admitted"))?;
         let ordinal = (0..slots)
             .filter_map(|slot| i32::try_from(slot).ok())
             .find(|&slot| self.objects().player_identity(slot) == Some(*player))
-            .ok_or("StartCampaignAI: player is not a current identity")?;
+            .ok_or_else(|| format!("{name}: player is not a current identity"))?;
         let path = path
             .as_utf8()
-            .map_err(|why| format!("StartCampaignAI: unsupported path UTF8: {why}"))?;
+            .map_err(|why| format!("{name}: unsupported path UTF8: {why}"))?;
         Ok((ordinal, path))
     }
 }

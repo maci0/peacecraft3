@@ -1367,12 +1367,12 @@ impl Host for MapStartupHost {
         args: &[Value],
     ) -> Result<Option<pcx_script::ScriptCall>, String> {
         self.check_ai_observer_native(name)?;
-        if name == "StartCampaignAI"
+        if matches!(name, "StartCampaignAI" | "StartMeleeAI")
             && crate::campaign_ai::AiWorld::has_map_player_state_callbacks(self.world())
         {
-            return Err(
-                "StartCampaignAI: requires its owning map VM after global initialization".into(),
-            );
+            return Err(format!(
+                "{name}: requires its owning map VM after global initialization"
+            ));
         }
         self.prepare_region_creation(name)?;
         self.world_mut().begin_script_call(name, args)
@@ -1384,11 +1384,11 @@ impl Host for MapStartupHost {
         owner: pcx_script::eval::InitializedVmCall<'_>,
     ) -> Result<Option<pcx_script::ScriptCall>, String> {
         self.check_ai_observer_native(name)?;
-        if name == "StartCampaignAI" {
+        if matches!(name, "StartCampaignAI" | "StartMeleeAI") {
             if !owner.matches_program(self.context().scripts.program()) {
                 return self.begin_script_call(name, args);
             }
-            let (player, path) = self.campaign_ai_args(args)?;
+            let (player, path) = self.campaign_ai_args(name, args)?;
             self.arm_ai_bridge(player)?;
             let mut captured = false;
             if let Err(error) =
@@ -1572,8 +1572,8 @@ impl MapStartupHost {
             self.ai.pause(ordinal, *pause)?;
             return Ok(Value::Null);
         }
-        if name == "StartCampaignAI" {
-            let (ordinal, path) = self.campaign_ai_args(args)?;
+        if matches!(name, "StartCampaignAI" | "StartMeleeAI") {
+            let (ordinal, path) = self.campaign_ai_args(name, args)?;
             self.ai.start(&mut self.inner, ordinal, path)?;
             return Ok(Value::Null);
         }

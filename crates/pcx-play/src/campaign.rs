@@ -237,7 +237,7 @@ impl<H> RecordingHost<H> {
         args: &[Value],
         call: Option<pcx_script::ScriptCall>,
     ) -> Option<pcx_script::ScriptCall> {
-        if call.is_some() && matches!(name, "SetPlayerState" | "StartCampaignAI") {
+        if call.is_some() && matches!(name, "SetPlayerState" | "StartCampaignAI" | "StartMeleeAI") {
             let sequence = self.next_sequence();
             self.natives.push(NativeRecord {
                 sequence,
