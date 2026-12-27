@@ -1618,6 +1618,29 @@ fn quest_log(
                 .ok()
                 .flatten()
         });
+    let active_quest_id = quests
+        .iter()
+        .find(|q| q.discovered && Some(q.id) == selected)
+        .or_else(|| quests.iter().find(|q| q.discovered))
+        .map(|q| q.id);
+    // QuestListItemSelectedHighlight inherits QuestButtonMouseOverHighlightTemplate
+    // (additive HighlightAlphaFile resolved through war3skins.txt).
+    let selected_highlight = source
+        .fdf
+        .string("QuestListItemSelectedHighlight", "HighlightAlphaFile")
+        .filter(|file| {
+            source
+                .fdf
+                .string("QuestListItemSelectedHighlight", "HighlightAlphaMode")
+                .as_deref()
+                == Some("ADD")
+                && source
+                    .accept
+                    .mouse_over
+                    .as_ref()
+                    .is_some_and(|g| g.file == *file && g.additive)
+        })
+        .and_then(|_| source.accept_material.clone());
     for (required, heading, container) in [
         (true, "QuestMainTitle", "QuestMainContainer"),
         (false, "QuestOptionalTitle", "QuestOptionalContainer"),
@@ -1693,6 +1716,24 @@ fn quest_log(
                     images,
                     materials,
                 )?;
+            }
+            if quest.discovered
+                && Some(quest.id) == active_quest_id
+                && let Some(ref highlight) = selected_highlight
+            {
+                commands.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(0.),
+                        top: Val::Percent(0.),
+                        width: Val::Percent(100.),
+                        height: Val::Percent(100.),
+                        ..default()
+                    },
+                    MaterialNode(highlight.clone()),
+                    Pickable::IGNORE,
+                    ChildOf(item),
+                ));
             }
             let icon_box = commands
                 .spawn((
