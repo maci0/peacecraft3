@@ -23,7 +23,7 @@ pub struct Tooltip {
     pub mana_icon_key: String,
     pub name_colour: u32,
     pub description_colour: u32,
-    /// `CUberToolTipWar3` description color override (`0x62283c`).
+    /// `CUberToolTipWar3` description color override (`0x62283d`).
     pub uber_description_colour: u32,
     pub cost_colour: u32,
     pub name_flags: u8,
@@ -306,7 +306,7 @@ impl Rules {
             mana_icon_key,
             name_colour: word(operand(&mut read, 0x622314, &[0xc7, 0x45, 8], 4)?)?,
             description_colour: word(operand(&mut read, 0x6223e9, &[0xc7, 0x45, 8], 4)?)?,
-            uber_description_colour: word(operand(&mut read, 0x62283c, &[0xc7, 0x45, 0x0c], 4)?)?,
+            uber_description_colour: word(operand(&mut read, 0x62283d, &[0xc7, 0x45, 0x0c], 4)?)?,
             cost_colour: word(operand(&mut read, 0x622598, &[0xc7, 0x45, 8], 4)?)?,
             name_flags: operand(&mut read, 0x62234a, &[0x6a], 1)?[0],
             description_flags: operand(&mut read, 0x622424, &[0x6a], 1)?[0],
