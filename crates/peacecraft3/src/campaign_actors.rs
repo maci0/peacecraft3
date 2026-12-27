@@ -327,8 +327,28 @@ struct Actor {
     colours: Vec<[f32; 4]>,
     /// Camera-facing pose plan for actors that carry full billboarded joints (`0x8`).
     billboard: Option<pcx_gfx::mdx_billboard::CameraPosePlan>,
+    /// Authored MDX `ATCH` points used to resolve unit `Targetattach` buff effects.
+    attachments: Vec<AttachmentPoint>,
+    /// Live MDX model-local transforms keyed by normalized `ATCH` name.
+    attachment_poses: BTreeMap<String, Mat4>,
     /// A full update has run, so culling may skip later ones.
     posed: bool,
+}
+
+struct AttachmentPoint {
+    normalized_name: String,
+    parent_id: i32,
+    pivot: Vec3,
+}
+
+fn normalize_attachment_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        }
+    }
+    out.strip_suffix("ref").unwrap_or(&out).to_string()
 }
 
 /// An actor is updated while its bounding sphere, inflated by this factor to cover animation
@@ -1783,6 +1803,33 @@ impl Actor {
                     .ok()
             })
             .flatten();
+        let mut attachments = Vec::new();
+        let mut attachment_poses = BTreeMap::new();
+        if matches!(visual, Visual::Unit(..))
+            && let Ok(records) = mdl.attachments(bytes)
+        {
+            for record in records {
+                let normalized_name = normalize_attachment_name(&record.name);
+                if normalized_name.is_empty() {
+                    continue;
+                }
+                let Some(pivot) = runtime.joints.pivots().position(record.object_id) else {
+                    continue;
+                };
+                let pivot = Vec3::from_array(pivot);
+                if !pivot.is_finite() {
+                    continue;
+                }
+                attachment_poses
+                    .entry(normalized_name.clone())
+                    .or_insert_with(|| Mat4::from_translation(pivot));
+                attachments.push(AttachmentPoint {
+                    normalized_name,
+                    parent_id: record.parent_id,
+                    pivot,
+                });
+            }
+        }
         Ok((
             Self {
                 root,
@@ -1818,6 +1865,8 @@ impl Actor {
                 hidden: Vec::new(),
                 colours: Vec::new(),
                 billboard,
+                attachments,
+                attachment_poses,
                 posed: false,
             },
             available_images - remaining,
@@ -2102,10 +2151,50 @@ impl Actor {
                 visibility,
             )?;
         }
+        for point in &self.attachments {
+            let parent_mat = if point.parent_id < 0 {
+                Mat4::IDENTITY
+            } else if let Some(index) = skeleton
+                .ids
+                .iter()
+                .position(|&id| id == point.parent_id as u32)
+                && let Some(cols) = skeleton.matrices.get(index)
+            {
+                Mat4::from_cols_array(cols)
+            } else {
+                continue;
+            };
+            let local_mat = parent_mat * Mat4::from_translation(point.pivot);
+            if local_mat.is_finite() {
+                self.attachment_poses
+                    .insert(point.normalized_name.clone(), local_mat);
+            }
+        }
         self.key_scratch = previous.unwrap_or_default();
         self.update_key = blend.is_none().then_some(key);
         self.posed = true;
         Ok(())
+    }
+
+    fn attachment_transform(&self, attach: Option<&str>) -> Option<Transform> {
+        let key = attach
+            .map(normalize_attachment_name)
+            .filter(|name| !name.is_empty());
+        let is_origin = key.as_deref().is_none_or(|name| name == "origin");
+        let lookup = key.as_deref().unwrap_or("origin");
+        let world_mat = if let Some(local_mat) = self.attachment_poses.get(lookup) {
+            self.world_transform.to_matrix() * *local_mat
+        } else if is_origin {
+            return Some(self.world_transform);
+        } else {
+            return None;
+        };
+        let det = world_mat.determinant();
+        if !(det.is_finite() && det > 0.0) {
+            return None;
+        }
+        let transform = Transform::from_matrix(world_mat);
+        (transform.is_finite() && transform.scale.x > 0.0).then_some(transform)
     }
 }
 
@@ -2708,7 +2797,7 @@ fn project(
                     },
                 )
                 .err();
-            published_units.push((id, actor.world_transform, unit.face, color));
+            published_units.push((id, unit.face, color));
             if let Some(e) = error {
                 state.last_error = Some(format!("unit {id:?}: {e}"));
             }
@@ -3019,7 +3108,7 @@ struct BuffEffectDraw<'a> {
     palette: &'a TeamPalette,
     terrain: &'a pcx_map::Terrain,
     edition: &'a str,
-    published_units: &'a [(HandleId, Transform, f32, i32)],
+    published_units: &'a [(HandleId, f32, i32)],
     now: f64,
     sun: Option<&'a pcx_play::day_night::Sun>,
     parameters: &'a pcx_play::menu_lighting::Parameters,
@@ -3049,7 +3138,7 @@ fn project_buff_effects(
     } = draw;
     let mut desired = BTreeSet::new();
     let (channel_scale, cutout) = (parameters.channel_scale, parameters.cutout_reference);
-    for &(id, unit_transform, unit_face, color) in published_units {
+    for &(id, unit_face, color) in published_units {
         let effects = match objects.unit_buff_target_effects(id) {
             Ok(effects) => effects,
             Err(error) => {
@@ -3074,16 +3163,19 @@ fn project_buff_effects(
             let model_key = member.replace('\\', "/").to_ascii_lowercase();
             let key = (id, raw, model_key.clone());
             desired.insert(key.clone());
-            if let Some(point) = attach.as_deref()
-                && !point.eq_ignore_ascii_case("origin")
-            {
+            let Some(unit_transform) = state
+                .actors
+                .get(&id)
+                .and_then(|actor| actor.attachment_transform(attach.as_deref()))
+            else {
                 if state.buff_effects.failed.insert(key) {
+                    let point = attach.as_deref().unwrap_or("origin");
                     state.last_error = Some(format!(
-                        "unit {id:?} buff {code}: unsupported Targetattach {point:?}"
+                        "unit {id:?} buff {code}: missing ATCH attachment point {point:?}"
                     ));
                 }
                 continue;
-            }
+            };
             if state.buff_effects.failed.contains(&key) {
                 continue;
             }
@@ -3216,6 +3308,18 @@ fn retire(commands: &mut Commands, state: &mut UnitActors, id: HandleId) {
 mod tests {
     use super::*;
     use pcx_objects::editor::{FieldDef, FieldKind, FieldSource, ObjectKind, SlkId};
+
+    #[test]
+    fn attachment_name_normalization_matches_wc3_atch_names() {
+        assert_eq!(normalize_attachment_name("Origin Ref "), "origin");
+        assert_eq!(normalize_attachment_name("OverHead Ref "), "overhead");
+        assert_eq!(normalize_attachment_name("Head - Ref"), "head");
+        assert_eq!(normalize_attachment_name("Chest Ref"), "chest");
+        assert_eq!(normalize_attachment_name("Weapon Ref "), "weapon");
+        assert_eq!(normalize_attachment_name("Foot Left Ref "), "footleft");
+        assert_eq!(normalize_attachment_name("Head Mount - Ref"), "headmount");
+        assert_eq!(normalize_attachment_name("hand,left"), "handleft");
+    }
 
     #[test]
     fn ribbon_alpha_modes_follow_authored_filter_words_and_refuse_unknown() {
