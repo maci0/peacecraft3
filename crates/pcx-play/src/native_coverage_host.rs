@@ -343,6 +343,8 @@ impl ObjectHost {
             "GetFoodUsed",
             "GetPlayerStructureCount",
             "GetPlayerUnitCount",
+            "GetUnitPointValue",
+            "GetUnitRace",
             "QueueUnitAnimation",
             "SetUnitAnimation",
             "SetUnitAnimationWithRarity",

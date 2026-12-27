@@ -482,6 +482,11 @@ pub fn read(
         center_getters: [window(0x494f40, 0x72, true)?, window(0x494fc0, 0x71, true)?],
         center_factor: window(0x10db0a8, 4, false)?,
     };
+    let unit_race_table = script_numeric::unit_race_table::Binding {
+        image_sha256,
+        mapper: window(0x692890, 83, true)?,
+        table: window(0x10dcd80, 96, false)?,
+    };
     let numeric = script_numeric::NumericPolicy::read(
         image,
         script_numeric::Binding {
@@ -510,6 +515,7 @@ pub fn read(
     .and_then(|numeric| numeric.with_rectangle_clamp(image, &rectangle_clamp, BUDGET))
     .and_then(|numeric| numeric.with_rectangle_motion(image, &rectangle_motion, BUDGET))
     .and_then(|numeric| numeric.with_region_cells(image, &region_cells, BUDGET))
+    .and_then(|numeric| numeric.with_unit_race_table(image, &unit_race_table, BUDGET))
     .map_err(|e| e.to_string())?;
     let script_strings = string_rules(image, origin.clone())?;
     let script_hash = crate::playercolor_host::ScriptHashPolicy::read(

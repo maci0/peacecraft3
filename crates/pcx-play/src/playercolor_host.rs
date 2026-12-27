@@ -966,6 +966,35 @@ impl EnumHost {
         )
         .map(Value::Handle)
     }
+
+    /// Return an existing symbolic handle for `(kind, enumerand)`, or allocate one
+    /// without requiring `enumerand` to appear in `Convert*` global initializers.
+    pub(crate) fn symbolic_handle(
+        &mut self,
+        kind: &str,
+        enumerand: i32,
+        name: &str,
+    ) -> Result<Value, Error> {
+        if let Some(index) = self.arena.iter().position(|e| {
+            matches!(
+                e,
+                Entry::Symbolic {
+                    kind: actual,
+                    enumerand: existing,
+                } if actual == kind && *existing == enumerand
+            )
+        }) {
+            return self.id(index, name).map(Value::Handle);
+        }
+        self.allocate(
+            Entry::Symbolic {
+                kind: kind.into(),
+                enumerand,
+            },
+            name,
+        )
+        .map(Value::Handle)
+    }
 }
 impl Host for EnumHost {
     fn native(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {

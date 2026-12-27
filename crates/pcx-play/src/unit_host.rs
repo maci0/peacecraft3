@@ -1439,6 +1439,19 @@ impl ObjectHost {
         {
             return Some(self.food_for_type(name, args));
         }
+        if name == "GetUnitPointValue" && self.inner.program.natives().get(name).is_some() {
+            return Some(self.unit_point_value(args));
+        }
+        if name == "GetUnitRace"
+            && self.inner.program.natives().get(name).is_some()
+            && self
+                .numeric
+                .as_ref()
+                .and_then(crate::script_numeric::NumericPolicy::unit_race_table)
+                .is_some()
+        {
+            return Some(self.unit_race(args));
+        }
         if name == "UnitResetCooldown" && self.inner.program.natives().get(name).is_some() {
             return Some(self.unit_reset_cooldown(args));
         }
@@ -1636,6 +1649,71 @@ impl ObjectHost {
         };
         let rawcode = self.created_unit(*unit, GET_TYPE)?.definition.rawcode;
         Ok(Value::Int(i32::from_be_bytes(rawcode)))
+    }
+
+    /// `UnitData.slk` `points` column (`0x4979a0` -> `0x698ff0`).
+    /// Null or removed unit yields `0`; foreign handle families are refused.
+    fn unit_point_value(&self, args: &[Value]) -> Result<Value, Error> {
+        const NAME: &str = "GetUnitPointValue";
+        let definition = match args {
+            [Value::Null] => return Ok(Value::Int(0)),
+            [Value::Handle(unit)] => match self
+                .inner
+                .entry(*unit)
+                .map_err(|e| self.inner.error(NAME, e.failure))?
+            {
+                Entry::Unit { record } => &record.definition,
+                Entry::RemovedUnit { .. } => return Ok(Value::Int(0)),
+                _ => return Err(self.inner.error(NAME, Failure::WrongFamily)),
+            },
+            _ => {
+                return Err(self.inner.error(
+                    NAME,
+                    Failure::UnitState("arguments do not match the unit native declaration"),
+                ));
+            }
+        };
+        crate::script_numeric::unit_race_table::unit_data_points(definition)
+            .map(Value::Int)
+            .map_err(|msg| self.inner.error(NAME, Failure::UnitState(msg)))
+    }
+
+    /// `UnitData.slk` `race` column mapped via the reviewed PE table (`0x497a20` -> `0x692930`).
+    /// Null or removed unit yields `null`; foreign handle families are refused.
+    fn unit_race(&mut self, args: &[Value]) -> Result<Value, Error> {
+        const NAME: &str = "GetUnitRace";
+        let race_id = {
+            let table = self
+                .numeric
+                .as_ref()
+                .and_then(crate::script_numeric::NumericPolicy::unit_race_table)
+                .ok_or_else(|| {
+                    self.inner
+                        .error(NAME, Failure::UnitState("unit race table unavailable"))
+                })?;
+            let definition = match args {
+                [Value::Null] => return Ok(Value::Null),
+                [Value::Handle(unit)] => match self
+                    .inner
+                    .entry(*unit)
+                    .map_err(|e| self.inner.error(NAME, e.failure))?
+                {
+                    Entry::Unit { record } => &record.definition,
+                    Entry::RemovedUnit { .. } => return Ok(Value::Null),
+                    _ => return Err(self.inner.error(NAME, Failure::WrongFamily)),
+                },
+                _ => {
+                    return Err(self.inner.error(
+                        NAME,
+                        Failure::UnitState("arguments do not match the unit native declaration"),
+                    ));
+                }
+            };
+            let token = crate::script_numeric::unit_race_table::unit_data_race(definition)
+                .map_err(|msg| self.inner.error(NAME, Failure::UnitState(msg)))?;
+            table.lookup(token)
+        };
+        self.inner.symbolic_handle("race", race_id, NAME)
     }
 
     /// The current player identity on the same admitted unit.

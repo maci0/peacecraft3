@@ -18,6 +18,8 @@ pub mod rectangle_motion;
 pub mod region_cells;
 #[path = "timer_query_rules.rs"]
 pub mod timer_query;
+#[path = "unit_race_table.rs"]
+pub mod unit_race_table;
 
 #[derive(Clone, Debug)]
 pub struct Binding {
@@ -72,6 +74,7 @@ pub struct NumericPolicy {
     rectangle_clamp: Option<rectangle_clamp::Rules>,
     rectangle_motion: Option<rectangle_motion::Rules>,
     region_cells: Option<region_cells::Rules>,
+    unit_race_table: Option<unit_race_table::UnitRaceTable>,
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<u32> {
@@ -225,6 +228,7 @@ impl NumericPolicy {
             rectangle_clamp: None,
             rectangle_motion: None,
             region_cells: None,
+            unit_race_table: None,
         })
     }
 
@@ -319,6 +323,21 @@ impl NumericPolicy {
     }
     pub(crate) fn native_game_clock(&self) -> Option<crate::native_game_clock::Rules> {
         self.native_clock.clone()
+    }
+    /// Attach the `UnitData.slk` `race` string to `Hrace;` enumerand table.
+    pub fn with_unit_race_table(
+        mut self,
+        image: &[u8],
+        binding: &unit_race_table::Binding,
+        budget: RuleInputBudget,
+    ) -> Result<Self, Error> {
+        self.unit_race_table = Some(unit_race_table::UnitRaceTable::read(
+            image, binding, &self, budget,
+        )?);
+        Ok(self)
+    }
+    pub(crate) fn unit_race_table(&self) -> Option<&unit_race_table::UnitRaceTable> {
+        self.unit_race_table.as_ref()
     }
     pub(crate) fn equality_threshold(&self) -> f32 {
         self.equality_threshold
