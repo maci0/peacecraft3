@@ -44,6 +44,7 @@ pub struct ObjectHost {
     unit_selectable: std::collections::BTreeMap<HandleId, bool>,
     pings: Vec<indicators::MinimapPing>,
     cinematic_scene: Option<Option<cinematic_scene::CinematicScene>>,
+    cinematic_media: cinematic_scene::CinematicMedia,
     dialogs: Option<dialogs::DialogState>,
     leaderboards: Option<leaderboards::LeaderboardState>,
     indicators: Option<(Vec<indicators::Indicator>, usize)>,
@@ -427,6 +428,7 @@ impl ObjectHost {
             unit_expirations: std::collections::BTreeMap::new(),
             indicators: None,
             cinematic_scene: None,
+            cinematic_media: cinematic_scene::CinematicMedia::default(),
             dialogs: None,
             leaderboards: None,
             pings: Vec::new(),
@@ -1863,7 +1865,7 @@ pub use dialogs::{DialogBudget, DialogButton, DialogQuitRequest, DialogState, Sc
 
 #[path = "cinematic_scene_host.rs"]
 mod cinematic_scene;
-pub use cinematic_scene::CinematicScene;
+pub use cinematic_scene::{CinematicMedia, CinematicScene};
 
 #[path = "indicator_host.rs"]
 mod indicators;

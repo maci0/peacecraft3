@@ -87,6 +87,9 @@ native CameraSetSourceNoise takes real mag, real velocity returns nothing
 native CameraSetSourceNoiseEx takes real mag, real velocity, boolean vertOnly returns nothing
 native CameraSetTargetNoise takes real mag, real velocity returns nothing
 native CameraSetTargetNoiseEx takes real mag, real velocity, boolean vertOnly returns nothing
+native PlayCinematic takes string movieName returns nothing
+native PlayModelCinematic takes string modelName returns nothing
+native SetCinematicCamera takes string cameraModelFile returns nothing
 globals
 constant fgamestate CLOCK = ConvertFGameState(2)
 constant fgamestate OTHER = ConvertFGameState(1)
@@ -875,4 +878,56 @@ fn terrain_deform_crater_records_handle_and_refuses_non_finite_parameters() {
         .is_err()
     );
     assert_eq!(h.terrain_deformations().count(), 1);
+}
+
+#[test]
+fn cinematic_media_natives_store_paths_and_guard_null_camera() {
+    let mut h = host();
+    assert_eq!(h.cinematic_media().movie, None);
+    assert_eq!(h.cinematic_media().model, None);
+    assert_eq!(h.cinematic_media().camera, None);
+
+    h.native("PlayCinematic", &[Value::Str("HumanOp".into())])
+        .unwrap();
+    h.native("PlayModelCinematic", &[Value::Str("UndeadEd.mdx".into())])
+        .unwrap();
+    h.native(
+        "SetCinematicCamera",
+        &[Value::Str("Cameras\\Intro.mdx".into())],
+    )
+    .unwrap();
+    assert_eq!(
+        h.cinematic_media()
+            .movie
+            .as_ref()
+            .and_then(|s| s.as_utf8().ok()),
+        Some("HumanOp")
+    );
+    assert_eq!(
+        h.cinematic_media()
+            .model
+            .as_ref()
+            .and_then(|s| s.as_utf8().ok()),
+        Some("UndeadEd.mdx")
+    );
+    assert_eq!(
+        h.cinematic_media()
+            .camera
+            .as_ref()
+            .and_then(|s| s.as_utf8().ok()),
+        Some("Cameras\\Intro.mdx")
+    );
+
+    h.native("PlayCinematic", &[Value::Null]).unwrap();
+    h.native("PlayModelCinematic", &[Value::Null]).unwrap();
+    assert_eq!(h.cinematic_media().movie, None);
+    assert_eq!(h.cinematic_media().model, None);
+    assert!(h.native("SetCinematicCamera", &[Value::Null]).is_err());
+    assert_eq!(
+        h.cinematic_media()
+            .camera
+            .as_ref()
+            .and_then(|s| s.as_utf8().ok()),
+        Some("Cameras\\Intro.mdx")
+    );
 }

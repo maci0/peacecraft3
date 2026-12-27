@@ -73,6 +73,10 @@ impl ObjectHost {
             "StopCamera",
             // campaign_flee_host.rs
             "SetUnitsFlee",
+            // cinematic_scene_host.rs
+            "PlayCinematic",
+            "PlayModelCinematic",
+            "SetCinematicCamera",
             // day_night_host.rs
             "SetDayNightModels",
             // dialog_host.rs

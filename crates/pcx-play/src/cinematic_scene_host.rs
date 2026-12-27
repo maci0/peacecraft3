@@ -55,6 +55,17 @@ impl CinematicScene {
 
 const SET: &str = "SetCinematicScene";
 const END: &str = "EndCinematicScene";
+const PLAY_CINEMATIC: &str = "PlayCinematic";
+const PLAY_MODEL_CINEMATIC: &str = "PlayModelCinematic";
+const SET_CINEMATIC_CAMERA: &str = "SetCinematicCamera";
+
+/// Last executed cinematic movie, model, and camera model paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CinematicMedia {
+    pub movie: Option<pcx_script::ScriptString>,
+    pub model: Option<pcx_script::ScriptString>,
+    pub camera: Option<pcx_script::ScriptString>,
+}
 
 impl ObjectHost {
     pub fn with_cinematic_scenes(mut self) -> Result<Self, Error> {
@@ -84,6 +95,10 @@ impl ObjectHost {
         self.cinematic_scene.as_ref()?.as_ref()
     }
 
+    pub fn cinematic_media(&self) -> &CinematicMedia {
+        &self.cinematic_media
+    }
+
     /// Rendered playback gate for the transmission panel: the stored scene
     /// plus its authored progress at the current game clock. Absent scene or
     /// clock stays `None`; malformed durations refuse at the call site.
@@ -99,6 +114,42 @@ impl ObjectHost {
         args: &[Value],
         strings: Option<&pcx_script::text::NativeStringLookup<'_>>,
     ) -> Option<Result<Value, Error>> {
+        if matches!(
+            name,
+            PLAY_CINEMATIC | PLAY_MODEL_CINEMATIC | SET_CINEMATIC_CAMERA
+        ) {
+            self.inner.program.natives().get(name)?;
+            return Some((|| {
+                Self::contract_in(
+                    &self.inner,
+                    name,
+                    &["string"],
+                    "nothing",
+                    false,
+                    None,
+                    false,
+                )?;
+                let value = match args {
+                    [Value::Null] if name != SET_CINEMATIC_CAMERA => None,
+                    [Value::Str(raw)] => {
+                        let mapped = pcx_script::text::native_map_bytes(raw.as_bytes(), strings)
+                            .map_err(|why| self.inner.error(name, Failure::ScriptString(why)))?;
+                        Some(mapped.into_owned().into())
+                    }
+                    _ => return Err(self.inner.error(name, Failure::Signature)),
+                };
+                match name {
+                    // Legacy 0x4a4160 stores [game_state+0x56c].
+                    PLAY_CINEMATIC => self.cinematic_media.movie = value,
+                    // Legacy 0x4a4180 stores [game_state+0x578].
+                    PLAY_MODEL_CINEMATIC => self.cinematic_media.model = value,
+                    // Legacy 0x4a7840 -> 0x5e3810 rejects null handle with 0x57.
+                    SET_CINEMATIC_CAMERA => self.cinematic_media.camera = value,
+                    _ => unreachable!(),
+                }
+                Ok(Value::Null)
+            })());
+        }
         self.cinematic_scene.as_ref()?;
         if !matches!(name, SET | END) {
             return None;
