@@ -61,6 +61,19 @@ impl Filters {
             .find(|(b, _)| b.control == Control::Terrain)
             .is_none_or(|(_, value)| *value != 0)
     }
+    /// `0x47e490` (`SetCampaignMenuRace` / `SetCampaignMenuRaceEx`) clears option `0x38`
+    /// (`allyFilter`) to 0 without modifying `creepFilter`.
+    fn disable_campaign_filters(&mut self, rules: &Rules) {
+        for (button, value) in rules.buttons.iter().zip(&mut self.0) {
+            if button.control == Control::Ally {
+                *value = 0;
+            }
+        }
+    }
+}
+
+fn button_disabled(control: Control, filters_disabled: bool) -> bool {
+    filters_disabled && matches!(control, Control::Ally | Control::Creep)
 }
 
 struct Tip {
@@ -69,8 +82,8 @@ struct Tip {
 }
 
 struct ButtonArt {
-    /// Enabled and pushed handles per option value.
-    states: Vec<[Handle<Image>; 2]>,
+    /// Enabled, pushed and disabled handles per option value.
+    states: Vec<[Handle<Image>; 3]>,
     tip: Result<Tip, String>,
     rect: Rect,
 }
@@ -106,6 +119,7 @@ pub(crate) struct MinimapButtons {
     witness: Option<Weak<()>>,
     source: Option<Source>,
     filters: Option<Filters>,
+    filters_disabled: bool,
     attempted: bool,
     root: Option<Entity>,
     parent: Option<Entity>,
@@ -279,6 +293,7 @@ fn load(
                 Ok([
                     load_key(&state.enabled, Some(rules.texture_filters))?,
                     load_key(&state.pushed, Some(rules.texture_filters))?,
+                    load_key(&state.disabled, Some(rules.texture_filters))?,
                 ])
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -402,6 +417,17 @@ fn project(
             }
         }
     }
+    if state.source.is_none() {
+        return;
+    }
+    let filters_disabled = host.objects().minimap_filters_disabled();
+    if filters_disabled && !state.filters_disabled {
+        state.filters_disabled = true;
+        let state = &mut *state;
+        if let (Some(source), Some(filters)) = (&state.source, &mut state.filters) {
+            filters.disable_campaign_filters(&source.rules);
+        }
+    }
     let Some(source) = state.source.as_ref() else {
         return;
     };
@@ -423,8 +449,14 @@ fn project(
         state.parent != Some(parent) || state.root.is_none_or(|root| nodes.get(root).is_err());
     if rebuilt {
         let source = state.source.as_ref().expect("loaded above");
-        let (root, buttons, idle_button, idle_count) =
-            mount(&mut commands, parent, source, &witness);
+        let (root, buttons, idle_button, idle_count) = mount(
+            &mut commands,
+            parent,
+            source,
+            &witness,
+            state.filters.as_ref(),
+            state.filters_disabled,
+        );
         if let Some(old) = state.root {
             commands.entity(old).try_despawn();
         }
@@ -489,6 +521,8 @@ fn mount(
     parent: Entity,
     source: &Source,
     witness: &Weak<()>,
+    filters: Option<&Filters>,
+    filters_disabled: bool,
 ) -> (Entity, Vec<Entity>, Entity, Entity) {
     let viewport = source.rules.viewport;
     let root = commands
@@ -501,7 +535,12 @@ fn mount(
     commands.entity(parent).add_child(root);
     let mut buttons = Vec::new();
     for (index, art) in source.art.iter().enumerate() {
-        let initial = source.rules.buttons[index].initial;
+        let spec = &source.rules.buttons[index];
+        let value = filters
+            .and_then(|f| f.0.get(index).copied())
+            .unwrap_or(spec.initial);
+        let disabled = button_disabled(spec.control, filters_disabled);
+        let state_slot = if disabled { 2 } else { 0 };
         let mut button = commands.spawn((
             viewport_node(art.rect, viewport),
             crate::hud_render::SourceImageRect {
@@ -517,7 +556,7 @@ fn mount(
                 ),
                 root: Some(root),
             },
-            ImageNode::new(art.states[usize::from(initial)][0].clone())
+            ImageNode::new(art.states[usize::from(value)][state_slot].clone())
                 .with_mode(bevy::ui::widget::NodeImageMode::Stretch),
             Button,
             bevy::picking::hover::Hovered::default(),
@@ -531,6 +570,9 @@ fn mount(
             },
             ChildOf(root),
         ));
+        if disabled {
+            button.insert(bevy::ui::InteractionDisabled);
+        }
         match &art.tip {
             Ok(tip) => button.insert(crate::campaign_inventory::ControlTooltip {
                 name: tip.name.clone(),
@@ -639,14 +681,26 @@ fn publish_terrain(
     }
 }
 
+type FilterButtonRow<'a> = (
+    Entity,
+    &'a FilterButton,
+    Has<Pressed>,
+    Has<bevy::ui::InteractionDisabled>,
+    &'a mut ImageNode,
+);
+
 fn show_state(
+    mut commands: Commands,
     state: Res<MinimapButtons>,
-    mut buttons: Query<(&FilterButton, Has<Pressed>, &mut ImageNode)>,
+    mut buttons: Query<FilterButtonRow>,
 ) {
     let (Some(source), Some(filters)) = (state.source.as_ref(), state.filters.as_ref()) else {
         return;
     };
-    for (button, pressed, mut image) in &mut buttons {
+    for (entity, button, pressed, is_disabled, mut image) in &mut buttons {
+        let Some(spec) = source.rules.buttons.get(button.index) else {
+            continue;
+        };
         let Some(states) = source.art.get(button.index).map(|art| &art.states) else {
             continue;
         };
@@ -656,7 +710,22 @@ fn show_state(
         let Some(pair) = states.get(usize::from(*value)) else {
             continue;
         };
-        let handle = &pair[usize::from(pressed)];
+        let want_disabled = button_disabled(spec.control, state.filters_disabled);
+        if want_disabled && !is_disabled {
+            commands
+                .entity(entity)
+                .insert(bevy::ui::InteractionDisabled);
+        } else if !want_disabled && is_disabled {
+            commands
+                .entity(entity)
+                .remove::<bevy::ui::InteractionDisabled>();
+        }
+        let slot = if want_disabled {
+            2
+        } else {
+            usize::from(pressed)
+        };
+        let handle = &pair[slot];
         if image.image != *handle {
             image.image = handle.clone();
         }
@@ -785,6 +854,35 @@ mod tests {
         assert_eq!(filters.0, [0, 1, 1]);
     }
 
+    #[test]
+    fn campaign_menu_race_disables_ally_and_creep_and_clears_ally_filter() {
+        let mut rules = rules();
+        rules.buttons.push(LayoutButton {
+            control: Control::Creep,
+            rect: Rect {
+                x: 0.,
+                y: 0.,
+                width: 0.1,
+                height: 0.1,
+            },
+            tip_key: String::new(),
+            uber_key: String::new(),
+            art: (0..2).map(|i| art(&format!("C{i}"))).collect(),
+            initial: 1,
+        });
+        let mut filters = Filters::initial(&rules);
+        assert_eq!(filters.0, [0, 1, 1, 1]);
+        filters.disable_campaign_filters(&rules);
+        assert_eq!(filters.0, [0, 1, 0, 1]);
+        assert!(!button_disabled(Control::Signal, true));
+        assert!(!button_disabled(Control::Terrain, true));
+        assert!(button_disabled(Control::Ally, true));
+        assert!(button_disabled(Control::Creep, true));
+        assert!(!button_disabled(Control::Formation, true));
+        assert!(!button_disabled(Control::Ally, false));
+        assert!(!button_disabled(Control::Creep, false));
+    }
+
     #[cfg(all(feature = "test-fixtures", not(target_arch = "wasm32")))]
     #[test]
     #[ignore = "requires PCX_NATIVE_CHAPTER_* selecting a chapter, and PCX_WAR3_EXE"]
@@ -838,13 +936,17 @@ mod tests {
                     .get::<crate::campaign_inventory::ControlTooltip>(*entity)
                     .expect("global-string tooltip");
                 assert!(!tooltip.name.is_empty() && !tooltip.ubertip.is_empty());
+                let spec =
+                    &source.rules.buttons[app.world().get::<FilterButton>(*entity).unwrap().index];
+                let disabled = button_disabled(spec.control, state.filters_disabled);
+                let value = if disabled && spec.control == Control::Ally {
+                    0
+                } else {
+                    spec.initial
+                };
                 assert_eq!(
                     app.world().get::<ImageNode>(*entity).unwrap().image,
-                    art.states[usize::from(
-                        source.rules.buttons
-                            [app.world().get::<FilterButton>(*entity).unwrap().index]
-                            .initial
-                    )][0]
+                    art.states[usize::from(value)][if disabled { 2 } else { 0 }]
                 );
             }
             let count = app

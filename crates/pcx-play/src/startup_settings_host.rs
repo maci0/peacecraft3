@@ -409,6 +409,8 @@ impl ObjectHost {
         }
         if version == self.version_constant(name, "VERSION_REIGN_OF_CHAOS", &source)? {
             self.campaign_menu_race = Some(race);
+            // Legacy `SetCampaignMenuRace` (0x47e490) disables the ally and creep buttons.
+            self.minimap_filters_disabled = true;
             return Ok(Value::Null);
         }
         Err(fail(Failure::SettingsState(
@@ -441,6 +443,8 @@ impl ObjectHost {
                 .error(name, Failure::SettingsState("expected campaign index")));
         };
         self.campaign_menu_index = Some(*index);
+        // Legacy `SetCampaignMenuRaceEx` (0x4a7440 -> 0x47e490) disables the ally and creep buttons.
+        self.minimap_filters_disabled = true;
         Ok(Value::Null)
     }
 
@@ -452,6 +456,11 @@ impl ObjectHost {
     /// Executed Reign of Chaos `SetCampaignMenuRace`; `Some(None)` is a null race.
     pub fn campaign_menu_race(&self) -> Option<Option<HandleId>> {
         self.campaign_menu_race
+    }
+    /// Whether `SetCampaignMenuRace` or `SetCampaignMenuRaceEx` disabled the minimap
+    /// ally and creep filter buttons (`0x47e490`).
+    pub fn minimap_filters_disabled(&self) -> bool {
+        self.minimap_filters_disabled
     }
     pub(super) fn startup_settings_native(
         &mut self,
