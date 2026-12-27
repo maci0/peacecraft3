@@ -154,6 +154,7 @@ impl ObjectHost {
             "GetEnumPlayer",
             "GetFilterPlayer",
             "IsPlayerInForce",
+            "IsUnitInForce",
             // game_event_host.rs
             "ConvertGameEvent",
             "TriggerRegisterGameEvent",
@@ -229,6 +230,7 @@ impl ObjectHost {
             "StopMusic",
             // player_host.rs
             "GetLocalPlayer",
+            "GetPlayerAlliance",
             "GetPlayerHandicap",
             "GetPlayerHandicapXP",
             "GetPlayerSlotState",
@@ -391,6 +393,7 @@ impl ObjectHost {
             "GetUnitName",
             "GetUnitPointValue",
             "GetUnitRace",
+            "IsUnitOwnedByPlayer",
             "QueueUnitAnimation",
             "SetUnitAnimation",
             "SetUnitAnimationWithRarity",

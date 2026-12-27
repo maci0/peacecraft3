@@ -62,6 +62,7 @@ const SET_HERO_LEVEL: &str = "SetHeroLevel";
 const SET_INVULNERABLE: &str = "SetUnitInvulnerable";
 const GET_INVULNERABLE: &str = "BlzIsUnitInvulnerable";
 const SET_STATE: &str = "SetUnitState";
+const UNIT_OWNED_BY_PLAYER: &str = "IsUnitOwnedByPlayer";
 /// Natives that read the player's count manager with a `(player, includeIncomplete)` signature.
 const PLAYER_COUNT_NATIVES: [&str; 2] = ["GetPlayerStructureCount", "GetPlayerUnitCount"];
 const CONVERT_STATE: &str = "ConvertUnitState";
@@ -1451,6 +1452,9 @@ impl ObjectHost {
         if name == "GetUnitPointValue" && self.inner.program.natives().get(name).is_some() {
             return Some(self.unit_point_value(args));
         }
+        if name == UNIT_OWNED_BY_PLAYER && self.inner.program.natives().get(name).is_some() {
+            return Some(self.is_unit_owned_by_player(args));
+        }
         if name == "GetUnitRace"
             && self.inner.program.natives().get(name).is_some()
             && self
@@ -1661,6 +1665,55 @@ impl ObjectHost {
         };
         let rawcode = self.created_unit(*unit, GET_TYPE)?.definition.rawcode;
         Ok(Value::Int(i32::from_be_bytes(rawcode)))
+    }
+
+    /// `IsUnitOwnedByPlayer`: null unit, removed unit, or null player yields `false`;
+    /// foreign handle families are refused.
+    fn is_unit_owned_by_player(&self, args: &[Value]) -> Result<Value, Error> {
+        Self::contract(
+            &self.inner,
+            UNIT_OWNED_BY_PLAYER,
+            &["unit", "player"],
+            "boolean",
+            true,
+            Some("unit"),
+        )?;
+        let natives = self.inner.program.natives();
+        if natives.get(UNIT_OWNED_BY_PLAYER).map(|n| &n.source)
+            != natives.get("CreateUnit").map(|n| &n.source)
+        {
+            return Err(self.inner.error(UNIT_OWNED_BY_PLAYER, Failure::Source));
+        }
+        let [unit, player] = args else {
+            return Err(self.inner.error(
+                UNIT_OWNED_BY_PLAYER,
+                Failure::UnitState("arguments do not match the unit native declaration"),
+            ));
+        };
+        let (unit, player) = match (unit, player) {
+            (Value::Null, Value::Null | Value::Handle(_)) | (Value::Handle(_), Value::Null) => {
+                return Ok(Value::Bool(false));
+            }
+            (Value::Handle(unit), Value::Handle(player)) => (*unit, *player),
+            _ => {
+                return Err(self.inner.error(
+                    UNIT_OWNED_BY_PLAYER,
+                    Failure::UnitState("arguments do not match the unit native declaration"),
+                ));
+            }
+        };
+        let owner = match self
+            .inner
+            .entry(unit)
+            .map_err(|e| self.inner.error(UNIT_OWNED_BY_PLAYER, e.failure))?
+        {
+            Entry::Unit { record } => record.owner,
+            Entry::RemovedUnit { .. } => return Ok(Value::Bool(false)),
+            _ => return Err(self.inner.error(UNIT_OWNED_BY_PLAYER, Failure::WrongFamily)),
+        };
+        self.player_settings(player)
+            .map_err(|e| self.inner.error(UNIT_OWNED_BY_PLAYER, e.failure))?;
+        Ok(Value::Bool(owner == player))
     }
 
     /// `UnitData.slk` `points` column (`0x4979a0` -> `0x698ff0`).

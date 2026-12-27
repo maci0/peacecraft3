@@ -203,6 +203,7 @@ const VISIBILITY_QUERY_CONTRACTS: [(&str, &[&str], VisibilityQueryKind, super::V
 ];
 
 const SET_ALLIANCE: &str = "SetPlayerAlliance";
+const GET_ALLIANCE: &str = "GetPlayerAlliance";
 const CONVERT_ALLIANCE: &str = "ConvertAllianceType";
 const ALLIANCE_KIND: &str = "alliancetype";
 const CONTRACTS: &[(&str, &[&str], &str, bool)] = &[
@@ -547,8 +548,11 @@ impl ObjectHost {
     /// and the same declaration source as `Player`. Records are directed: no
     /// reverse assignment, self restriction or team/default relationship is inferred.
     /// Updating a retained key does not allocate. New keys respect the aggregate
-    /// caller bound before allocation. This does not enforce alliance gameplay;
-    /// `GetPlayerAlliance` stays unsupported until its initial-state policy is bound.
+    /// caller bound before allocation. This does not enforce alliance gameplay.
+    /// `GetPlayerAlliance` stays unsupported until startup alliances are admitted;
+    /// once admitted, it reads explicit overrides first, then admitted startup
+    /// defaults (`ALLIANCE_PASSIVE` and self `ALLIANCE_SHARED_CONTROL`). Other
+    /// un-admitted alliance kinds return `false` unless explicitly written.
     pub fn with_player_alliances(mut self, budget: PlayerAllianceBudget) -> Result<Self, Error> {
         let fail = |reason| self.inner.error(SET_ALLIANCE, reason);
         let players = self
@@ -604,6 +608,19 @@ impl ObjectHost {
                 if native.source != player.source {
                     return Err(self.inner.error(name, Failure::Source));
                 }
+            }
+        }
+        if let Some(native) = self.inner.program.natives().get(GET_ALLIANCE) {
+            Self::contract(
+                &self.inner,
+                GET_ALLIANCE,
+                &["player", "player", ALLIANCE_KIND],
+                "boolean",
+                true,
+                Some("player"),
+            )?;
+            if native.source != player.source {
+                return Err(self.inner.error(GET_ALLIANCE, Failure::Source));
             }
         }
         let conversion = self
@@ -780,6 +797,44 @@ impl ObjectHost {
     /// `Warcraft III.exe` 1.29.2.9231: either player null returns `false`;
     /// otherwise reads `source`'s `ALLIANCE_PASSIVE` bit toward `other`
     /// (negated for `IsPlayerEnemy`).
+    /// `GetPlayerAlliance` (`0x4944c0` in `Warcraft III.exe` 1.29.2.9231):
+    /// null `sourcePlayer` or `otherPlayer` returns `false`; otherwise reads
+    /// `sourcePlayer`'s directed alliance bit toward `otherPlayer` (explicit
+    /// `SetPlayerAlliance` override first, then admitted startup defaults).
+    fn get_player_alliance(&self, args: &[Value]) -> Result<Value, Error> {
+        let fail = |reason| self.inner.error(GET_ALLIANCE, reason);
+        let [source, other, setting] = args else {
+            return Err(fail(Failure::PlayerArguments));
+        };
+        let (source, other, setting) = match (source, other, setting) {
+            (Value::Null, Value::Null | Value::Handle(_), Value::Null | Value::Handle(_))
+            | (Value::Handle(_), Value::Null, Value::Null | Value::Handle(_)) => {
+                return Ok(Value::Bool(false));
+            }
+            (Value::Handle(source), Value::Handle(other), Value::Handle(setting)) => {
+                (*source, *other, *setting)
+            }
+            _ => return Err(fail(Failure::PlayerArguments)),
+        };
+        let enumerand = self
+            .inner
+            .symbolic_value(setting, ALLIANCE_KIND)
+            .map_err(|e| fail(e.failure))?;
+        if !self
+            .inner
+            .conversions
+            .get(CONVERT_ALLIANCE)
+            .is_some_and(|conversion| conversion.domain.contains(&enumerand))
+        {
+            return Err(fail(Failure::OutsideDomain(enumerand)));
+        }
+        let source = self.player_settings(source).map_err(|e| fail(e.failure))?;
+        let other = self.player_settings(other).map_err(|e| fail(e.failure))?;
+        Ok(Value::Bool(
+            self.effective_alliance(source, other, enumerand),
+        ))
+    }
+
     fn is_player_ally_or_enemy(
         &self,
         name: &'static str,
@@ -1860,6 +1915,13 @@ impl ObjectHost {
         if name == SET_ALLIANCE {
             players.alliance.as_ref()?;
             return Some(self.set_player_alliance(args));
+        }
+        if name == GET_ALLIANCE
+            && players.alliance.is_some()
+            && self.inner.program.natives().get(name).is_some()
+            && self.initial_alliance_kind().is_some()
+        {
+            return Some(self.get_player_alliance(args));
         }
         if matches!(name, "IsPlayerAlly" | "IsPlayerEnemy")
             && players.alliance.is_some()

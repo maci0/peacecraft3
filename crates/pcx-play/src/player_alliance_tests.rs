@@ -457,3 +457,131 @@ constant native IsPlayerEnemy takes player whichPlayer, player otherPlayer retur
         }
     }
 }
+
+#[test]
+fn get_player_alliance_reads_startup_defaults_self_control_and_overrides() {
+    let common = common().replacen(
+        "globals\n",
+        "globals\nconstant mapcontrol Neutral = ConvertMapControl(91)\nconstant mapcontrol Active = ConvertMapControl(93)\nconstant alliancetype SharedControl = ConvertAllianceType(-16)\n",
+        1,
+    );
+    let (ctx, host) = fixture(&common, "// map", true);
+    let mut host = host
+        .with_player_alliances(PlayerAllianceBudget { max_records: 4 })
+        .unwrap();
+    let p0 = host.native("Player", &[Value::Int(0)]).unwrap();
+    let p1 = host.native("Player", &[Value::Int(1)]).unwrap();
+    let p2 = host.native("Player", &[Value::Int(2)]).unwrap();
+    let passive = host
+        .native("ConvertAllianceType", &[Value::Int(-17)])
+        .unwrap();
+    let shared_control = host
+        .native("ConvertAllianceType", &[Value::Int(-16)])
+        .unwrap();
+    let other_kind = host
+        .native("ConvertAllianceType", &[Value::Int(97)])
+        .unwrap();
+    let outside = host
+        .native("ConvertOtherAlliance", &[Value::Int(800)])
+        .unwrap();
+    let mut controls = Vec::new();
+    for slot in 0..host.player_slots().unwrap() {
+        let code = if slot == 0 { 91 } else { 93 };
+        let control = host
+            .native("ConvertMapControl", &[Value::Int(code)])
+            .unwrap();
+        controls.push((i32::try_from(slot).unwrap(), id(&control)));
+    }
+    let rules = crate::player_alliance_rules::tests::fixture([91, 92], 93, (-17_i8) as u8).unwrap();
+    host.admit_startup_alliances(&ctx, rules, &controls)
+        .unwrap();
+    // Admitted startup passive alliances: neutral (p0) <-> active (p1) true, active <-> active false.
+    assert_eq!(
+        host.native(
+            "GetPlayerAlliance",
+            &[p1.clone(), p0.clone(), passive.clone()]
+        )
+        .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native(
+            "GetPlayerAlliance",
+            &[p1.clone(), p2.clone(), passive.clone()]
+        )
+        .unwrap(),
+        Value::Bool(false)
+    );
+    // Admitted self shared-control default: true for self, false for other players.
+    assert_eq!(
+        host.native(
+            "GetPlayerAlliance",
+            &[p1.clone(), p1.clone(), shared_control.clone()]
+        )
+        .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native(
+            "GetPlayerAlliance",
+            &[p1.clone(), p2.clone(), shared_control.clone()]
+        )
+        .unwrap(),
+        Value::Bool(false)
+    );
+    // Un-admitted kind reads false until explicitly written.
+    assert_eq!(
+        host.native(
+            "GetPlayerAlliance",
+            &[p1.clone(), p2.clone(), other_kind.clone()]
+        )
+        .unwrap(),
+        Value::Bool(false)
+    );
+    host.native(
+        "SetPlayerAlliance",
+        &[
+            p1.clone(),
+            p2.clone(),
+            other_kind.clone(),
+            Value::Bool(true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        host.native(
+            "GetPlayerAlliance",
+            &[p1.clone(), p2.clone(), other_kind.clone()]
+        )
+        .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native(
+            "GetPlayerAlliance",
+            &[p2.clone(), p1.clone(), other_kind.clone()]
+        )
+        .unwrap(),
+        Value::Bool(false)
+    );
+    // Null source or target returns false.
+    for args in [
+        vec![Value::Null, p1.clone(), passive.clone()],
+        vec![p1.clone(), Value::Null, passive.clone()],
+        vec![Value::Null, Value::Null, Value::Null],
+    ] {
+        assert_eq!(
+            host.native("GetPlayerAlliance", &args).unwrap(),
+            Value::Bool(false)
+        );
+    }
+    // Foreign alliance domain and non-handle setting refuse explicitly.
+    assert!(
+        host.native("GetPlayerAlliance", &[p1.clone(), p2.clone(), outside])
+            .is_err()
+    );
+    assert!(
+        host.native("GetPlayerAlliance", &[p1, p2, Value::Null])
+            .is_err()
+    );
+}

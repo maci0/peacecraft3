@@ -17,6 +17,7 @@ const ENUM_ENEMIES: &str = "ForceEnumEnemies";
 const REMOVE_PLAYER: &str = "ForceRemovePlayer";
 const CLEAR: &str = "ForceClear";
 const DESTROY: &str = "DestroyForce";
+const UNIT_IN_FORCE: &str = "IsUnitInForce";
 /// Native `CForce::EnumPlayersCore` (`0x501b56`: `cmp edi, 0x18`) iterates slots `0..24`.
 const MAX_ENUM_PLAYER_SLOTS: i32 = 24;
 
@@ -157,28 +158,34 @@ impl ObjectHost {
                 return Err(self.inner.error(name, Failure::Source));
             }
         }
-        let query = "IsPlayerInForce";
-        if self.inner.program.natives().get(query).is_some()
-            || self.inner.program.natives().ambiguous(query).is_some()
-        {
-            Self::contract(
-                &self.inner,
-                query,
-                &["player", "force"],
-                "boolean",
-                true,
-                Some("force"),
-            )?;
-            if self
-                .inner
-                .program
-                .natives()
-                .get(query)
-                .expect("checked query")
-                .source
-                != *source
+        for query in ["IsPlayerInForce", UNIT_IN_FORCE] {
+            if self.inner.program.natives().get(query).is_some()
+                || self.inner.program.natives().ambiguous(query).is_some()
             {
-                return Err(self.inner.error(query, Failure::Source));
+                let first = if query == UNIT_IN_FORCE {
+                    "unit"
+                } else {
+                    "player"
+                };
+                Self::contract(
+                    &self.inner,
+                    query,
+                    &[first, "force"],
+                    "boolean",
+                    true,
+                    Some("force"),
+                )?;
+                if self
+                    .inner
+                    .program
+                    .natives()
+                    .get(query)
+                    .expect("checked query")
+                    .source
+                    != *source
+                {
+                    return Err(self.inner.error(query, Failure::Source));
+                }
             }
         }
         let mut kind = self
@@ -357,6 +364,11 @@ impl ObjectHost {
             }
             "IsPlayerInForce" if self.inner.program.natives().get(name).is_some() => {
                 Some(self.is_player_in_force(args))
+            }
+            UNIT_IN_FORCE
+                if self.units.is_some() && self.inner.program.natives().get(name).is_some() =>
+            {
+                Some(self.is_unit_in_force(args))
             }
             ENUM_PLAYERS if self.forces.as_ref()?.startup_players.is_some() => {
                 Some(self.force_enum_players(args))
@@ -879,6 +891,41 @@ impl ObjectHost {
             .force_members(*force)
             .map_err(|e| self.inner.error(name, e.failure))?;
         Ok(Value::Bool(members.contains(player)))
+    }
+    /// `IsUnitInForce`: null unit, removed unit, or null force returns `false`;
+    /// otherwise reports whether the unit's current owner is a member of `force`.
+    fn is_unit_in_force(&self, args: &[Value]) -> Result<Value, Error> {
+        let [unit, force] = args else {
+            return Err(self.inner.error(
+                UNIT_IN_FORCE,
+                Failure::ForceState("expected unit and force identities"),
+            ));
+        };
+        let (unit, force) = match (unit, force) {
+            (Value::Null, Value::Null | Value::Handle(_)) | (Value::Handle(_), Value::Null) => {
+                return Ok(Value::Bool(false));
+            }
+            (Value::Handle(unit), Value::Handle(force)) => (*unit, *force),
+            _ => {
+                return Err(self.inner.error(
+                    UNIT_IN_FORCE,
+                    Failure::ForceState("expected unit and force identities"),
+                ));
+            }
+        };
+        let owner = match self
+            .inner
+            .entry(unit)
+            .map_err(|e| self.inner.error(UNIT_IN_FORCE, e.failure))?
+        {
+            Entry::Unit { record } => record.owner,
+            Entry::RemovedUnit { .. } => return Ok(Value::Bool(false)),
+            _ => return Err(self.inner.error(UNIT_IN_FORCE, Failure::WrongFamily)),
+        };
+        let members = self
+            .force_members(force)
+            .map_err(|e| self.inner.error(UNIT_IN_FORCE, e.failure))?;
+        Ok(Value::Bool(members.contains(&owner)))
     }
     fn force_enum_players(&mut self, args: &[Value]) -> Result<Value, Error> {
         let Some((force, mode, limit, filter)) = self.parse_force_enum_args(ENUM_PLAYERS, args)?

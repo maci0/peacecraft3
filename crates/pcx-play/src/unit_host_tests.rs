@@ -4355,5 +4355,128 @@ fn selected_original_look_at_helper_is_in_the_admitted_joint_list() {
     );
 }
 
+#[test]
+fn is_unit_owned_by_player_and_in_force_match_native_guards() {
+    let common = script_common_with(
+        "widget",
+        true,
+        "\n\
+type force extends agent\n\
+native CreateForce takes nothing returns force\n\
+native ForceAddPlayer takes force whichForce, player whichPlayer returns nothing\n\
+native DestroyForce takes force whichForce returns nothing\n\
+native RemoveUnit takes unit u returns nothing\n\
+constant native IsUnitOwnedByPlayer takes unit whichUnit, player whichPlayer returns boolean\n\
+constant native IsUnitInForce takes unit whichUnit, force whichForce returns boolean\n",
+    );
+    let ctx = context(300, &common, "// unit queries", "unit-catalog");
+    let (catalog, _, _) = counting();
+    let shared: Arc<dyn ObjectCatalog + Send + Sync> = catalog;
+    let mut host = object(&ctx, 64)
+        .with_players(Arc::clone(&ctx), slots_rule(301, -3, 9), budget())
+        .unwrap()
+        .with_forces(crate::playercolor_host::ForceBudget {
+            max_records: 4,
+            max_memberships: 8,
+        })
+        .unwrap()
+        .with_unit_catalog(shared, source(), limits(2))
+        .unwrap();
+    let p0 = host.native("Player", &[Value::Int(0)]).unwrap();
+    let p1 = host.native("Player", &[Value::Int(1)]).unwrap();
+    let unit = host
+        .native(
+            "CreateUnit",
+            &[
+                p0.clone(),
+                Value::Int(i32::from_be_bytes(*b"hfoo")),
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap();
+    let force = host.native("CreateForce", &[]).unwrap();
+    let other_force = host.native("CreateForce", &[]).unwrap();
+    host.native("ForceAddPlayer", &[force.clone(), p0.clone()])
+        .unwrap();
+    assert_eq!(
+        host.native("IsUnitOwnedByPlayer", &[unit.clone(), p0.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsUnitOwnedByPlayer", &[unit.clone(), p1.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitInForce", &[unit.clone(), force.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsUnitInForce", &[unit.clone(), other_force.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    for args in [
+        vec![Value::Null, p0.clone()],
+        vec![unit.clone(), Value::Null],
+        vec![Value::Null, Value::Null],
+    ] {
+        assert_eq!(
+            host.native("IsUnitOwnedByPlayer", &args).unwrap(),
+            Value::Bool(false)
+        );
+    }
+    for args in [
+        vec![Value::Null, force.clone()],
+        vec![unit.clone(), Value::Null],
+        vec![Value::Null, Value::Null],
+    ] {
+        assert_eq!(
+            host.native("IsUnitInForce", &args).unwrap(),
+            Value::Bool(false)
+        );
+    }
+    // Wrong handle families refuse explicitly.
+    assert!(
+        host.native("IsUnitOwnedByPlayer", &[force.clone(), p0.clone()])
+            .is_err()
+    );
+    assert!(
+        host.native("IsUnitOwnedByPlayer", &[unit.clone(), force.clone()])
+            .is_err()
+    );
+    assert!(
+        host.native("IsUnitInForce", &[p0.clone(), force.clone()])
+            .is_err()
+    );
+    assert!(
+        host.native("IsUnitInForce", &[unit.clone(), p0.clone()])
+            .is_err()
+    );
+    // Destroyed force refuses for live unit.
+    host.native("DestroyForce", std::slice::from_ref(&other_force))
+        .unwrap();
+    assert!(
+        host.native("IsUnitInForce", &[unit.clone(), other_force])
+            .is_err()
+    );
+    // Removed unit yields false for both queries.
+    host.native("RemoveUnit", std::slice::from_ref(&unit))
+        .unwrap();
+    assert_eq!(
+        host.native("IsUnitOwnedByPlayer", &[unit.clone(), p0])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitInForce", &[unit, force]).unwrap(),
+        Value::Bool(false)
+    );
+}
+
 #[path = "group_membership_lifecycle_tests.rs"]
 mod group_membership_lifecycle;
