@@ -78,7 +78,10 @@ prepared steering, guard homes and combat steps. It preflights recruitment befor
 publishing membership or orders. Insufficient candidates are a partial result;
 unsupported candidate state is a contextual error before publication.
 
-Equal-priority ordering follows canonical creation order. Ordinary recruits use
+Equal-priority ordering walks candidates in LIFO creation order, matching
+`0xabb130` → `0xabaeb0` over `[ai_player+0x28]`, which `0xabb2d7..0xabb32b`
+maintains by prepending new `CAiUnit` nodes to the list head (native-code
+evidence, Legacy 1.29.2.9231). Ordinary recruits use
 the existing defensive home and guard-return rules. Native controller scheduling,
 formation, alternate priority flags and stealing from another controller remain
 fidelity questions. Cached, summoned, effect-bearing and unsupported activity

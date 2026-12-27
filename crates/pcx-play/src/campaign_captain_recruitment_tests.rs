@@ -109,6 +109,23 @@ fn unsupported_exact_candidate_refuses_before_publishing_an_alternate() {
     assert_eq!(h.executed_unit(alternate).unwrap(), &before);
 }
 
+#[test]
+fn equal_priority_recruitment_walks_candidates_lifo() {
+    let (mut vm, first, exact) = alias_fixture();
+    let h = &mut vm.host().inner;
+    let owner = h.executed_unit(first).unwrap().owner;
+    let kind = h.executed_unit(first).unwrap().definition.rawcode;
+    h.native("RemoveUnit", &[Value::Handle(exact)]).unwrap();
+    let second = create(h, owner, kind, 64.);
+    let before_first = h.executed_unit(first).unwrap().clone();
+    assert!(h.add_ai_defenders(4, 1, i32::from_be_bytes(kind)).unwrap());
+    assert_eq!(h.fixture_captain_members(4, false), &[second]);
+    assert_eq!(h.executed_unit(first).unwrap(), &before_first);
+    h.native("KillUnit", &[Value::Handle(second)]).unwrap();
+    assert!(h.add_ai_defenders(4, 1, i32::from_be_bytes(kind)).unwrap());
+    assert_eq!(h.fixture_captain_members(4, false), &[first]);
+}
+
 fn create(h: &mut ObjectHost, owner: HandleId, kind: [u8; 4], x: f32) -> HandleId {
     let Value::Handle(unit) = h
         .native(

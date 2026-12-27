@@ -233,7 +233,8 @@ impl ObjectHost {
             }
         }
 
-        // shortcut: canonical creation order breaks equal-priority ties; qualify native controller ordering before matching formation details.
+        // `0xabb130` -> `0xabaeb0` walks `[ai_player+0x28]`, a head-prepended LIFO
+        // list (`0xabb2d7..0xabb32b`), so equal-priority ties pick newest first.
         let mut candidates = Vec::new();
         for (unit, record) in self.executed_units().filter(|(_, r)| {
             r.owner == owner
@@ -283,7 +284,7 @@ impl ObjectHost {
             .map_err(|_| self.inner.error(name, Failure::Capacity))?;
         for healthy in [true, false] {
             for code in std::iter::once(requested).chain(alternate) {
-                for &(unit, kind, priority) in &candidates {
+                for &(unit, kind, priority) in candidates.iter().rev() {
                     if kind != code || priority != healthy {
                         continue;
                     }

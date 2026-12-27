@@ -374,13 +374,13 @@ fn defenders_use_nonstock_count_steps_and_preflight_the_whole_selected_batch() {
         &[Value::Handle(b), Value::Handle(owner), Value::Bool(false)],
     )
     .unwrap();
-    h.test_set_summoned(b, true);
-    let before = h.executed_unit(a).unwrap().clone();
+    h.test_set_summoned(a, true);
+    let before = h.executed_unit(b).unwrap().clone();
     assert!(h.add_ai_defenders(4, 2, kind).is_err());
-    assert_eq!(h.executed_unit(a).unwrap(), &before);
+    assert_eq!(h.executed_unit(b).unwrap(), &before);
     assert!(h.fixture_captain_members(4, false).is_empty());
     assert!(h.add_ai_defenders(4, 1, kind).unwrap());
-    assert_eq!(h.fixture_captain_members(4, false), &[a]);
+    assert_eq!(h.fixture_captain_members(4, false), &[b]);
 }
 
 #[test]
@@ -1392,6 +1392,7 @@ fn captain_pending_home_preserves_batch_atomicity_and_manual_lifecycle() {
     assert!(h.fixture_captain_members(4, true).is_empty());
     assert!(!h.captain_home_pending(a));
     h.test_set_summoned(b, false);
+    h.native("RemoveUnit", &[Value::Handle(b)]).unwrap();
     assert!(h.add_ai_assault(4, 1, kind).unwrap());
     step(&mut vm, 1.);
     let h = &mut vm.host().inner;
@@ -1500,10 +1501,10 @@ fn captain_pending_home_and_assault_attempts_share_the_existing_disjoint_bound()
     else {
         panic!("unit")
     };
-    assert!(h.add_ai_defenders(4, 1, kind).unwrap());
-    assert_eq!(h.fixture_captain_members(4, false), [a]);
     assert!(h.add_ai_assault(4, 1, kind).unwrap());
     assert_eq!(h.fixture_captain_members(4, true), [c]);
+    assert!(h.add_ai_defenders(4, 1, kind).unwrap());
+    assert_eq!(h.fixture_captain_members(4, false), [a]);
     h.native(
         "SetUnitInvulnerable",
         &[Value::Handle(b), Value::Bool(false)],
