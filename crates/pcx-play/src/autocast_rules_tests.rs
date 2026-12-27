@@ -606,6 +606,78 @@ fn selected_original_autocast_classes_bind() {
     for pair in [(*b"Ahea", 1), (*b"Aslo", 1), (*b"AHfa", 2), (*b"ANba", 2)] {
         assert!(rules.groups.contains(&pair), "missing group {pair:?}");
     }
+    for code in [b"ANba", b"Afak", b"AEpa", b"AHfa", b"AHca", b"ANia"] {
+        assert_eq!(
+            class(code).negative_filter,
+            Some(NegativeFilter::NeverSelects),
+            "expected NeverSelects for {code:?}"
+        );
+    }
+    assert_eq!(
+        class(b"AUfu").negative_filter,
+        Some(NegativeFilter::ReactiveOnly)
+    );
+    for code in [b"Ahea", b"Anhe"] {
+        assert_eq!(
+            class(code).negative_filter,
+            Some(NegativeFilter::WoundedUnit {
+                threshold: timing.minimum_after_cast,
+                skip_under_construction: false,
+                reject_dead: false,
+            }),
+            "expected Heal WoundedUnit for {code:?}"
+        );
+    }
+    for code in [b"Arep", b"Aren", b"Arst"] {
+        assert_eq!(
+            class(code).negative_filter,
+            Some(NegativeFilter::WoundedUnit {
+                threshold: timing.minimum_after_cast,
+                skip_under_construction: true,
+                reject_dead: true,
+            }),
+            "expected Repair WoundedUnit for {code:?}"
+        );
+    }
+    for code in [b"Arai", b"AUcb", b"Avng"] {
+        assert_eq!(
+            class(code).negative_filter,
+            Some(NegativeFilter::CorpseTarget),
+            "expected CorpseTarget for {code:?}"
+        );
+    }
+    let slow = rules.slow.as_ref().expect("Slow rules");
+    assert_eq!(
+        class(b"Aslo").negative_filter,
+        Some(NegativeFilter::AttackingUnit {
+            data_gate: Some((slow.data_column.clone(), slow.empty_data)),
+            help_response_alliance: Some(slow.attack_victim_alliance),
+        })
+    );
+    assert_eq!(
+        class(b"Afae").negative_filter,
+        Some(NegativeFilter::AttackingUnit {
+            data_gate: Some(("DataB".into(), slow.empty_data)),
+            help_response_alliance: Some(slow.attack_victim_alliance),
+        })
+    );
+    assert_eq!(
+        class(b"Acrs").negative_filter,
+        Some(NegativeFilter::AttackingUnit {
+            data_gate: None,
+            help_response_alliance: Some(slow.attack_victim_alliance),
+        })
+    );
+    for code in [b"Ablo", b"Afzy", b"Ainf"] {
+        assert_eq!(
+            class(code).negative_filter,
+            Some(NegativeFilter::AttackingUnit {
+                data_gate: None,
+                help_response_alliance: None,
+            }),
+            "expected AttackingUnit for {code:?}"
+        );
+    }
     println!(
         "autocast families with a nonzero group: {}",
         rules.groups.len()

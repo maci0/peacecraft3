@@ -32,6 +32,36 @@ pub struct TickTiming {
     pub minimum_after_cast: f32,
 }
 
+/// Decoded necessary candidate condition from a class's periodic autocast filter
+/// (`+0x3f4` / `+0x3f8` / `+0x450` / `+0x454` / `+0x458`). When no unit satisfies
+/// this condition, periodic `+0x450` is guaranteed to return null and `0xb9d120`
+/// rearms `0xd01c2` with `TickTiming::retry`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NegativeFilter {
+    /// `+0x458` unconditionally returns 0 (`xor eax, eax; ret 8` — arrow/orb classes).
+    NeverSelects,
+    /// `+0x458` rejects `arg2 == 0`, which periodic `+0x454` always passes (`AUfu`).
+    ReactiveOnly,
+    /// `+0x3f8` rejects units whose `max_life - life < threshold` (via `0x9a00b0` and
+    /// `[0x112d810]`), optionally exempting `ABnP` (`CAbilityBuildInProgress`) and
+    /// explicitly rejecting dead units (`[unit+0x164] & 0x100`).
+    WoundedUnit {
+        threshold: f32,
+        skip_under_construction: bool,
+        reject_dead: bool,
+    },
+    /// `+0x458` requires candidate `[unit+0x3f4]` (`CAbilityAttack`) with an active attack
+    /// target (`+0x70`), optionally gated on a ranked data column equaling `empty_data` and
+    /// optionally requiring `ALLIANCE_HELP_RESPONSE` between caster and victim.
+    AttackingUnit {
+        data_gate: Option<(String, f32)>,
+        help_response_alliance: Option<i32>,
+    },
+    /// `+0x3f8` rejects live non-corpse units (`[unit+0x164] & 0x100` required unless
+    /// carrying corpses via `0xb980e0`).
+    CorpseTarget,
+}
+
 #[derive(Clone, Debug)]
 pub struct Class {
     pub code: [u8; 4],
@@ -41,6 +71,8 @@ pub struct Class {
     pub enable: Option<Enable>,
     /// `None` when either getter or its initialization is outside the decoded shape.
     pub tick: Option<TickTiming>,
+    /// `None` when the class's candidate filter does not match a decoded negative-proof shape.
+    pub negative_filter: Option<NegativeFilter>,
 }
 #[derive(Clone, Debug)]
 pub struct Rules {
@@ -315,6 +347,7 @@ impl Rules {
                 off: constant(0x320)? as i32,
                 enable: None,
                 tick: None,
+                negative_filter: None,
             };
             if !class.code.iter().all(u8::is_ascii_alphanumeric)
                 || class.on == 0
@@ -361,6 +394,7 @@ impl Rules {
             classes.push(Class {
                 enable: enable.map(|e| e.enable),
                 tick: TickTiming::read(table, &mut read).ok(),
+                negative_filter: NegativeFilter::read(table, &mut read).ok(),
                 ..class
             });
             if let Some(e) = enable
@@ -501,6 +535,284 @@ impl Rules {
         Ok(Some((code, group_of(&group)?)))
     }
 }
+impl NegativeFilter {
+    fn call_target(b: &[u8], base: u32, at: usize) -> Result<u32, String> {
+        shape(b, at, &[0xe8])?;
+        Ok(base
+            .wrapping_add(at as u32 + 5)
+            .wrapping_add(word(b, at + 1)?))
+    }
+
+    fn slot_va(
+        table: u32,
+        slot: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<u32, String> {
+        let addr = table
+            .checked_add(slot)
+            .ok_or("autocast filter slot overflow")?;
+        word(&read(addr, 4, false)?, 0)
+    }
+
+    pub(crate) fn read(
+        table: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        // Common outer periodic filter `+0x454` must gate through `+0x3f4` and pass arg2=0 to `+0x458`.
+        let outer_va = Self::slot_va(table, 0x454, read)?;
+        let outer = read(outer_va, 0x78, true)?;
+        shape(&outer, 0x3d, &[0xff, 0x90, 0xf4, 0x03, 0, 0])?;
+        shape(
+            &outer,
+            0x6f,
+            &[0x6a, 0x00, 0x56, 0xff, 0x90, 0x58, 0x04, 0, 0],
+        )?;
+        // Shared `+0x3f4` must forward unit candidates to `+0x3f8`.
+        let cast_check_va = Self::slot_va(table, 0x3f4, read)?;
+        let cast_check = read(cast_check_va.wrapping_add(0x230), 6, true)?;
+        shape(&cast_check, 0, &[0xff, 0x90, 0xf8, 0x03, 0, 0])?;
+
+        let f458_va = Self::slot_va(table, 0x458, read)?;
+        let f458_head = read(f458_va, 5, true)?;
+        if f458_head == [0x33, 0xc0, 0xc2, 0x08, 0x00] {
+            return Ok(Self::NeverSelects);
+        }
+        if let Ok(filter) = Self::decode_reactive_only(f458_va, read) {
+            return Ok(filter);
+        }
+        let f3f8_va = Self::slot_va(table, 0x3f8, read)?;
+        if let Ok(filter) = Self::decode_wounded_unit(f3f8_va, read) {
+            return Ok(filter);
+        }
+        if let Ok(filter) = Self::decode_corpse_target(f3f8_va, read) {
+            return Ok(filter);
+        }
+        if let Ok(filter) = Self::decode_attacking_unit(f458_va, read) {
+            return Ok(filter);
+        }
+        Err("autocast candidate filter does not match a decoded negative-proof shape".into())
+    }
+
+    fn decode_reactive_only(
+        f458_va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        let b = read(f458_va, 0x4a, true)?;
+        shape(&b, 0x04, &[0x8b, 0x5d, 0x0c])?;
+        shape(&b, 0x19, &[0x5f, 0x5e, 0x33, 0xc0, 0x5b, 0x5d, 0xc2])?;
+        shape(&b, 0x46, &[0x85, 0xdb, 0x74, 0xcf])?;
+        Ok(Self::ReactiveOnly)
+    }
+
+    fn decode_wounded_unit(
+        f3f8_va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        // Heal / NeutralHeal `+0x3f8` (`0xbed0c0`): max_life - life < [0x112d810] -> reject (0x1c).
+        if let Ok(b) = read(f3f8_va, 0x7c, true)
+            && shape(&b, 0x46, &[0xff, 0x90, 0x2c, 0x01, 0, 0]).is_ok()
+            && shape(&b, 0x55, &[0xff, 0x90, 0x30, 0x01, 0, 0]).is_ok()
+            && Self::call_target(&b, f3f8_va, 0x60) == Ok(0x9a00b0)
+            && shape(&b, 0x65, &[0xf3, 0x0f, 0x10, 0x05]).is_ok()
+            && shape(&b, 0x70, &[0x0f, 0x2f, 0x45, 0xfc, 0x76, 0x0d]).is_ok()
+            && shape(&b, 0x77, &[0xb8, 0x1c, 0, 0, 0]).is_ok()
+        {
+            let threshold = bootstrap_real(0x401460, word(&b, 0x69)?, read)?;
+            if threshold.is_finite() && threshold > 0.0 {
+                return Ok(Self::WoundedUnit {
+                    threshold,
+                    skip_under_construction: false,
+                    reject_dead: false,
+                });
+            }
+        }
+        // Repair / Restoration `+0x3f8` (`0xbb57a0`), or Renew (`0xbb68c0`) delegating to it at `+0x66`.
+        let repair_va = if let Ok(tail) = read(f3f8_va.wrapping_add(0x66), 5, true)
+            && let Ok(target) = Self::call_target(&tail, f3f8_va.wrapping_add(0x66), 0)
+            && Self::matches_repair_wounded(target, read).is_ok()
+        {
+            target
+        } else {
+            f3f8_va
+        };
+        let threshold = Self::matches_repair_wounded(repair_va, read)?;
+        Ok(Self::WoundedUnit {
+            threshold,
+            skip_under_construction: true,
+            reject_dead: true,
+        })
+    }
+
+    fn matches_repair_wounded(
+        va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<f32, String> {
+        let b = read(va, 0x91, true)?;
+        shape(&b, 0x10, &[0xf7, 0x87, 0x64, 0x01, 0, 0, 0, 0x01, 0, 0])?;
+        shape(&b, 0x32, &[0xff, 0x90, 0x2c, 0x01, 0, 0])?;
+        shape(&b, 0x41, &[0xff, 0x90, 0x30, 0x01, 0, 0])?;
+        if Self::call_target(&b, va, 0x4c)? != 0x9a00b0 {
+            return Err("repair wounded subtraction differs".into());
+        }
+        let abnp_getter = Self::call_target(&b, va, 0x5c)?;
+        let abnp = read(abnp_getter, 6, true)?;
+        shape(&abnp, 0, &[0xb8])?;
+        shape(&abnp, 5, &[0xc3])?;
+        if word(&abnp, 1)?.to_be_bytes() != *b"ABnP" {
+            return Err("repair build-in-progress ability code differs".into());
+        }
+        shape(&b, 0x7c, &[0xf3, 0x0f, 0x10, 0x05])?;
+        shape(&b, 0x84, &[0x0f, 0x2f, 0x45, 0xf4, 0x76, 0x0e])?;
+        shape(&b, 0x8c, &[0xb8, 0x1e, 0, 0, 0])?;
+        let threshold = bootstrap_real(0x401460, word(&b, 0x80)?, read)?;
+        if !threshold.is_finite() || threshold <= 0.0 {
+            return Err("repair wounded threshold invalid".into());
+        }
+        Ok(threshold)
+    }
+
+    fn decode_corpse_target(
+        f3f8_va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        let b = read(f3f8_va, 0x7a, true)?;
+        shape(
+            &b,
+            0x47,
+            &[
+                0x8b, 0x83, 0x64, 0x01, 0, 0, 0xa9, 0, 0x01, 0, 0, 0x74, 0x17,
+            ],
+        )?;
+        if Self::call_target(&b, f3f8_va, 0x75)? != 0xb980e0 {
+            return Err("corpse cargo helper differs".into());
+        }
+        Ok(Self::CorpseTarget)
+    }
+
+    fn decode_attacking_unit(
+        f458_va: u32,
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, String> {
+        // Slow (`0xbf7c20`): DataC == empty_data -> attack target + help_response.
+        if let Ok(gate) = read(f458_va.wrapping_add(0x9c), 0x3b, true)
+            && shape(
+                &gate,
+                0,
+                &[0xff, 0x77, 0x50, 0x8d, 0x45, 0x08, 0x8b, 0xcf, 0x50],
+            )
+            .is_ok()
+            && shape(&gate, 14, &[0xf3, 0x0f, 0x10, 0x00, 0x0f, 0x2e, 0x05]).is_ok()
+            && shape(&gate, 25, &[0x9f, 0xf6, 0xc4, 0x44, 0x7a, 0x5a, 0x8b, 0xce]).is_ok()
+            && Self::call_target(&gate, f458_va.wrapping_add(0x9c), 33) == Ok(0x67ea50)
+            && shape(
+                &gate,
+                38,
+                &[
+                    0x85, 0xc0, 0x74, 0x70, 0x8b, 0x8e, 0xf4, 0x03, 0, 0, 0x83, 0xc1, 0x70,
+                ],
+            )
+            .is_ok()
+        {
+            let numeric = Self::call_target(&gate, f458_va.wrapping_add(0x9c), 9)?;
+            let zero = word(&gate, 21)?;
+            let (col, empty) =
+                slow::Rules::decode_ranked_data_column(read, numeric, zero, 0x6ad1e5)?;
+            let rel = read(f458_va.wrapping_add(0xf9), 16, true)?;
+            shape(
+                &rel,
+                0,
+                &[0x8b, 0x01, 0xff, 0x90, 0xec, 0, 0, 0, 0x50, 0x8b, 0xcb],
+            )?;
+            let helper = Self::call_target(&rel, f458_va.wrapping_add(0xf9), 11)?;
+            let kind = slow::Rules::decode_alliance_kind(read, helper)?;
+            return Ok(Self::AttackingUnit {
+                data_gate: Some((col, empty)),
+                help_response_alliance: Some(kind),
+            });
+        }
+        // Faerie Fire (`0xc3cc90`): DataB == empty_data -> attack target + help_response.
+        if let Ok(gate) = read(f458_va.wrapping_add(0x58), 0x83, true)
+            && shape(
+                &gate,
+                0,
+                &[0xff, 0x73, 0x50, 0x8d, 0x45, 0x08, 0x8b, 0xcb, 0x50],
+            )
+            .is_ok()
+            && shape(&gate, 14, &[0xf3, 0x0f, 0x10, 0x00, 0x0f, 0x2e, 0x05]).is_ok()
+            && shape(&gate, 25, &[0x9f, 0xf6, 0xc4, 0x44, 0x7a, 0x77, 0x8b, 0xcf]).is_ok()
+            && Self::call_target(&gate, f458_va.wrapping_add(0x58), 33) == Ok(0x67ea50)
+            && shape(
+                &gate,
+                0x2e,
+                &[0x8b, 0x8f, 0xf4, 0x03, 0, 0, 0x83, 0xc1, 0x70],
+            )
+            .is_ok()
+        {
+            let numeric = Self::call_target(&gate, f458_va.wrapping_add(0x58), 9)?;
+            let zero = word(&gate, 21)?;
+            let (col, empty) =
+                slow::Rules::decode_ranked_data_column(read, numeric, zero, 0x6ad1b6)?;
+            let helper = Self::call_target(&gate, f458_va.wrapping_add(0x58), 0x7e)?;
+            let kind = slow::Rules::decode_alliance_kind(read, helper)?;
+            return Ok(Self::AttackingUnit {
+                data_gate: Some((col, empty)),
+                help_response_alliance: Some(kind),
+            });
+        }
+        // Curse (`0xc497a0`): unconditional attack target + help_response.
+        if let Ok(b) = read(f458_va.wrapping_add(0x51), 0x5a, true)
+            && shape(
+                &b,
+                0,
+                &[0x8b, 0x87, 0xf4, 0x03, 0, 0, 0x85, 0xc0, 0x74, 0xe0],
+            )
+            .is_ok()
+            && shape(&b, 0x0a, &[0x8d, 0x48, 0x70]).is_ok()
+            && shape(&b, 0x33, &[0x85, 0xf6, 0x74, 0x4a]).is_ok()
+        {
+            let helper = Self::call_target(&b, f458_va.wrapping_add(0x51), 0x55)?;
+            let kind = slow::Rules::decode_alliance_kind(read, helper)?;
+            return Ok(Self::AttackingUnit {
+                data_gate: None,
+                help_response_alliance: Some(kind),
+            });
+        }
+        // Bloodlust / Frenzy (`0xbfc6a0`): unconditional attack target.
+        if let Ok(b) = read(f458_va.wrapping_add(0xa0), 0x37, true)
+            && shape(
+                &b,
+                0,
+                &[0x8b, 0x86, 0xf4, 0x03, 0, 0, 0x85, 0xc0, 0x74, 0x8e],
+            )
+            .is_ok()
+            && shape(&b, 0x0a, &[0x8d, 0x48, 0x70]).is_ok()
+            && shape(&b, 0x33, &[0x85, 0xc9, 0x74, 0x6b]).is_ok()
+        {
+            return Ok(Self::AttackingUnit {
+                data_gate: None,
+                help_response_alliance: None,
+            });
+        }
+        // Inner Fire (`0xbf1000`): unconditional attack target.
+        if let Ok(b) = read(f458_va.wrapping_add(0x88), 0x4e, true)
+            && shape(
+                &b,
+                0,
+                &[0x8b, 0x9e, 0xf4, 0x03, 0, 0, 0x85, 0xdb, 0x74, 0xa8],
+            )
+            .is_ok()
+            && shape(&b, 0x20, &[0x8d, 0x4b, 0x70]).is_ok()
+            && shape(&b, 0x46, &[0x85, 0xc9, 0x0f, 0x84, 0xb3, 0, 0, 0]).is_ok()
+        {
+            return Ok(Self::AttackingUnit {
+                data_gate: None,
+                help_response_alliance: None,
+            });
+        }
+        Err("attacking-unit filter shape differs".into())
+    }
+}
+
 impl TickTiming {
     fn read(
         table: u32,

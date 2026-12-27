@@ -478,26 +478,228 @@ impl ObjectHost {
             .min_by(f64::total_cmp)
     }
 
-    /// Refuses once an armed automatic-cast evaluation falls due: the target acquisition and
-    /// cast of the periodic tick (`ability-autocast-on.md`) are not implemented.
+    /// Evaluates due automatic-cast ticks. When a class carries a decoded negative-proof filter
+    /// and tick timing and no map unit can satisfy that necessary condition, rearms `0xd01c2` with
+    /// `TickTiming::retry` (matching `0xb9d120` -> `0xb9d22a`). Otherwise refuses atomically.
     pub(crate) fn advance_autocast(&mut self, now: f64) -> Result<(), Error> {
         let inner = &self.inner;
         self.autocast_ticks
             .retain(|&(unit, _, _, _)| matches!(inner.entry(unit), Ok(Entry::Unit { .. })));
-        let Some(&(unit, alias, due, _)) = self
+        let due_indices: Vec<usize> = self
             .autocast_ticks
             .iter()
-            .find(|t| self.autocast_deadline(t) <= now)
-        else {
+            .enumerate()
+            .filter_map(|(idx, tick)| (self.autocast_deadline(tick) <= now).then_some(idx))
+            .collect();
+        if due_indices.is_empty() {
             return Ok(());
+        }
+        let mut work = self
+            .executed_units()
+            .count()
+            .saturating_mul(128)
+            .saturating_add(1024);
+        let mut updates = Vec::with_capacity(due_indices.len());
+        for idx in due_indices {
+            let (unit, alias, due, _) = self.autocast_ticks[idx];
+            let (next_legacy, next_native) =
+                self.prepare_autocast_retry(unit, alias, due, now, &mut work)?;
+            updates.push((idx, next_legacy, next_native));
+        }
+        for (idx, next_legacy, next_native) in updates {
+            self.autocast_ticks[idx].2 = next_legacy;
+            self.autocast_ticks[idx].3 = next_native;
+        }
+        Ok(())
+    }
+
+    fn prepare_autocast_retry(
+        &self,
+        unit: HandleId,
+        alias: [u8; 4],
+        due: f64,
+        now: f64,
+        work: &mut usize,
+    ) -> Result<(f64, Option<crate::native_game_clock::Point>), Error> {
+        let unimplemented = || {
+            self.inner.error(
+                "autocast",
+                Failure::UnitActivity(format!(
+                    "automatic cast of {} on {unit:?} fell due at game time {due}: target acquisition and the cast are not implemented",
+                    String::from_utf8_lossy(&alias)
+                )),
+            )
         };
-        Err(self.inner.error(
-            "autocast",
-            Failure::UnitActivity(format!(
-                "automatic cast of {} on {unit:?} fell due at game time {due}: target acquisition and the cast are not implemented",
-                String::from_utf8_lossy(&alias)
-            )),
-        ))
+        let fail = |detail: String| {
+            self.inner.error(
+                "autocast",
+                Failure::UnitActivity(format!(
+                    "automatic cast of {} on {unit:?} fell due at game time {due}: {detail}",
+                    String::from_utf8_lossy(&alias)
+                )),
+            )
+        };
+        let Some(rules) = self
+            .units
+            .as_ref()
+            .and_then(|u| u.heroes.as_ref())
+            .and_then(|a| a.rules.autocast.as_ref().ok())
+        else {
+            return Err(unimplemented());
+        };
+        let code = self.ability_data_text(alias, "code").map_err(fail)?;
+        let Some(class) = rules
+            .classes
+            .iter()
+            .find(|c| c.code.as_slice() == code.as_bytes())
+        else {
+            return Err(unimplemented());
+        };
+        let (Some(tick), Some(filter)) = (class.tick, &class.negative_filter) else {
+            return Err(unimplemented());
+        };
+        if !tick.retry.is_finite() || tick.retry <= 0.0 {
+            return Err(fail("retry delay must be finite and positive".into()));
+        }
+        let caster = self.executed_unit(unit)?;
+        if !caster.shown
+            || caster.paused_since.is_some()
+            || caster.combat.as_ref().is_some_and(|c| c.dead)
+            || caster.vitals.is_some_and(|v| v.life <= 0.0)
+        {
+            return Err(fail("caster lifecycle is unqualified".into()));
+        }
+        match filter {
+            crate::autocast_rules::NegativeFilter::NeverSelects
+            | crate::autocast_rules::NegativeFilter::ReactiveOnly => {}
+            crate::autocast_rules::NegativeFilter::WoundedUnit {
+                threshold,
+                skip_under_construction,
+                reject_dead,
+            } => {
+                for (_, candidate) in self.executed_units() {
+                    *work = work
+                        .checked_sub(1)
+                        .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if *reject_dead && candidate.combat.as_ref().is_some_and(|c| c.dead) {
+                        continue;
+                    }
+                    if *skip_under_construction && candidate.construction.is_some() {
+                        return Err(fail(
+                            "construction candidate present; positive selection is not implemented"
+                                .into(),
+                        ));
+                    }
+                    let Some(vitals) = candidate.vitals else {
+                        return Err(unimplemented());
+                    };
+                    let missing = f32::from_bits(
+                        crate::script_random::real::sub(
+                            vitals.max_life.to_bits(),
+                            vitals.life.to_bits(),
+                        )
+                        .map_err(|e| fail(format!("missing-life arithmetic: {e}")))?,
+                    );
+                    if !missing.is_finite() || missing >= *threshold {
+                        return Err(fail(
+                            "wounded candidate present; positive selection is not implemented"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            crate::autocast_rules::NegativeFilter::AttackingUnit {
+                data_gate,
+                help_response_alliance,
+            } => {
+                if let Some((column, empty_data)) = data_gate {
+                    let rank = caster
+                        .abilities
+                        .as_ref()
+                        .ok_or_else(|| fail("ability state not admitted".into()))?
+                        .level(alias);
+                    let cell = self
+                        .hero_ability_level_cell_including_marker(
+                            alias,
+                            column,
+                            rank,
+                            FieldKind::Bool,
+                        )
+                        .map_err(fail)?;
+                    let value = match cell.trim() {
+                        "" | "-" | "_" => *empty_data,
+                        text => text
+                            .parse::<f32>()
+                            .map_err(|_| fail(format!("{column} cell is not numeric")))?,
+                    };
+                    if !value.is_finite() || value != *empty_data {
+                        return Err(fail(
+                            "attack-target gate is inactive; positive selection is not implemented"
+                                .into(),
+                        ));
+                    }
+                }
+                for (_, candidate) in self.executed_units() {
+                    *work = work
+                        .checked_sub(1)
+                        .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    let Some(combat) = &candidate.combat else {
+                        return Err(unimplemented());
+                    };
+                    if let Some(victim) = combat.target {
+                        let qualifying = match help_response_alliance {
+                            Some(kind) => {
+                                self.slow_attack_victim_response(unit, victim, *kind, work)?
+                            }
+                            None => true,
+                        };
+                        if qualifying {
+                            return Err(fail(
+                                "attacking candidate present; positive selection is not implemented"
+                                    .into(),
+                            ));
+                        }
+                    }
+                }
+            }
+            crate::autocast_rules::NegativeFilter::CorpseTarget => {
+                for (_, candidate) in self.executed_units() {
+                    *work = work
+                        .checked_sub(1)
+                        .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    let Some(combat) = &candidate.combat else {
+                        return Err(unimplemented());
+                    };
+                    if combat.dead || candidate.vitals.is_some_and(|v| v.life <= 0.0) {
+                        return Err(fail(
+                            "corpse candidate present; positive selection is not implemented"
+                                .into(),
+                        ));
+                    }
+                    if let Some(abilities) = &candidate.abilities {
+                        for (ab, rank) in abilities.levels() {
+                            if rank > 0
+                                && self.ability_data_text(ab, "code").ok().as_deref()
+                                    == Some("Amel")
+                            {
+                                return Err(fail(
+                                    "corpse-carrier unit present; positive selection is not implemented"
+                                        .into(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let next_native = self.prepare_native_autocast_delay(tick.retry)?;
+        let next_legacy = match &rules.clock {
+            Some(clock) if now.is_finite() && f64::from(now as f32) == now => {
+                clock.deadline(now, tick.retry).map_err(fail)?
+            }
+            _ => now + f64::from(tick.retry),
+        };
+        Ok((next_legacy, next_native))
     }
     pub(crate) fn begin_synchronous_autocast_call(
         &mut self,

@@ -208,3 +208,46 @@ version 1.29.2.9231, and local `common.j` SHA-256
 `3c21e998bf80d1e04718bd3f2ee7ef2bf1b83359e5b303a56cf59cd61a2afdcd`.
 This is native-code and shipped-script evidence; no new casting behavior is
 implemented by this correction.
+
+## Negative-proof candidate filters and retry loop (2026-12-27)
+
+Static native-code inspection of the reviewed 1.29.2.9231 executable
+(`3f2ed0120d80578bf07e4423296dade1adfb959d59a2d20a7584224559570eed`) verifies
+that all 23 periodic autocast classes below share outer filter `+0x454`
+(`0xb9c980`, which gates through `+0x3f4` `0xb28470` -> `+0x3f8` and invokes
+`+0x458` with `arg2 = 0`) and common tick `0xb9d120` (rearming `0xd01c2` with
+`+0x470` `0xb9cbb0` -> `0x4015c0` = `3.0s` when `+0x450` returns null):
+
+- **`NeverSelects`** (`+0x458` = `0xbdb9b0`: `xor eax, eax; ret 8`):
+  `CAbilityBlackArrow` (`ANba`), `CAbilityFlamingAttack` (`Afak`),
+  `CAbilityPoisonArrows` (`AEpa`), `CAbilityFlamingArrows` (`AHfa`),
+  `CAbilityColdArrows` (`AHca`), `CAbilityIncinerateArrow` (`ANia`).
+- **`ReactiveOnly`** (`+0x458` = `0xc68630`: `test [ebp+0xc], [ebp+0xc]; je return 0`):
+  `CAbilityFrostArmorAuto` (`AUfu`).
+- **`WoundedUnit`** (`+0x3f8` rejects `sub(max_life, life) < [0x112d810]` via
+  `0x9a00b0` and `0x401460` = `1.0`):
+  - `CAbilityHeal` (`Ahea`), `CAbilityNeutralHeal` (`Anhe`) (`0xbed0c0`, error `0x1c`).
+  - `CAbilityRepair` (`Arep`), `CAbilityRestoration` (`Arst`) (`0xbb57a0`, error `0x1e`;
+    explicitly rejects dead `[unit+0x164] & 0x100` and exempts `ABnP` `0xb92420`
+    under-construction units), and `CAbilityRenew` (`Aren`, `0xbb68c0` delegating to
+    `0xbb57a0`).
+- **`AttackingUnit`** (`+0x458` requires `[unit+0x3f4]` + non-null target `+0x70`):
+  - `CAbilitySlow` (`Aslo`, `0xbf7c20`): when `DataC == 0` (`0x46eed0` / `0x6ad1e5`),
+    requires victim `ALLIANCE_HELP_RESPONSE` (`0x69bd70`).
+  - `CAbilityFaerieFire` (`Afae`, `0xc3cc90`): when `DataB == 0` (`0x46ee20` / `0x6ad1b6`),
+    requires victim `ALLIANCE_HELP_RESPONSE` (`0x69bd70`).
+  - `CAbilityCurse` (`Acrs`, `0xc497a0`): unconditional attack target + `ALLIANCE_HELP_RESPONSE`.
+  - `CAbilityBloodlust` (`Ablo`), `CAbilityFrenzy` (`Afzy`) (`0xbfc6a0`), and
+    `CAbilityInnerFire` (`Ainf`, `0xbf1000`): unconditional attack target.
+- **`CorpseTarget`** (`+0x3f8` = `0xb964d0`: requires `[unit+0x164] & 0x100` dead
+  unit or corpse cargo via `0xb980e0`):
+  `CAbilityRaiseDead` (`Arai`), `CAbilityCarrionScarabs` (`AUcb`),
+  `CAbilityVengeance` (`Avng`).
+
+`NegativeFilter::read` in `autocast_rules.rs` decodes these five shapes from
+the client binary, and `advance_autocast` in `autocast_host.rs` atomically
+rearms `0xd01c2` with `TickTiming::retry` (via `native_game_clock::simple_deadline`
+when native-clock driven, or `autocast_clock::Rules::deadline` / legacy `f64`)
+whenever the negative proof establishes no qualifying candidate exists. Positive
+target acquisition and casting remain strictly refused when a potential
+candidate exists.

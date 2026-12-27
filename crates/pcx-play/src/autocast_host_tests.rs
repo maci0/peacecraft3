@@ -142,6 +142,7 @@ fn open_setup_vm_with_code(
         off: registry.id(off).unwrap(),
         enable,
         tick: None,
+        negative_filter: None,
     };
     let autocast = crate::autocast_rules::Rules {
         origin: registry.binding().origin.clone(),
@@ -973,4 +974,271 @@ fn selected_original_parasite_default_activation_reaches_boundary_and_disarms() 
         .unwrap();
     check_selected_default_boundary(class);
     check_selected_default_disarming(class);
+}
+
+fn open_autocast_combat_vm(
+    filter: crate::autocast_rules::NegativeFilter,
+    data_b: Option<&str>,
+) -> (Vm, HandleId, HandleId) {
+    let mut fields = armed("64", "normal");
+    fields.push(column(
+        b"A008",
+        SlkId::UnitAbilities,
+        "abilList",
+        FieldKind::Token,
+        "X002",
+    ));
+    fields.push(column(
+        b"A010",
+        SlkId::UnitAbilities,
+        "auto",
+        FieldKind::Token,
+        "X001",
+    ));
+    let (registry, activity) = super::super::activity::rules_with_repair();
+    let autocast = crate::autocast_rules::Rules {
+        origin: registry.binding().origin.clone(),
+        image_sha256: registry.binding().image_sha256,
+        classes: vec![crate::autocast_rules::Class {
+            code: *b"X001",
+            on: registry.id("repair").unwrap(),
+            off: registry.id("delta").unwrap(),
+            enable: enable(),
+            tick: Some(crate::autocast_rules::TickTiming {
+                retry: 3.0,
+                minimum_after_cast: 1.0,
+            }),
+            negative_filter: Some(filter),
+        }],
+        groups: vec![(*b"X001", GROUP)],
+        alarm_code: Some(*b"X005"),
+        mana_minimum: Some(0.0),
+        clock: None,
+        slow: None,
+    };
+    let mut hero = hero_rules().0;
+    hero.binding.image_sha256 = autocast.image_sha256;
+    let hero = hero.with_autocast(Ok(autocast));
+    let data = if let Some(value) = data_b {
+        sylk(
+            &[
+                "alias",
+                "code",
+                "levels",
+                "reqLevel",
+                "levelSkip",
+                "hero",
+                "DataB1",
+            ],
+            &[&["X002", "X001", "1", "0", "0", "0", value]],
+        )
+    } else {
+        sylk(
+            &["alias", "code", "levels", "reqLevel", "levelSkip", "hero"],
+            &[&["X002", "X001", "1", "0", "0", "0"]],
+        )
+    };
+    let tables = DefaultTables::from_bytes(
+        Identity {
+            install: source().install,
+            edition_version: "fixture".into(),
+        },
+        &[(SlkId::AbilityData.path(), &data)],
+        &[("Units\\HumanAbilityFunc.txt", PROFILE)],
+        pcx_objects::editor::EditorReadLimits {
+            max_listed_paths: 4,
+            max_asset_bytes: 65536,
+            max_aggregate_input_bytes: 131072,
+        },
+    )
+    .unwrap();
+    let script = r#"
+globals
+unit A=null
+unit B=null
+endglobals
+function main takes nothing returns nothing
+set A=CreateUnit(Player(4),'u001',16.,16.,0.)
+set B=CreateUnit(Player(5),'u001',120.,16.,0.)
+endfunction
+"#;
+    let extra = format!(
+        "{}\n{}\nnative KillUnit takes unit u returns nothing\n",
+        enumeration::TRIGGERS,
+        super::super::activity::ORDERS
+    );
+    let mut h = position_host_admitting(1000, 16, script, &extra, &fields, |h| h)
+        .with_locations()
+        .unwrap()
+        .with_player_unit_events(8)
+        .unwrap()
+        .with_unit_states(crate::playercolor_host::UnitStateBudget { max_records: 8 })
+        .unwrap()
+        .with_player_alliances(crate::playercolor_host::PlayerAllianceBudget { max_records: 8 })
+        .unwrap()
+        .with_unit_explosions(8)
+        .unwrap()
+        .with_player_scores()
+        .unwrap()
+        .with_order_registry(registry)
+        .unwrap()
+        .with_script_random(Arc::new(crate::script_random::profile::fixture()), 64)
+        .unwrap()
+        .with_hero_skills(
+            tables,
+            crate::scripts::AssetIdentity {
+                source: source().install,
+                edition: "fixture".into(),
+                version: "fixture".into(),
+            },
+            Default::default(),
+            hero,
+            crate::playercolor_host::HeroBudget {
+                abilities_per_unit: 8,
+                overlay_objects: 0,
+                modifications_per_ability: 0,
+            },
+        )
+        .unwrap();
+    h.admit_unit_activity(activity, 65536).unwrap();
+    h.admit_unit_vitals(HeroVitals {
+        life_per_strength: 25.0,
+        mana_per_intelligence: 15.0,
+        life_regen_per_strength: 0.0,
+        mana_regen_per_intelligence: 0.0,
+    })
+    .unwrap();
+    h.admit_combat(rules(), "alpha").unwrap();
+    h.set_neutral_passive(15);
+    let context = Arc::clone(h.player_context().unwrap());
+    let mut vm = context.scripts.clone().owned_vm(h);
+    vm.call("main", &[]).unwrap();
+    let (Value::Handle(a), Value::Handle(b)) = (vm.global("A"), vm.global("B")) else {
+        panic!("units");
+    };
+    (vm, a, b)
+}
+
+#[test]
+fn never_selects_and_reactive_only_filters_rearm_at_retry_cadence() {
+    for filter in [
+        crate::autocast_rules::NegativeFilter::NeverSelects,
+        crate::autocast_rules::NegativeFilter::ReactiveOnly,
+    ] {
+        let (mut vm, _, _) = open_autocast_combat_vm(filter, None);
+        let start = vm.host().inner.timer_game_time().unwrap();
+        let first = start + f64::from(FIRST_TICK);
+        assert_eq!(
+            vm.host().inner.next_timer_activity_boundary(start + 10.0),
+            Some(first)
+        );
+        advance(&mut vm, first).unwrap();
+        assert_eq!(
+            vm.host().inner.next_timer_activity_boundary(start + 10.0),
+            Some(first + 3.0)
+        );
+        advance(&mut vm, first + 3.0).unwrap();
+        assert_eq!(
+            vm.host().inner.next_timer_activity_boundary(start + 10.0),
+            Some(first + 6.0)
+        );
+    }
+}
+
+#[test]
+fn wounded_unit_filter_retries_at_full_health_and_refuses_atomically_when_wounded() {
+    let (mut vm, a, b) = open_autocast_combat_vm(
+        crate::autocast_rules::NegativeFilter::WoundedUnit {
+            threshold: 1.0,
+            skip_under_construction: false,
+            reject_dead: false,
+        },
+        None,
+    );
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    // Sub-threshold damage (0.5 < 1.0) still retries without casting.
+    vm.host().inner.set_test_life(b, 19.5);
+    advance(&mut vm, first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+    // Wounded by >= 1.0 refuses atomically without advancing the tick deadline.
+    vm.host().inner.set_test_life(a, 18.0);
+    let err = advance(&mut vm, first + 6.0).unwrap_err();
+    assert!(err.contains("wounded candidate present"), "{err}");
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+}
+
+#[test]
+fn attacking_unit_filter_retries_when_idle_and_refuses_when_attacking_or_gate_nonzero() {
+    let (mut vm, a, b) = open_autocast_combat_vm(
+        crate::autocast_rules::NegativeFilter::AttackingUnit {
+            data_gate: Some(("DataB".into(), 0.0)),
+            help_response_alliance: None,
+        },
+        Some("0"),
+    );
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueTargetOrder",
+                &[
+                    Value::Handle(b),
+                    Value::Str("alpha".into()),
+                    Value::Handle(a)
+                ]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    let err = advance(&mut vm, first + 3.0).unwrap_err();
+    assert!(err.contains("attacking candidate present"), "{err}");
+
+    let (mut vm, _, _) = open_autocast_combat_vm(
+        crate::autocast_rules::NegativeFilter::AttackingUnit {
+            data_gate: Some(("DataB".into(), 0.0)),
+            help_response_alliance: None,
+        },
+        Some("1"),
+    );
+    let first = vm.host().inner.timer_game_time().unwrap() + f64::from(FIRST_TICK);
+    let err = advance(&mut vm, first).unwrap_err();
+    assert!(err.contains("attack-target gate is inactive"), "{err}");
+}
+
+#[test]
+fn corpse_target_filter_retries_while_all_alive_and_refuses_once_dead() {
+    let (mut vm, _, b) =
+        open_autocast_combat_vm(crate::autocast_rules::NegativeFilter::CorpseTarget, None);
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    vm.host()
+        .inner
+        .native("KillUnit", &[Value::Handle(b)])
+        .unwrap();
+    let err = advance(&mut vm, first + 3.0).unwrap_err();
+    assert!(err.contains("corpse candidate present"), "{err}");
 }
