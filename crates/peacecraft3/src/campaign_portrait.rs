@@ -736,14 +736,11 @@ fn spawn(
             Camera {
                 order: -1,
                 is_active: false,
-                // Transparent so the authored console backing shows through.
-                // The authored portrait rectangle clips the image. Checked
-                // sources (`unit_panel_layout` reads the `0x6416b0` rectangle
-                // and the `0x620ee0` shared light; the admitted ConsoleUI and
-                // SimpleInfoPanel FDF supply no mask texture or circular
-                // geometry) expose no circular mask operand, so no new mask art
-                // is invented here.
-                clear_color: ClearColorConfig::Custom(Color::NONE),
+                // Opaque black clear (alpha 1) preserves additive TeamGlow
+                // (ReplaceableId=2, FilterMode=3) portrait backdrop quads inside
+                // the solid console frame; clearing to Color::NONE leaves alpha 0
+                // and drops the additive gradient during UI compositing.
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
                 ..default()
             },
             RenderTarget::Image(target.clone().into()),
