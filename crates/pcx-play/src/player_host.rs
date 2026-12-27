@@ -560,6 +560,13 @@ impl ObjectHost {
         Ok(())
     }
 
+    pub(crate) fn initial_alliance_kind(&self) -> Option<i32> {
+        self.players
+            .as_ref()
+            .and_then(|p| p.initial_alliances.as_ref())
+            .map(|initial| i32::from(initial.rules.kind))
+    }
+
     pub(crate) fn effective_alliance(
         &self,
         a: &PlayerSettings,

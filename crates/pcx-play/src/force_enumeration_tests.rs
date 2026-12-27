@@ -162,10 +162,17 @@ fn context_contract_and_identity_refusals_preserve_admitted_input_and_destinatio
     }
     enumerate(&mut h, &f).unwrap();
     let handles = h.inner().handles();
+    // Native `ForceEnumPlayers` (`0x490851`) treats a null force as a no-op.
+    assert_eq!(
+        h.native("ForceEnumPlayers", &[Value::Null, Value::Null])
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(h.force_members(id(&f)).unwrap(), &[id(&a)]);
+    assert_eq!(h.inner().handles(), handles);
     for args in [
         vec![],
         vec![f.clone()],
-        vec![Value::Null, Value::Null],
         vec![timer, Value::Null],
         vec![Value::Handle(unknown), Value::Null],
         vec![f.clone(), Value::Int(0)],
@@ -211,4 +218,217 @@ fn context_contract_and_identity_refusals_preserve_admitted_input_and_destinatio
     let mut h = host(&c, "// map", 8, true);
     let ctx = h.player_context().unwrap().clone();
     assert!(h.admit_startup_force_players(&ctx, &[]).is_err());
+}
+
+#[test]
+fn force_enum_counted_allies_enemies_and_filter_player_match_native_semantics() {
+    let c = format!(
+        "{}\n\
+type alliancetype extends handle\n\
+constant native ConvertAllianceType takes integer i returns alliancetype\n\
+native SetPlayerAlliance takes player sourcePlayer, player otherPlayer, alliancetype whichAllianceSetting, boolean value returns nothing\n\
+constant native GetFilterPlayer takes nothing returns player\n\
+native ForceEnumPlayersCounted takes force f, boolexpr filter, integer countLimit returns nothing\n\
+native ForceEnumAllies takes force f, player whichPlayer, boolexpr filter returns nothing\n\
+native ForceEnumEnemies takes force f, player whichPlayer, boolexpr filter returns nothing\n\
+globals\n\
+constant alliancetype PASSIVE = ConvertAllianceType(0)\n\
+constant mapcontrol CTRL_ACTIVE = ConvertMapControl(93)\n\
+endglobals\n",
+        common()
+    );
+    let map = r#"
+globals
+player P0 = Player(0)
+player P1 = Player(1)
+player P2 = Player(2)
+player P3 = Player(3)
+force F = null
+integer seen = 0
+integer outer_before = -1
+integer outer_after = -1
+boolean skip_p0 = false
+endglobals
+function accept_all takes nothing returns boolean
+    local player fp = GetFilterPlayer()
+    if fp != null then
+        set seen = seen + 1
+    endif
+    return true
+endfunction
+function filter_out_p0 takes nothing returns boolean
+    local player fp = GetFilterPlayer()
+    set seen = seen + 1
+    if skip_p0 and fp == P0 then
+        return false
+    endif
+    return true
+endfunction
+function nested_inner takes nothing returns boolean
+    set seen = seen + 1
+    return GetFilterPlayer() == P2
+endfunction
+function nested_outer takes nothing returns boolean
+    local force inner = CreateForce()
+    if GetFilterPlayer() == P1 then
+        set outer_before = 1
+        call ForceEnumPlayers(inner, Filter(function nested_inner))
+        if GetFilterPlayer() == P1 then
+            set outer_after = 1
+        endif
+    endif
+    call DestroyForce(inner)
+    return GetFilterPlayer() != P0
+endfunction
+function run_counted takes integer n returns nothing
+    set seen = 0
+    call ForceAddPlayer(F, P3)
+    call ForceEnumPlayersCounted(F, Filter(function filter_out_p0), n)
+endfunction
+function run_allies takes boolean use_filter returns nothing
+    set seen = 0
+    if use_filter then
+        call ForceEnumAllies(F, P0, Filter(function accept_all))
+    else
+        call ForceEnumAllies(F, P0, null)
+    endif
+endfunction
+function run_enemies takes boolean use_filter returns nothing
+    set seen = 0
+    if use_filter then
+        call ForceEnumEnemies(F, P0, Filter(function accept_all))
+    else
+        call ForceEnumEnemies(F, P0, null)
+    endif
+endfunction
+function setup takes nothing returns nothing
+    set F = CreateForce()
+endfunction
+function run_nested takes nothing returns nothing
+    set seen = 0
+    call ForceEnumPlayers(F, Filter(function nested_outer))
+endfunction
+function run_null_guards takes nothing returns nothing
+    call ForceAddPlayer(F, P3)
+    call ForceEnumPlayersCounted(null, null, 1)
+    call ForceEnumAllies(null, P0, null)
+    call ForceEnumAllies(F, null, null)
+    call ForceEnumEnemies(null, P0, null)
+    call ForceEnumEnemies(F, null, null)
+endfunction
+"#;
+    let rules = crate::player_alliance_rules::tests::fixture([91, 92], 93, 0).unwrap();
+    let ctx = super::context(301, &c, map, "synthetic:force-enum-extended");
+    let enums = crate::playercolor_host::EnumHost::checked_selected(
+        ctx.scripts.shared_program(),
+        &ctx.map_digest.label,
+        &[
+            "ConvertPlacement",
+            "ConvertPlayerColor",
+            "ConvertRacePref",
+            "ConvertMapControl",
+            "ConvertAllianceType",
+        ],
+        crate::playercolor_host::Limits {
+            max_handles: 64,
+            admission_steps: 2000,
+            expression_depth: 16,
+            expression_work: 2000,
+        },
+    )
+    .unwrap();
+    let mut h = ObjectHost::checked(enums)
+        .unwrap()
+        .with_players(
+            Arc::clone(&ctx),
+            super::slots_rule(301, -3, 9),
+            super::budget(),
+        )
+        .unwrap()
+        .with_forces(bound(8, 16))
+        .unwrap()
+        .with_filters(FilterBudget { max_records: 16 })
+        .unwrap()
+        .with_player_alliances(crate::playercolor_host::PlayerAllianceBudget { max_records: 8 })
+        .unwrap();
+    let (p0, p1, p2, p3) = (
+        player(&mut h, 0),
+        player(&mut h, 1),
+        player(&mut h, 2),
+        player(&mut h, 3),
+    );
+    let mut controls = Vec::new();
+    for slot in 0..h.player_slots().unwrap() {
+        // `Rules::allied` starts neutral<->active/neutral true and active<->active false.
+        let code = if slot == 0 { 91 } else { 93 };
+        let control = h.native("ConvertMapControl", &[Value::Int(code)]).unwrap();
+        controls.push((i32::try_from(slot).unwrap(), id(&control)));
+    }
+    h.admit_startup_alliances(&ctx, rules, &controls).unwrap();
+    h.admit_startup_force_players(&ctx, &[id(&p0), id(&p1), id(&p2), id(&p3)])
+        .unwrap();
+    let mut vm = h.into_vm();
+    vm.init_globals().unwrap();
+    vm.call("setup", &[]).unwrap();
+    let f = id(&vm.global("F"));
+    // Outside any force filter, GetFilterPlayer returns null.
+    assert_eq!(
+        vm.host().native("GetFilterPlayer", &[]).unwrap(),
+        Value::Null
+    );
+    // Null force / null whichPlayer are no-ops and preserve F.
+    vm.call("run_null_guards", &[]).unwrap();
+    assert_eq!(vm.host().force_members(f).unwrap(), &[id(&p3)]);
+    // countLimit == 0 clears F without calling filter (`0x501a7a`).
+    vm.call("run_counted", &[Value::Int(0)]).unwrap();
+    assert!(vm.host().force_members(f).unwrap().is_empty());
+    assert_eq!(vm.global("seen"), Value::Int(0));
+    // countLimit == 1 stops after first match.
+    vm.call("run_counted", &[Value::Int(1)]).unwrap();
+    assert_eq!(vm.host().force_members(f).unwrap(), &[id(&p0)]);
+    assert_eq!(vm.global("seen"), Value::Int(1));
+    // countLimit == -1 is unsigned u32::MAX (unlimited).
+    vm.call("run_counted", &[Value::Int(-1)]).unwrap();
+    assert_eq!(
+        vm.host().force_members(f).unwrap(),
+        &[id(&p0), id(&p1), id(&p2), id(&p3)]
+    );
+    assert_eq!(vm.global("seen"), Value::Int(4));
+    // Override P2 -> P0 to NOT allied; P0, P1, P3 stay allied (active=1).
+    let passive = vm
+        .host()
+        .native("ConvertAllianceType", &[Value::Int(0)])
+        .unwrap();
+    vm.host()
+        .native(
+            "SetPlayerAlliance",
+            &[p2.clone(), p0.clone(), passive, Value::Bool(false)],
+        )
+        .unwrap();
+    // ForceEnumAllies calls filter on ALL 4 candidates before alliance check (`0x501aaa`).
+    vm.call("run_allies", &[Value::Bool(true)]).unwrap();
+    assert_eq!(vm.global("seen"), Value::Int(4));
+    assert_eq!(
+        vm.host().force_members(f).unwrap(),
+        &[id(&p0), id(&p1), id(&p3)]
+    );
+    // ForceEnumEnemies picks only P2, after running filter on all 4 candidates.
+    vm.call("run_enemies", &[Value::Bool(true)]).unwrap();
+    assert_eq!(vm.global("seen"), Value::Int(4));
+    assert_eq!(vm.host().force_members(f).unwrap(), &[id(&p2)]);
+    // Null filter path matches.
+    vm.call("run_enemies", &[Value::Bool(false)]).unwrap();
+    assert_eq!(vm.host().force_members(f).unwrap(), &[id(&p2)]);
+    // Nested ForceEnumPlayers preserves outer GetFilterPlayer across inner call.
+    vm.call("run_nested", &[]).unwrap();
+    assert_eq!(vm.global("outer_before"), Value::Int(1));
+    assert_eq!(vm.global("outer_after"), Value::Int(1));
+    assert_eq!(
+        vm.host().force_members(f).unwrap(),
+        &[id(&p1), id(&p2), id(&p3)]
+    );
+    assert_eq!(
+        vm.host().native("GetFilterPlayer", &[]).unwrap(),
+        Value::Null
+    );
 }

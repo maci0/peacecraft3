@@ -195,6 +195,7 @@ enum NativeCallback {
     Rectangle(unit_positions::Enumeration),
     Group(group_iteration::Iteration),
     Force(group_iteration::Iteration),
+    ForceEnum(forces::ForceFilterFrame),
 }
 pub type TimerHost = ObjectHost;
 impl ObjectHost {
@@ -977,6 +978,7 @@ impl Host for ObjectHost {
             Some(NativeCallback::Group(_) | NativeCallback::Force(_)) => {
                 self.continue_member_call()
             }
+            Some(NativeCallback::ForceEnum(_)) => self.continue_force_enum(value),
             None => return Err("no native script callback is active".into()),
         }
         .map_err(|e| e.to_string())

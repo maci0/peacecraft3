@@ -3,14 +3,40 @@ use super::super::{Entry, Error, Failure, below};
 use super::group_iteration::Iteration;
 use super::{NativeCallback, ObjectHost};
 use crate::map_admission::ParsedMapContext;
+use pcx_script::value::FunctionId;
 use pcx_script::{HandleId, ScriptCall, Value};
 use std::sync::Arc;
 
 const FOR_FORCE: &str = "ForForce";
 const ENUM_PLAYER: &str = "GetEnumPlayer";
+const FILTER_PLAYER: &str = "GetFilterPlayer";
+const ENUM_PLAYERS: &str = "ForceEnumPlayers";
+const ENUM_PLAYERS_COUNTED: &str = "ForceEnumPlayersCounted";
+const ENUM_ALLIES: &str = "ForceEnumAllies";
+const ENUM_ENEMIES: &str = "ForceEnumEnemies";
 const REMOVE_PLAYER: &str = "ForceRemovePlayer";
 const CLEAR: &str = "ForceClear";
 const DESTROY: &str = "DestroyForce";
+/// Native `CForce::EnumPlayersCore` (`0x501b56`: `cmp edi, 0x18`) iterates slots `0..24`.
+const MAX_ENUM_PLAYER_SLOTS: i32 = 24;
+
+#[derive(Clone, Copy, Debug)]
+enum ForceEnumMode {
+    All,
+    Allies(HandleId),
+    Enemies(HandleId),
+}
+
+pub(super) struct ForceFilterFrame {
+    native: &'static str,
+    force: HandleId,
+    candidates: Vec<HandleId>,
+    next: usize,
+    predicate: FunctionId,
+    mode: ForceEnumMode,
+    limit: u32,
+    inserted: u32,
+}
 /// Caller limits independent of the shared identity cap.
 #[derive(Clone, Copy, Debug)]
 pub struct ForceBudget {
@@ -83,6 +109,28 @@ impl ObjectHost {
                 Some("force"),
             ),
             (ENUM_PLAYER, &[][..], "player", true, None),
+            (FILTER_PLAYER, &[][..], "player", true, None),
+            (
+                ENUM_PLAYERS_COUNTED,
+                &["force", "boolexpr", "integer"][..],
+                "nothing",
+                false,
+                Some("force"),
+            ),
+            (
+                ENUM_ALLIES,
+                &["force", "player", "boolexpr"][..],
+                "nothing",
+                false,
+                Some("force"),
+            ),
+            (
+                ENUM_ENEMIES,
+                &["force", "player", "boolexpr"][..],
+                "nothing",
+                false,
+                Some("force"),
+            ),
             (
                 REMOVE_PLAYER,
                 &["force", "player"][..],
@@ -310,10 +358,31 @@ impl ObjectHost {
             "IsPlayerInForce" if self.inner.program.natives().get(name).is_some() => {
                 Some(self.is_player_in_force(args))
             }
-            "ForceEnumPlayers" if self.forces.as_ref()?.startup_players.is_some() => {
+            ENUM_PLAYERS if self.forces.as_ref()?.startup_players.is_some() => {
                 Some(self.force_enum_players(args))
             }
+            ENUM_PLAYERS_COUNTED
+                if self.inner.program.natives().get(name).is_some()
+                    && self.forces.as_ref()?.startup_players.is_some() =>
+            {
+                Some(self.force_enum_players_counted(args))
+            }
+            ENUM_ALLIES
+                if self.inner.program.natives().get(name).is_some()
+                    && self.forces.as_ref()?.startup_players.is_some() =>
+            {
+                Some(self.force_enum_null_only(ENUM_ALLIES, args))
+            }
+            ENUM_ENEMIES
+                if self.inner.program.natives().get(name).is_some()
+                    && self.forces.as_ref()?.startup_players.is_some() =>
+            {
+                Some(self.force_enum_null_only(ENUM_ENEMIES, args))
+            }
             ENUM_PLAYER => Some(self.enum_player(args)),
+            FILTER_PLAYER if self.inner.program.natives().get(name).is_some() => {
+                Some(self.filter_player(args))
+            }
             _ => None,
         }
     }
@@ -326,10 +395,27 @@ impl ObjectHost {
         name: &str,
         args: &[Value],
     ) -> Result<Option<ScriptCall>, Error> {
-        if name != FOR_FORCE
-            || self.forces.is_none()
-            || self.inner.program.natives().get(name).is_none()
-        {
+        if self.forces.is_none() || self.inner.program.natives().get(name).is_none() {
+            return Ok(None);
+        }
+        let enum_name = match name {
+            ENUM_PLAYERS => Some(ENUM_PLAYERS),
+            ENUM_PLAYERS_COUNTED => Some(ENUM_PLAYERS_COUNTED),
+            ENUM_ALLIES => Some(ENUM_ALLIES),
+            ENUM_ENEMIES => Some(ENUM_ENEMIES),
+            _ => None,
+        };
+        if let Some(enum_name) = enum_name {
+            if self
+                .forces
+                .as_ref()
+                .is_none_or(|f| f.startup_players.is_none())
+            {
+                return Ok(None);
+            }
+            return self.begin_force_enum_call(enum_name, args);
+        }
+        if name != FOR_FORCE {
             return Ok(None);
         }
         let [Value::Handle(force), Value::Code(function)] = args else {
@@ -401,38 +487,49 @@ impl ObjectHost {
             })
             .unwrap_or(Value::Null))
     }
-    fn is_player_in_force(&self, args: &[Value]) -> Result<Value, Error> {
-        let name = "IsPlayerInForce";
-        let [Value::Handle(player), Value::Handle(force)] = args else {
-            return Err(self.inner.error(
-                name,
-                Failure::ForceState("expected player and force identities"),
-            ));
-        };
-        self.player_settings(*player)
-            .map_err(|e| self.inner.error(name, e.failure))?;
-        let members = self
-            .force_members(*force)
-            .map_err(|e| self.inner.error(name, e.failure))?;
-        Ok(Value::Bool(members.contains(player)))
-    }
-    fn force_enum_players(&mut self, args: &[Value]) -> Result<Value, Error> {
-        let name = "ForceEnumPlayers";
-        let [Value::Handle(force), filter] = args else {
+    /// The current candidate of the innermost running `ForceEnum*` filter (`0x4924d0`),
+    /// or null outside one.
+    fn filter_player(&self, args: &[Value]) -> Result<Value, Error> {
+        if !args.is_empty() {
             return Err(self
                 .inner
-                .error(name, Failure::ForceState("expected force and null filter")));
-        };
-        let old = self
-            .force_members(*force)
-            .map_err(|e| self.inner.error(name, e.failure))?
-            .len();
-        if !matches!(filter, Value::Null) {
-            return Err(self.inner.error(
-                name,
-                Failure::ForceState("non-null filters are unsupported"),
-            ));
+                .error(FILTER_PLAYER, Failure::ForceState("expected no arguments")));
         }
+        Ok(self
+            .callbacks
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                NativeCallback::ForceEnum(frame) => {
+                    Some(Value::Handle(frame.candidates[frame.next - 1]))
+                }
+                _ => None,
+            })
+            .unwrap_or(Value::Null))
+    }
+    fn resolve_force_filter(
+        &self,
+        name: &'static str,
+        filter: &Value,
+    ) -> Result<Option<FunctionId>, Error> {
+        match filter {
+            Value::Null => Ok(None),
+            Value::Handle(id) => match self
+                .inner
+                .entry(*id)
+                .map_err(|e| self.inner.error(name, e.failure))?
+            {
+                Entry::Filter { .. } => self.filter_callback(*id).map(|cb| Some(cb.function)),
+                Entry::Condition { .. } => self.condition_callback(*id).map(|cb| Some(cb.function)),
+                Entry::DeadBoolExpr => Err(self.inner.error(name, Failure::Identity)),
+                _ => Err(self.inner.error(name, Failure::WrongFamily)),
+            },
+            _ => Err(self
+                .inner
+                .error(name, Failure::ForceState("expected boolexpr or null"))),
+        }
+    }
+    fn force_enum_candidates(&self, name: &'static str) -> Result<Vec<HandleId>, Error> {
         let admission = self
             .forces
             .as_ref()
@@ -441,6 +538,267 @@ impl ObjectHost {
             self.inner
                 .error(name, Failure::ForceState("participation is not admitted"))
         })?;
+        let mut candidates = Vec::new();
+        for &player in selected {
+            let settings = self
+                .player_settings(player)
+                .map_err(|e| self.inner.error(name, e.failure))?;
+            if (0..MAX_ENUM_PLAYER_SLOTS).contains(&settings.number) {
+                candidates
+                    .try_reserve(1)
+                    .map_err(|_| self.inner.error(name, Failure::Capacity))?;
+                candidates.push(player);
+            }
+        }
+        Ok(candidates)
+    }
+    fn force_alliance_match(
+        &self,
+        name: &'static str,
+        mode: ForceEnumMode,
+        candidate: HandleId,
+    ) -> Result<bool, Error> {
+        let reference = match mode {
+            ForceEnumMode::All => return Ok(true),
+            ForceEnumMode::Allies(reference) | ForceEnumMode::Enemies(reference) => reference,
+        };
+        let kind = self.initial_alliance_kind().ok_or_else(|| {
+            self.inner.error(
+                name,
+                Failure::ForceState("startup alliances are not admitted"),
+            )
+        })?;
+        let cand_settings = self
+            .player_settings(candidate)
+            .map_err(|e| self.inner.error(name, e.failure))?;
+        let ref_settings = self
+            .player_settings(reference)
+            .map_err(|e| self.inner.error(name, e.failure))?;
+        // Native `0x501af0`/`0x501b0d` calls `0x478da0(candidate, reference)` (PASSIVE bit).
+        let allied = self.effective_alliance(cand_settings, ref_settings, kind);
+        Ok(match mode {
+            ForceEnumMode::Allies(_) => allied,
+            ForceEnumMode::Enemies(_) => !allied,
+            ForceEnumMode::All => true,
+        })
+    }
+    fn clear_force_for_enum(&mut self, name: &'static str, force: HandleId) -> Result<(), Error> {
+        let at = usize::try_from(force.token() - 1)
+            .map_err(|_| self.inner.error(name, Failure::Identity))?;
+        let Entry::Force {
+            members,
+            live: true,
+        } = &mut self.inner.arena[at]
+        else {
+            return Err(self.inner.error(name, Failure::WrongFamily));
+        };
+        let removed = members.len();
+        members.clear();
+        if removed > 0 {
+            self.forces
+                .as_mut()
+                .expect("checked force admission")
+                .memberships -= removed;
+        }
+        Ok(())
+    }
+    fn push_force_enum_member(
+        &mut self,
+        name: &'static str,
+        force: HandleId,
+        player: HandleId,
+    ) -> Result<bool, Error> {
+        let existing = self
+            .force_members(force)
+            .map_err(|e| self.inner.error(name, e.failure))?;
+        if existing.contains(&player) {
+            return Ok(false);
+        }
+        let admission = self
+            .forces
+            .as_ref()
+            .ok_or_else(|| self.inner.error(name, Failure::ForceState("not admitted")))?;
+        if admission.memberships >= admission.budget.max_memberships {
+            return Err(self.inner.error(name, Failure::Budget("force memberships")));
+        }
+        let at = usize::try_from(force.token() - 1)
+            .map_err(|_| self.inner.error(name, Failure::Identity))?;
+        let Entry::Force {
+            members,
+            live: true,
+        } = &mut self.inner.arena[at]
+        else {
+            return Err(self.inner.error(name, Failure::WrongFamily));
+        };
+        if members.try_reserve(1).is_err() {
+            return Err(self.inner.error(name, Failure::Capacity));
+        }
+        members.push(player);
+        self.forces
+            .as_mut()
+            .expect("checked force admission")
+            .memberships += 1;
+        Ok(true)
+    }
+    fn parse_force_enum_args(
+        &self,
+        name: &'static str,
+        args: &[Value],
+    ) -> Result<Option<(HandleId, ForceEnumMode, u32, Value)>, Error> {
+        match (name, args) {
+            (ENUM_PLAYERS, [Value::Null, _]) => Ok(None),
+            (ENUM_PLAYERS, [Value::Handle(force), filter]) => {
+                self.force_members(*force)
+                    .map_err(|e| self.inner.error(name, e.failure))?;
+                Ok(Some((*force, ForceEnumMode::All, u32::MAX, filter.clone())))
+            }
+            (ENUM_PLAYERS_COUNTED, [Value::Null, _, Value::Int(_)]) => Ok(None),
+            (ENUM_PLAYERS_COUNTED, [Value::Handle(force), filter, Value::Int(count)]) => {
+                self.force_members(*force)
+                    .map_err(|e| self.inner.error(name, e.failure))?;
+                // Native `0x501a7a` compares count against countLimit unsigned (`jae break`).
+                Ok(Some((
+                    *force,
+                    ForceEnumMode::All,
+                    *count as u32,
+                    filter.clone(),
+                )))
+            }
+            (ENUM_ALLIES | ENUM_ENEMIES, [Value::Null, Value::Null | Value::Handle(_), _])
+            | (ENUM_ALLIES | ENUM_ENEMIES, [Value::Handle(_), Value::Null, _]) => Ok(None),
+            (ENUM_ALLIES | ENUM_ENEMIES, [Value::Handle(force), Value::Handle(player), filter]) => {
+                self.force_members(*force)
+                    .map_err(|e| self.inner.error(name, e.failure))?;
+                self.player_settings(*player)
+                    .map_err(|e| self.inner.error(name, e.failure))?;
+                if self.initial_alliance_kind().is_none() {
+                    return Err(self.inner.error(
+                        name,
+                        Failure::ForceState("startup alliances are not admitted"),
+                    ));
+                }
+                let mode = if name == ENUM_ALLIES {
+                    ForceEnumMode::Allies(*player)
+                } else {
+                    ForceEnumMode::Enemies(*player)
+                };
+                Ok(Some((*force, mode, u32::MAX, filter.clone())))
+            }
+            _ => Err(self
+                .inner
+                .error(name, Failure::ForceState("expected force enum arguments"))),
+        }
+    }
+    fn begin_force_enum_call(
+        &mut self,
+        name: &'static str,
+        args: &[Value],
+    ) -> Result<Option<ScriptCall>, Error> {
+        let Some((force, mode, limit, filter)) = self.parse_force_enum_args(name, args)? else {
+            return Ok(Some(ScriptCall::Return(Value::Null)));
+        };
+        let predicate = self.resolve_force_filter(name, &filter)?;
+        let Some(predicate) = predicate else {
+            self.run_force_enum_null_filter(name, force, mode, limit)?;
+            return Ok(Some(ScriptCall::Return(Value::Null)));
+        };
+        let candidates = self.force_enum_candidates(name)?;
+        if self.callbacks.len() >= pcx_script::eval::MAX_CALL_DEPTH as usize {
+            return Err(self
+                .inner
+                .error(name, Failure::Budget("nested native callbacks")));
+        }
+        self.clear_force_for_enum(name, force)?;
+        if candidates.is_empty() || limit == 0 {
+            return Ok(Some(ScriptCall::Return(Value::Null)));
+        }
+        self.callbacks
+            .try_reserve(1)
+            .map_err(|_| self.inner.error(name, Failure::Capacity))?;
+        self.callbacks
+            .push(NativeCallback::ForceEnum(ForceFilterFrame {
+                native: name,
+                force,
+                candidates,
+                next: 1,
+                predicate,
+                mode,
+                limit,
+                inserted: 0,
+            }));
+        Ok(Some(ScriptCall::Call(predicate)))
+    }
+    pub(super) fn continue_force_enum(&mut self, value: Value) -> Result<ScriptCall, Error> {
+        let (name, force, candidate, mode, limit) = match self.callbacks.last() {
+            Some(NativeCallback::ForceEnum(frame)) => (
+                frame.native,
+                frame.force,
+                frame.candidates[frame.next - 1],
+                frame.mode,
+                frame.limit,
+            ),
+            _ => {
+                return Err(self
+                    .inner
+                    .error(ENUM_PLAYERS, Failure::ForceState("no active force filter")));
+            }
+        };
+        let Value::Bool(accepted) = value else {
+            return Err(self.inner.error(
+                name,
+                Failure::ForceState("predicate did not return boolean"),
+            ));
+        };
+        self.force_members(force)
+            .map_err(|e| self.inner.error(name, e.failure))?;
+        // Native `0x501ade..0x501b26` evaluates the alliance test after the filter callback.
+        let alliance_ok = self.force_alliance_match(name, mode, candidate)?;
+        let inserted = if accepted && alliance_ok {
+            self.push_force_enum_member(name, force, candidate)?
+        } else {
+            false
+        };
+        let Some(NativeCallback::ForceEnum(frame)) = self.callbacks.last_mut() else {
+            unreachable!("active force filter frame");
+        };
+        if inserted {
+            frame.inserted = frame.inserted.saturating_add(1);
+        }
+        if frame.next < frame.candidates.len() && frame.inserted < limit {
+            frame.next += 1;
+            return Ok(ScriptCall::Call(frame.predicate));
+        }
+        self.callbacks.pop();
+        Ok(ScriptCall::Return(Value::Null))
+    }
+    fn run_force_enum_null_filter(
+        &mut self,
+        name: &'static str,
+        force: HandleId,
+        mode: ForceEnumMode,
+        limit: u32,
+    ) -> Result<(), Error> {
+        let candidates = self.force_enum_candidates(name)?;
+        let mut selected = Vec::new();
+        for candidate in candidates {
+            if (selected.len() as u32) >= limit {
+                break;
+            }
+            if self.force_alliance_match(name, mode, candidate)? {
+                selected
+                    .try_reserve(1)
+                    .map_err(|_| self.inner.error(name, Failure::Capacity))?;
+                selected.push(candidate);
+            }
+        }
+        let old = self
+            .force_members(force)
+            .map_err(|e| self.inner.error(name, e.failure))?
+            .len();
+        let admission = self
+            .forces
+            .as_ref()
+            .ok_or_else(|| self.inner.error(name, Failure::ForceState("not admitted")))?;
         let total = admission
             .memberships
             .checked_sub(old)
@@ -463,11 +821,68 @@ impl ObjectHost {
             return Err(self.inner.error(name, Failure::Capacity));
         }
         members.clear();
-        members.extend_from_slice(selected);
+        members.extend_from_slice(&selected);
         self.forces
             .as_mut()
             .expect("checked force admission")
             .memberships = total;
+        Ok(())
+    }
+    fn is_player_in_force(&self, args: &[Value]) -> Result<Value, Error> {
+        let name = "IsPlayerInForce";
+        let [Value::Handle(player), Value::Handle(force)] = args else {
+            return Err(self.inner.error(
+                name,
+                Failure::ForceState("expected player and force identities"),
+            ));
+        };
+        self.player_settings(*player)
+            .map_err(|e| self.inner.error(name, e.failure))?;
+        let members = self
+            .force_members(*force)
+            .map_err(|e| self.inner.error(name, e.failure))?;
+        Ok(Value::Bool(members.contains(player)))
+    }
+    fn force_enum_players(&mut self, args: &[Value]) -> Result<Value, Error> {
+        let Some((force, mode, limit, filter)) = self.parse_force_enum_args(ENUM_PLAYERS, args)?
+        else {
+            return Ok(Value::Null);
+        };
+        if !matches!(filter, Value::Null) {
+            return Err(self.inner.error(
+                ENUM_PLAYERS,
+                Failure::ForceState("non-null filters are unsupported"),
+            ));
+        }
+        self.run_force_enum_null_filter(ENUM_PLAYERS, force, mode, limit)?;
+        Ok(Value::Null)
+    }
+    fn force_enum_players_counted(&mut self, args: &[Value]) -> Result<Value, Error> {
+        let Some((force, mode, limit, filter)) =
+            self.parse_force_enum_args(ENUM_PLAYERS_COUNTED, args)?
+        else {
+            return Ok(Value::Null);
+        };
+        if !matches!(filter, Value::Null) {
+            return Err(self.inner.error(
+                ENUM_PLAYERS_COUNTED,
+                Failure::ForceState("non-null filters are unsupported"),
+            ));
+        }
+        self.run_force_enum_null_filter(ENUM_PLAYERS_COUNTED, force, mode, limit)?;
+        Ok(Value::Null)
+    }
+    fn force_enum_null_only(&mut self, name: &'static str, args: &[Value]) -> Result<Value, Error> {
+        let Some((force, mode, limit, filter)) = self.parse_force_enum_args(name, args)? else {
+            return Ok(Value::Null);
+        };
+        if !matches!(filter, Value::Null) {
+            return Err(self.inner.error(
+                name,
+                Failure::ForceState("non-null filters are unsupported"),
+            ));
+        }
+        self.run_force_enum_null_filter(name, force, mode, limit)?;
         Ok(Value::Null)
     }
     fn create_force(&mut self, args: &[Value]) -> Result<Value, Error> {
