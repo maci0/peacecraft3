@@ -243,6 +243,7 @@ struct UpperControls {
     open: bool,
     signature: String,
     selected: Option<pcx_script::HandleId>,
+    chapter_header: Option<(String, String)>,
     assets: Option<Source>,
     pub last_error: Option<String>,
 }
@@ -460,6 +461,20 @@ fn project(
             Visibility::Hidden
         });
     }
+    // Retain the active campaign's chapter title/subtitle before CampaignLoading
+    // clears its request when the loading screen finishes (while camera is inactive).
+    if let Some(header) = loading
+        .as_deref()
+        .and_then(peacecraft3::campaign_loading::CampaignLoading::request)
+        .and_then(|request| match &request.kind {
+            peacecraft3::campaign_loading::LoadingKind::Campaign { text, .. } => {
+                Some((text.title.clone(), text.subtitle.clone()))
+            }
+            peacecraft3::campaign_loading::LoadingKind::Melee(_) => None,
+        })
+    {
+        state.chapter_header = Some(header);
+    }
     if !camera.active() {
         return;
     }
@@ -560,15 +575,7 @@ fn project(
         }
     };
     let quests: Vec<_> = board.quests.iter().filter(|q| q.enabled).collect();
-    let chapter_header = loading
-        .as_deref()
-        .and_then(peacecraft3::campaign_loading::CampaignLoading::request)
-        .and_then(|request| match &request.kind {
-            peacecraft3::campaign_loading::LoadingKind::Campaign { text, .. } => {
-                Some((text.title.clone(), text.subtitle.clone()))
-            }
-            peacecraft3::campaign_loading::LoadingKind::Melee(_) => None,
-        });
+    let chapter_header = state.chapter_header.clone();
     let signature = format!("{quests:?}|{chapter_header:?}");
     if state.log.is_some() && state.signature == signature {
         return;
@@ -588,12 +595,16 @@ fn project(
             if source.backdrop_images.contains_key(&key) {
                 continue;
             }
-            if let Ok(bytes) = read(&reader, icon_path, 4 << 20, &mut source.receipts)
-                && let Ok(decoded) = pcx_gfx::load_image_bounded(&bytes, icon_path, 16 << 20)
-            {
-                let mut image = crate::menu_composition::image(&decoded);
-                image.sampler = bevy::image::ImageSampler::Descriptor(image_sampler(false));
-                source.backdrop_images.insert(key, images.add(image));
+            match read(&reader, icon_path, 4 << 20, &mut source.receipts) {
+                Ok(bytes) => match pcx_gfx::load_image_bounded(&bytes, icon_path, 16 << 20) {
+                    Ok(decoded) => {
+                        let mut image = crate::menu_composition::image(&decoded);
+                        image.sampler = bevy::image::ImageSampler::Descriptor(image_sampler(false));
+                        source.backdrop_images.insert(key, images.add(image));
+                    }
+                    Err(error) => warn!("quest icon {icon_path:?} decode failed: {error}"),
+                },
+                Err(error) => warn!("quest icon {icon_path:?} read failed: {error}"),
             }
         }
     }
