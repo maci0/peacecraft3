@@ -984,6 +984,10 @@ fn mount_resolved(
                 height: 100.0,
             },
             HudRoot,
+            // Match the minimap, resource bar, upper buttons, and clock layer
+            // so modal world-dimming scrims (GlobalZIndex(5)) leave the bottom
+            // console at full brightness while dialogs (GlobalZIndex(20)) cover it.
+            GlobalZIndex(10),
             peacecraft3::campaign_presentation::CampaignHud,
             peacecraft3::campaign_presentation::CampaignInterface,
             Pickable::IGNORE,
