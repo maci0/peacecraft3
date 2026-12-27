@@ -2035,15 +2035,35 @@ fn quest_log(
         });
         flow_node.flex_direction = FlexDirection::Column;
         flow_node.overflow = Overflow::scroll_y();
-        flow_node.padding = UiRect::all(Val::Vh(inset / crate::mainmenu::FRAME_H * 100.));
         let flow = commands
             .spawn((flow_node, QuestScrollArea, Name::new("QuestDetailsContent")))
             .id();
         commands.entity(root).add_child(flow);
+        let item_offset_x = source
+            .fdf
+            .numbers("QuestItemListItemTitle", "FontJustificationOffset")
+            .ok()
+            .flatten()
+            .and_then(|v| v.first().copied())
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .unwrap_or(0.);
+        let item_inset_left = source
+            .fdf
+            .set_point("QuestItemListItemTitle")
+            .map(|p| p.x)
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .unwrap_or(0.);
+        let items_left = (item_rect.left - left + item_offset_x + item_inset_left).max(0.);
+        let items_right = (right - (item_rect.left + item_rect.width)).max(0.);
         let items = commands
             .spawn((
                 Node {
                     width: Val::Percent(100.),
+                    padding: UiRect {
+                        left: Val::Vh(items_left / crate::mainmenu::FRAME_H * 100.),
+                        right: Val::Vh(items_right / crate::mainmenu::FRAME_H * 100.),
+                        ..default()
+                    },
                     flex_direction: FlexDirection::Column,
                     flex_shrink: 0.,
                     ..default()
@@ -2075,10 +2095,18 @@ fn quest_log(
             } else {
                 0.
             };
+            let display_left = (display_rect.left - left + inset).max(0.);
+            let display_right = (right - (display_rect.left + display_rect.width) + inset).max(0.);
             let display = commands
                 .spawn((
                     Node {
                         width: Val::Percent(100.),
+                        padding: UiRect {
+                            left: Val::Vh(display_left / crate::mainmenu::FRAME_H * 100.),
+                            right: Val::Vh(display_right / crate::mainmenu::FRAME_H * 100.),
+                            top: Val::Vh(inset / crate::mainmenu::FRAME_H * 100.),
+                            bottom: Val::Vh(inset / crate::mainmenu::FRAME_H * 100.),
+                        },
                         margin: UiRect::top(Val::Vh(gap / crate::mainmenu::FRAME_H * 100.)),
                         flex_shrink: 0.,
                         ..default()
