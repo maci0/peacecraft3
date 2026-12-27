@@ -3867,6 +3867,9 @@ mod resource;
 #[path = "inventory_tests.rs"]
 mod inventory;
 
+#[path = "player_visibility_tests.rs"]
+mod player_visibility;
+
 fn health_create(h: &mut ObjectHost, x: f32) -> pcx_script::HandleId {
     let owner = h.native("Player", &[Value::Int(4)]).unwrap();
     let Value::Handle(id) = h
