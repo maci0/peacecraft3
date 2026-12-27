@@ -103,6 +103,8 @@ pub struct Rules {
     pub alarm_code: Option<[u8; 4]>,
     /// Lower bound passed by CUnit's mana initialization; `None` when not admitted.
     pub mana_minimum: Option<f32>,
+    /// Minimum ordinary repair duration (`0x41bb80` → `0x11b63a4`, `5.0f` in 1.29.2.9231).
+    pub min_repair_time: Option<f32>,
     pub clock: Option<clock::Rules>,
     pub slow: Option<slow::Rules>,
 }
@@ -194,6 +196,24 @@ fn decode_min_life_ratio(
         }
     }
     Err("no decoded min_life_ratio operand".into())
+}
+
+fn decode_min_repair_time(
+    read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+) -> Result<f32, String> {
+    // `0x41bb80`: `push <imm8>; push 0x11b63a4; call float_init` (ordinary repair time floor).
+    let b = read(0x0041_bb80, 8, true)?;
+    shape(&b, 0, &[0x6a])?;
+    shape(&b, 2, &[0x68])?;
+    shape(&b, 7, &[0xe8])?;
+    if word(&b, 3)? != 0x011b_63a4 {
+        return Err("repair time floor global differs".into());
+    }
+    let val = b[1];
+    if val == 0 || val > 0x7f {
+        return Err("repair time floor operand out of range".into());
+    }
+    Ok(f32::from(val))
 }
 
 fn word(b: &[u8], at: usize) -> Result<u32, String> {
@@ -513,6 +533,7 @@ impl Rules {
             groups,
             alarm_code: None,
             mana_minimum: None,
+            min_repair_time: decode_min_repair_time(&mut read).ok(),
             clock: None,
             slow: None,
         })

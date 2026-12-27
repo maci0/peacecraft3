@@ -163,6 +163,7 @@ fn open_setup_vm_with_code(
         groups: vec![(code, GROUP), (*b"X003", GROUP)],
         alarm_code: Some(*b"X005"),
         mana_minimum: None,
+        min_repair_time: None,
         clock: None,
         slow: None,
     };
@@ -1033,6 +1034,7 @@ fn open_autocast_combat_vm_with_targs(
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
         mana_minimum: Some(0.0),
+        min_repair_time: None,
         clock: None,
         slow: None,
     };
@@ -1486,6 +1488,7 @@ fn wounded_unit_filter_skips_buildings_and_mechanical_when_targs_is_organic() {
             groups: vec![(*b"X001", GROUP)],
             alarm_code: Some(*b"X005"),
             mana_minimum: Some(0.0),
+            min_repair_time: None,
             clock: None,
             slow: None,
         };
@@ -1649,6 +1652,7 @@ fn repair_wounded_filter_skips_organic_units_when_targs_is_mechanical_or_structu
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
         mana_minimum: Some(0.0),
+        min_repair_time: None,
         clock: None,
         slow: None,
     };
@@ -1892,6 +1896,7 @@ fn heal_autocast_prefers_lowest_ratio_in_range_debits_mana_and_rearms_padded_coo
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
         mana_minimum: Some(0.0),
+        min_repair_time: None,
         clock: None,
         slow: None,
     };
@@ -2181,6 +2186,7 @@ fn attacking_unit_skips_candidates_already_carrying_buff_id_and_selects_unbuffed
         groups: vec![(*b"X001", GROUP)],
         alarm_code: Some(*b"X005"),
         mana_minimum: Some(0.0),
+        min_repair_time: None,
         clock: None,
         slow: None,
     };
@@ -2431,6 +2437,7 @@ fn bloodlust_faerie_fire_and_inner_fire_apply_timed_buffs_stats_and_expire() {
             groups: vec![(class_code, GROUP)],
             alarm_code: Some(*b"X005"),
             mana_minimum: Some(0.0),
+            min_repair_time: None,
             clock: None,
             slow: None,
         };

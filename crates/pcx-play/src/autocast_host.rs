@@ -1154,8 +1154,17 @@ impl ObjectHost {
                                 .max(0) as f32;
                         let reptm = crate::player_unit_cost::amount(&candidate.definition, "reptm")
                             .map_err(fail)?;
-                        // Note: `0x41bb80` floors `repair_time` at `5.0f`; not yet decoded here.
-                        let repair_time = (reptm as f32) * time_ratio;
+                        let min_repair_time = self
+                            .units
+                            .as_ref()
+                            .and_then(|u| u.heroes.as_ref())
+                            .and_then(|a| a.rules.autocast.as_ref().ok())
+                            .and_then(|r| r.min_repair_time);
+                        let raw_repair_time = (reptm as f32) * time_ratio;
+                        let repair_time = match min_repair_time {
+                            Some(floor) => raw_repair_time.max(floor),
+                            None => raw_repair_time,
+                        };
                         if !repair_time.is_finite() || repair_time <= 0.0 {
                             return Err(fail(format!(
                                 "repair duration invalid for {candidate_id:?}"
@@ -1230,10 +1239,12 @@ impl ObjectHost {
                         let cell = self
                             .hero_ability_level_cell_including_marker(alias, stem, rank, kind)
                             .map_err(fail)?;
-                        let v = cell
-                            .trim()
-                            .parse::<f32>()
-                            .map_err(|_| fail(format!("{stem}{rank} is not numeric")))?;
+                        let v = match cell.trim() {
+                            "" | "-" | "_" => 0.0,
+                            text => text
+                                .parse::<f32>()
+                                .map_err(|_| fail(format!("{stem}{rank} is not numeric")))?,
+                        };
                         if !v.is_finite() || v < 0.0 {
                             return Err(fail(format!(
                                 "{stem}{rank} must be finite and non-negative"

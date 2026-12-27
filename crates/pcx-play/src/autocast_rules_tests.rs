@@ -794,3 +794,27 @@ fn heal_cooldown_pad_and_min_life_ratio_read_full_vtable_slots_and_data_floats()
     assert_eq!(decode_heal_cooldown_pad(table, &mut read), Ok(0.01));
     assert_eq!(decode_min_life_ratio(table, &mut read), Ok(0.1));
 }
+
+#[test]
+fn min_repair_time_reads_push_operand_and_refuses_mismatch() {
+    let mut ok = [0x6a, 5, 0x68, 0, 0, 0, 0, 0xe8];
+    ok[3..7].copy_from_slice(&0x011b_63a4u32.to_le_bytes());
+    let mut read_ok = |va: u32, n: usize, exec: bool| -> Result<Vec<u8>, String> {
+        if va == 0x0041_bb80 && n == 8 && exec {
+            Ok(ok.to_vec())
+        } else {
+            Err("unexpected read".into())
+        }
+    };
+    assert_eq!(decode_min_repair_time(&mut read_ok), Ok(5.0));
+
+    let mut bad_global = ok;
+    bad_global[3] ^= 1;
+    let mut read_bad = |_: u32, _: usize, _: bool| Ok(bad_global.to_vec());
+    assert!(decode_min_repair_time(&mut read_bad).is_err());
+
+    let mut zero = ok;
+    zero[1] = 0;
+    let mut read_zero = |_: u32, _: usize, _: bool| Ok(zero.to_vec());
+    assert!(decode_min_repair_time(&mut read_zero).is_err());
+}

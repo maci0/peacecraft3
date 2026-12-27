@@ -285,8 +285,11 @@ impl Table {
                         _ => Err(format!("{alias}: {} edit is not an integer", column.name)),
                     };
                 }
-                text(column)?
-                    .parse::<i32>()
+                let cell = text(column)?;
+                if cell.is_empty() || cell == EMPTY_CELL || cell == NO_EFFECT_CELL {
+                    return Ok(false);
+                }
+                cell.parse::<i32>()
                     .map(|value| value != 0)
                     .map_err(|_| format!("{alias}: {} is not an integer", column.name))
             };

@@ -1060,19 +1060,29 @@ impl ObjectHost {
             relevant |= classes[1..5].contains(&class);
         }
         if relevant {
-            let range = self
-                .hero_ability_level_cell(alias, "Rng", rank, FieldKind::Unreal)
-                .map_err(|error| {
-                    format!("AI placement source {source:?} ability {alias:?} range: {error}")
-                })?
-                .parse::<f32>()
+            let range_cell = self
+                .hero_ability_level_cell_including_marker(alias, "Rng", rank, FieldKind::Unreal)
                 .map_err(|error| {
                     format!("AI placement source {source:?} ability {alias:?} range: {error}")
                 })?;
-            let area = match self.hero_ability_level_cell(alias, "Area", rank, FieldKind::Unreal) {
-                Ok(value) => value.parse::<f32>().map_err(|error| {
-                    format!("AI placement source {source:?} ability {alias:?} area: {error}")
+            let range = match range_cell.trim() {
+                "" | "-" | "_" => 0.,
+                text => text.parse::<f32>().map_err(|error| {
+                    format!("AI placement source {source:?} ability {alias:?} range: {error}")
                 })?,
+            };
+            let area = match self.hero_ability_level_cell_including_marker(
+                alias,
+                "Area",
+                rank,
+                FieldKind::Unreal,
+            ) {
+                Ok(value) => match value.trim() {
+                    "" | "-" | "_" => 0.,
+                    text => text.parse::<f32>().map_err(|error| {
+                        format!("AI placement source {source:?} ability {alias:?} area: {error}")
+                    })?,
+                },
                 Err(error)
                     if error.contains(&format!("missing Area{rank}"))
                         || error.ends_with(&format!("no authored cell Area{rank}")) =>

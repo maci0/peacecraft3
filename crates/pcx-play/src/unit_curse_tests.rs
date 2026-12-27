@@ -380,6 +380,7 @@ fn host_with(config: &Config) -> ObjectHost {
         groups: vec![],
         alarm_code: None,
         mana_minimum: config.mana_minimum,
+        min_repair_time: None,
         clock: None,
         slow: Some(crate::autocast_rules::slow::Rules {
             class: *b"Aslo",
