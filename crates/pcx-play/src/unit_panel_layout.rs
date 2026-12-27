@@ -67,6 +67,35 @@ pub struct StatusLabel {
     label_offset: [f32; 2],
 }
 impl StatusLabel {
+    /// The `1×8` buff icon bar anchored to `SimpleInfoPanelUnitDetail`'s bottom-right corner.
+    pub fn bar_rect(&self, info: Rect) -> Result<Rect, String> {
+        let rect = Rect {
+            x: info.x + info.width + self.bar_offset[0] - self.bar_size[0],
+            y: info.y + self.bar_offset[1],
+            width: self.bar_size[0],
+            height: self.bar_size[1],
+        };
+        if [
+            info.x,
+            info.y,
+            info.width,
+            info.height,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+        ]
+        .iter()
+        .any(|v| !v.is_finite())
+            || info.width <= 0.
+            || info.height <= 0.
+            || rect.width <= 0.
+            || rect.height <= 0.
+        {
+            return Err("unit panel: invalid buff-bar frame".into());
+        }
+        Ok(rect)
+    }
     pub fn rect(&self, info: Rect) -> Result<Rect, String> {
         let right =
             info.x + info.width + self.bar_offset[0] - self.bar_size[0] + self.label_offset[0];

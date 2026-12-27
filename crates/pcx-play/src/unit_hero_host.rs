@@ -533,8 +533,8 @@ impl UnitAbilities {
     }
 }
 
-pub(super) struct Admission {
-    tables: std::sync::Arc<DefaultTables>,
+pub(crate) struct Admission {
+    pub(crate) tables: std::sync::Arc<DefaultTables>,
     catalog_origin: crate::scripts::AssetIdentity,
     overlay: Overlay,
     rules: Rules,
@@ -2053,7 +2053,7 @@ impl ObjectHost {
         }
     }
 
-    fn heroes_admission(&self) -> Result<&Admission, String> {
+    pub(crate) fn heroes_admission(&self) -> Result<&Admission, String> {
         self.units
             .as_ref()
             .and_then(|u| u.heroes.as_ref())

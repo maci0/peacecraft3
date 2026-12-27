@@ -298,6 +298,50 @@ impl ObjectHost {
             .to_vec())
     }
 
+    /// Up to 8 active buff `(rawcode, Buffart)` pairs for the unit panel's `Status:`
+    /// bar (`0x88d050(1, 8)`), deduplicated in application order.
+    pub fn unit_buff_icons(&self, unit: HandleId) -> Result<Vec<([u8; 4], String)>, Error> {
+        const MAX_VISIBLE_BUFFS: usize = 8;
+        let buffs = self.unit_buffs(unit)?;
+        if buffs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Ok(input) = self.heroes_admission() else {
+            return Ok(Vec::new());
+        };
+        let mut seen = Vec::new();
+        let mut icons = Vec::new();
+        for buff in buffs {
+            if icons.len() >= MAX_VISIBLE_BUFFS {
+                break;
+            }
+            let raw = buff.rawcode();
+            if seen.contains(&raw) {
+                continue;
+            }
+            seen.push(raw);
+            let Ok(code) = std::str::from_utf8(&raw) else {
+                continue;
+            };
+            let Ok(object) = input
+                .tables
+                .object(pcx_objects::editor::defaults::Family::Buff, code)
+            else {
+                continue;
+            };
+            let Some(art) = object
+                .profile("Buffart")
+                .into_iter()
+                .map(|cell| cell.text.trim())
+                .find(|text| !text.is_empty() && !matches!(*text, "_" | "-"))
+            else {
+                continue;
+            };
+            icons.push((raw, art.to_string()));
+        }
+        Ok(icons)
+    }
+
     /// Removes every active buff of `rawcode` from a unit and reports whether one was present.
     pub(crate) fn detach_unit_buff(&mut self, unit: HandleId, rawcode: [u8; 4]) -> bool {
         let Some(active) = self.unit_buffs.active.get_mut(&unit) else {
