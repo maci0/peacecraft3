@@ -345,7 +345,9 @@ fn spawn(
         uv_translation: &plan.uv,
         native_cutout_reference: None,
         material_layers: Some(&plan.layers),
-        culls_back_faces: false,
+        // Honor each layer's authored TWOSIDED flag so the rotating day/night
+        // sphere's back hemisphere does not clip through the front sun disk.
+        culls_back_faces: true,
     };
     model_scene::preflight_geosets(&source, &plan.opacity, plan.interval[0])
         .map_err(|e| e.to_string())?;
