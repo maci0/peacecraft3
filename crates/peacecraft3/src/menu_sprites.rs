@@ -901,7 +901,7 @@ pub fn preflight_source(
 /// Padding around `[low, high]` keeps vertices authored directly on `minimum_extent[2]` or
 /// `maximum_extent[2]` (and small bone-rotation Z rounding) strictly inside the clip volume
 /// instead of resting on NDC `0.0` / `1.0`, and avoids a degenerate `near == far` projection.
-fn panel_depth_range(low: f32, high: f32) -> (f32, f32) {
+pub(crate) fn panel_depth_range(low: f32, high: f32) -> (f32, f32) {
     let pad = (high - low).max(1.0);
     (-(high + pad), -(low - pad))
 }
