@@ -34,6 +34,248 @@ use std::{
     sync::{Arc, Weak},
 };
 
+struct RibbonDraw {
+    entity: Entity,
+    mesh: Handle<Mesh>,
+    object_id: u32,
+    parent_id: i32,
+    pivot: [f32; 3],
+}
+
+struct RibbonScene {
+    sim: pcx_gfx::mdx_ribbons::Simulation,
+    clock: std::time::Duration,
+    emitters: Vec<RibbonDraw>,
+    transforms: Vec<([f32; 16], [f32; 3])>,
+}
+
+const IDENTITY_MAT4: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, // col 0
+    0.0, 1.0, 0.0, 0.0, // col 1
+    0.0, 0.0, 1.0, 0.0, // col 2
+    0.0, 0.0, 0.0, 1.0, // col 3
+];
+
+fn ribbon_alpha_mode(filter_mode: u32, cutout: f32) -> Result<AlphaMode, String> {
+    match filter_mode {
+        0 | 6 => Ok(AlphaMode::Opaque),
+        1 if cutout.is_finite() && (0.0..=1.0).contains(&cutout) => Ok(AlphaMode::Mask(cutout)),
+        1 => Err("invalid ribbon cutout reference".into()),
+        2 => Ok(AlphaMode::Blend),
+        3 | 4 => Ok(AlphaMode::Add),
+        5 => Ok(AlphaMode::Multiply),
+        other => Err(format!("unsupported ribbon filter mode {other}")),
+    }
+}
+
+fn ribbon_bevy_mesh(src: &pcx_gfx::mdx_ribbons::RibbonMesh) -> Mesh {
+    use bevy::{
+        asset::RenderAssetUsages,
+        mesh::{Indices, PrimitiveTopology},
+    };
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, src.positions.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, src.uvs.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, src.colors.clone());
+    mesh.insert_indices(Indices::U32(src.indices.clone()));
+    mesh
+}
+
+impl RibbonScene {
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(
+        commands: &mut Commands,
+        assets: &mut DrawAssets,
+        decoded_textures: &[pcx_gfx::LoadedTexture],
+        runtime: &pcx_gfx::mdx_runtime::RuntimePlan,
+        ribbons: &[pcx_mdl::Ribbon],
+        source: &str,
+        root: Entity,
+        layer: usize,
+        cutout: f32,
+        initial_clock: std::time::Duration,
+    ) -> Result<Self, String> {
+        let plan = pcx_gfx::mdx_ribbons::Plan::checked(
+            ribbons,
+            runtime.materials.len(),
+            &runtime.global_sequences,
+            source,
+            pcx_gfx::mdx_ribbons::Limits::default(),
+            pcx_gfx::mdx_ribbons::BladeAxis::LocalY,
+        )
+        .map_err(|e| e.to_string())?;
+        let norm = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+        let mut ribbon_images: BTreeMap<u32, Handle<Image>> = BTreeMap::new();
+        let mut emitters = Vec::with_capacity(plan.profiles().len());
+        let mut built_materials = Vec::with_capacity(plan.profiles().len());
+        for profile in plan.profiles() {
+            let material = runtime
+                .materials
+                .get(profile.material_id as usize)
+                .and_then(|m| m.layers.first())
+                .ok_or_else(|| {
+                    format!(
+                        "{source}: ribbon {} missing material layer",
+                        profile.object_id
+                    )
+                })?;
+            let tex_id = material.properties.texture_id;
+            let authored_tex = runtime.textures.get(tex_id as usize).ok_or_else(|| {
+                format!(
+                    "{source}: ribbon {} missing TEXS {tex_id}",
+                    profile.object_id
+                )
+            })?;
+            let filter_mode = material.properties.filter_mode;
+            let alpha_mode = ribbon_alpha_mode(filter_mode, cutout)?;
+            let image = if let Some(existing) = ribbon_images.get(&tex_id) {
+                existing.clone()
+            } else {
+                let want = norm(&authored_tex.path);
+                let decoded = decoded_textures
+                    .iter()
+                    .find(|tex| norm(&tex.source) == want)
+                    .ok_or_else(|| {
+                        format!(
+                            "{source}: ribbon {} missing decoded texture {}",
+                            profile.object_id, authored_tex.path
+                        )
+                    })?;
+                let mut img = crate::menu_composition::image(decoded);
+                img.sampler = pcx_gfx::viewer::sampler_for_texture_flags(authored_tex.flags);
+                let handle = assets.images.add(img);
+                ribbon_images.insert(tex_id, handle.clone());
+                handle
+            };
+            let base = StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(image),
+                unlit: true,
+                cull_mode: None,
+                alpha_mode,
+                ..default()
+            };
+            let mut menu_mat = crate::menu_material::checked_source_mode(
+                base,
+                filter_mode,
+                material.properties.shading_flags,
+            )
+            .map_err(|e| e.to_string())?;
+            if filter_mode == 1 {
+                menu_mat
+                    .extension
+                    .bind_native_cutout(&mut menu_mat.base, cutout)
+                    .map_err(|e| e.to_string())?;
+            }
+            built_materials.push(menu_mat);
+        }
+        for (profile, menu_mat) in plan.profiles().iter().zip(built_materials) {
+            let mesh = assets.meshes.add(ribbon_bevy_mesh(
+                &pcx_gfx::mdx_ribbons::RibbonMesh::default(),
+            ));
+            let mat = assets.materials.add(menu_mat);
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat),
+                    Visibility::Hidden,
+                    ChildOf(root),
+                    bevy::render::batching::NoAutomaticBatching,
+                    RenderLayers::layer(layer),
+                ))
+                .id();
+            let pivot = runtime
+                .joints
+                .pivots()
+                .position(profile.object_id)
+                .unwrap_or([0.0; 3]);
+            emitters.push(RibbonDraw {
+                entity,
+                mesh,
+                object_id: profile.object_id,
+                parent_id: profile.parent_id,
+                pivot,
+            });
+        }
+        let count = emitters.len();
+        Ok(Self {
+            sim: pcx_gfx::mdx_ribbons::Simulation::new(plan),
+            clock: initial_clock,
+            emitters,
+            transforms: Vec::with_capacity(count),
+        })
+    }
+
+    fn advance(
+        &mut self,
+        target: std::time::Duration,
+        frame: u32,
+        elapsed_ms: u64,
+        skeleton: &pcx_gfx::Skeleton,
+        meshes: &mut Assets<Mesh>,
+        visibility: &mut Query<&mut Visibility>,
+    ) -> Result<(), String> {
+        let Ok(delta) = target.checked_sub(self.clock).ok_or(()) else {
+            // Reset cleanly on clip loop/clock restart rather than aborting the actor.
+            self.sim.reset();
+            self.clock = target;
+            for draw in &self.emitters {
+                if let Ok(mut vis) = visibility.get_mut(draw.entity) {
+                    *vis = Visibility::Hidden;
+                }
+            }
+            return Ok(());
+        };
+        if delta.is_zero() {
+            return Ok(());
+        }
+        self.transforms.clear();
+        for draw in &self.emitters {
+            let matrix = if draw.parent_id < 0 {
+                IDENTITY_MAT4
+            } else {
+                skeleton
+                    .ids
+                    .iter()
+                    .position(|&id| id == draw.parent_id as u32)
+                    .and_then(|i| skeleton.matrices.get(i).copied())
+                    .ok_or_else(|| {
+                        format!(
+                            "ribbon {} parent bone {} missing from skeleton",
+                            draw.object_id, draw.parent_id
+                        )
+                    })?
+            };
+            self.transforms.push((matrix, draw.pivot));
+        }
+        self.sim
+            .advance(delta, frame, elapsed_ms, &self.transforms)
+            .map_err(|e| e.to_string())?;
+        self.clock = target;
+        for (index, draw) in self.emitters.iter().enumerate() {
+            let built = self.sim.build_mesh(index).map_err(|e| e.to_string())?;
+            let shown = !built.indices.is_empty();
+            if shown && let Some(mut mesh) = meshes.get_mut(&draw.mesh) {
+                *mesh = ribbon_bevy_mesh(&built);
+            }
+            let wanted = if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if let Ok(mut vis) = visibility.get_mut(draw.entity)
+                && *vis != wanted
+            {
+                *vis = wanted;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Component)]
 struct CampaignActor;
 
@@ -66,6 +308,10 @@ struct Actor {
     /// geometry and draws no particles, matching the menu particle policy of
     /// disabling the whole batch while preserving geometry.
     particle_gap: Option<String>,
+    /// Optional live `RIBB` ribbon emitters backed by `pcx_gfx::mdx_ribbons`.
+    ribbons: Option<RibbonScene>,
+    /// Reported `RIBB` batch that could not be admitted while preserving geometry.
+    ribbon_gap: Option<String>,
     /// Inputs of the last full update, when it was cacheable.
     update_key: Option<UpdateKey>,
     key_scratch: UpdateKey,
@@ -1221,6 +1467,7 @@ impl Actor {
         let mut textures = Vec::new();
         let mut remaining = available_images;
         let mut particle_gap: Option<String> = None;
+        let mut ribbon_gap: Option<String> = None;
         let geometry_ids: BTreeSet<_> = runtime
             .geosets
             .iter()
@@ -1239,12 +1486,12 @@ impl Actor {
                 )
             })
             .collect();
-        let mut required = geometry_ids.clone();
+        let mut particle_ids = BTreeSet::new();
         if particle_parameters.is_some() {
             match mdl.particles2(bytes) {
                 Ok(emitters) => {
                     for emitter in emitters {
-                        required.insert(emitter.properties().texture_id);
+                        particle_ids.insert(emitter.properties().texture_id);
                     }
                 }
                 Err(error) => {
@@ -1252,14 +1499,42 @@ impl Actor {
                 }
             }
         }
+        let mut ribbon_records = Vec::new();
+        let mut ribbon_ids = BTreeSet::new();
+        match mdl.ribbons(bytes) {
+            Ok(ribbons) => {
+                for ribbon in &ribbons {
+                    if let Some(layer) = runtime
+                        .materials
+                        .get(ribbon.material_id as usize)
+                        .and_then(|m| m.layers.first())
+                    {
+                        ribbon_ids.insert(layer.properties.texture_id);
+                    }
+                }
+                ribbon_records = ribbons;
+            }
+            Err(error) => {
+                ribbon_gap = Some(format!("{}: RIBB: {error}", source.member));
+            }
+        }
+        let mut required = geometry_ids.clone();
+        required.extend(&particle_ids);
+        required.extend(&ribbon_ids);
         for (index, texture) in runtime.textures.iter_mut().enumerate() {
-            if !required.contains(&(index as u32)) {
+            let tid = index as u32;
+            if !required.contains(&tid) {
                 continue;
             }
-            // A texture referenced only by PRE2 emitters disables the particle
-            // batch when it cannot be resolved; geometry textures still refuse.
-            let particle_only = !geometry_ids.contains(&(index as u32));
-            if particle_only && particle_gap.is_some() {
+            let in_geom = geometry_ids.contains(&tid);
+            let in_particle = particle_ids.contains(&tid);
+            let in_ribbon = ribbon_ids.contains(&tid);
+            // Textures referenced only by PRE2 or RIBB disable only that effect
+            // batch when they cannot be resolved; geometry textures still refuse.
+            if !in_geom && in_particle && !in_ribbon && particle_gap.is_some() {
+                continue;
+            }
+            if !in_geom && in_ribbon && !in_particle && ribbon_gap.is_some() {
                 continue;
             }
             if let Visual::Destructable(instance) = visual
@@ -1290,11 +1565,19 @@ impl Actor {
                     remaining = left;
                     textures.push(decoded);
                 }
-                Err(error) if particle_only => {
-                    particle_gap = Some(format!(
-                        "{}: PRE2 texture {}: {error}",
-                        source.member, texture.path
-                    ));
+                Err(error) if !in_geom => {
+                    if in_particle && particle_gap.is_none() {
+                        particle_gap = Some(format!(
+                            "{}: PRE2 texture {}: {error}",
+                            source.member, texture.path
+                        ));
+                    }
+                    if in_ribbon && ribbon_gap.is_none() {
+                        ribbon_gap = Some(format!(
+                            "{}: RIBB texture {}: {error}",
+                            source.member, texture.path
+                        ));
+                    }
                 }
                 Err(error) => return Err(error),
             }
@@ -1431,6 +1714,28 @@ impl Actor {
         } else {
             (None, None)
         };
+        let ribbons = if ribbon_gap.is_none() && !ribbon_records.is_empty() {
+            match RibbonScene::spawn(
+                commands,
+                assets,
+                &textures,
+                &runtime,
+                &ribbon_records,
+                &source.member,
+                root,
+                visual.layer(),
+                cutout,
+                particle_clock,
+            ) {
+                Ok(scene) => Some(scene),
+                Err(error) => {
+                    ribbon_gap = Some(error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let lit = geosets
             .bound
             .iter()
@@ -1483,6 +1788,8 @@ impl Actor {
                 particle_clock,
                 particle_started: animation.started,
                 particle_gap,
+                ribbons,
+                ribbon_gap,
                 update_key: None,
                 key_scratch: UpdateKey::default(),
                 face_trig: None,
@@ -1627,7 +1934,7 @@ impl Actor {
                 .map(|(direction, sun, _)| (*direction, **sun)),
             billboard_camera,
         );
-        if blend.is_none() && previous.as_ref() == Some(&key) {
+        if self.ribbons.is_none() && blend.is_none() && previous.as_ref() == Some(&key) {
             self.key_scratch = key;
             self.update_key = previous;
             if lighting.is_some() {
@@ -1760,6 +2067,18 @@ impl Actor {
                 &self.tints,
                 (direction, sun, parameters),
                 (&mut assets.meshes, &mut assets.materials, &mut self.colours),
+            )?;
+        }
+        if let Some(ribbons) = self.ribbons.as_mut()
+            && let Ok(target) = std::time::Duration::try_from_secs_f64(now - animation.created)
+        {
+            ribbons.advance(
+                target,
+                sample.frame,
+                sample.elapsed_ms,
+                &skeleton,
+                &mut assets.meshes,
+                visibility,
             )?;
         }
         self.key_scratch = previous.unwrap_or_default();
@@ -2321,6 +2640,8 @@ fn project(
                 Ok((actor, bytes, vertices)) => {
                     if let Some(gap) = &actor.particle_gap {
                         state.last_error = Some(format!("unit {id:?}: {gap}"));
+                    } else if let Some(gap) = &actor.ribbon_gap {
+                        state.last_error = Some(format!("unit {id:?}: {gap}"));
                     }
                     state.image_bytes += bytes;
                     state.vertices += vertices;
@@ -2586,6 +2907,8 @@ fn project_ground_items<'a>(
                 Ok((actor, bytes, vertices)) => {
                     if let Some(gap) = &actor.particle_gap {
                         state.last_error = Some(format!("item {id:?}: {gap}"));
+                    } else if let Some(gap) = &actor.ribbon_gap {
+                        state.last_error = Some(format!("item {id:?}: {gap}"));
                     }
                     state.image_bytes += bytes;
                     state.vertices += vertices;
@@ -2635,6 +2958,26 @@ fn retire(commands: &mut Commands, state: &mut UnitActors, id: HandleId) {
 mod tests {
     use super::*;
     use pcx_objects::editor::{FieldDef, FieldKind, FieldSource, ObjectKind, SlkId};
+
+    #[test]
+    fn ribbon_alpha_modes_follow_authored_filter_words_and_refuse_unknown() {
+        assert_eq!(ribbon_alpha_mode(0, 0.5).unwrap(), AlphaMode::Opaque);
+        assert_eq!(ribbon_alpha_mode(1, 0.5).unwrap(), AlphaMode::Mask(0.5));
+        assert!(ribbon_alpha_mode(1, f32::NAN).is_err());
+        assert_eq!(ribbon_alpha_mode(2, 0.5).unwrap(), AlphaMode::Blend);
+        assert_eq!(ribbon_alpha_mode(3, 0.5).unwrap(), AlphaMode::Add);
+        assert_eq!(ribbon_alpha_mode(4, 0.5).unwrap(), AlphaMode::Add);
+        assert_eq!(ribbon_alpha_mode(5, 0.5).unwrap(), AlphaMode::Multiply);
+        assert_eq!(ribbon_alpha_mode(6, 0.5).unwrap(), AlphaMode::Opaque);
+        assert!(ribbon_alpha_mode(7, 0.5).is_err());
+        let mesh = ribbon_bevy_mesh(&pcx_gfx::mdx_ribbons::RibbonMesh {
+            positions: vec![[0.0; 3], [1.0; 3], [2.0; 3]],
+            uvs: vec![[0.0; 2]; 3],
+            colors: vec![[1.0; 4]; 3],
+            indices: vec![0, 1, 2],
+        });
+        assert_eq!(mesh.count_vertices(), 3);
+    }
     #[test]
     fn extents_outside_the_inflated_view_are_culled_and_degenerate_ones_never() {
         let view = Projection::from(PerspectiveProjection::default())

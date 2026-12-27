@@ -203,6 +203,8 @@ pub(super) fn project(
                 )?;
                 if let Some(gap) = &actor.particle_gap {
                     state.last_error = Some(format!("destructable {id:?}: {gap}"));
+                } else if let Some(gap) = &actor.ribbon_gap {
+                    state.last_error = Some(format!("destructable {id:?}: {gap}"));
                 }
                 commands
                     .entity(actor.root)

@@ -123,6 +123,8 @@ pub(super) fn project<'a>(
                 Ok((actor, bytes, vertices)) => {
                     if let Some(gap) = &actor.particle_gap {
                         state.last_error = Some(format!("doodad {id}: {gap}"));
+                    } else if let Some(gap) = &actor.ribbon_gap {
+                        state.last_error = Some(format!("doodad {id}: {gap}"));
                     }
                     state.image_bytes += bytes;
                     state.vertices += vertices;
