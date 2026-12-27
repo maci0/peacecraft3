@@ -1,5 +1,5 @@
 use pcx_gfx::mdx_runtime::{GeosetInput, RuntimeInput, RuntimePlan};
-use pcx_gfx::mdx_uv_translation::UvTranslationPlan;
+use pcx_gfx::mdx_uv_translation::{UvTransformPlan, UvTranslationPlan};
 use pcx_mdl::{Interpolation, KeyTrack, Material, NO_ID, Pivots, Texture, TextureAnim};
 
 type VectorKey = (u32, [f32; 3], [f32; 3], [f32; 3]);
@@ -387,5 +387,125 @@ fn retained_menu_requirements_are_admitted_and_exact_keys_preserve_xy() {
     assert!(
         required > 0,
         "fixture must exercise animated menu requirements"
+    );
+}
+
+fn quat_track(interpolation: Interpolation, global: u32, keys: &[(u32, [f32; 4])]) -> KeyTrack {
+    let mut raw = Vec::new();
+    for &(frame, value) in keys {
+        raw.extend(frame.to_le_bytes());
+        for v in value {
+            raw.extend(v.to_le_bytes());
+        }
+        if interpolation.has_tangents() {
+            for v in value.into_iter().chain(value) {
+                raw.extend(v.to_le_bytes());
+            }
+        }
+    }
+    KeyTrack {
+        magic: *b"KTAR",
+        count: keys.len() as u32,
+        interpolation,
+        global_seq_id: global,
+        width: 4,
+        stride: 4 + 16 * if interpolation.has_tangents() { 3 } else { 1 },
+        raw,
+    }
+}
+
+#[test]
+fn uv_transform_plan_applies_translation_then_rotation_around_origin() {
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    let source = runtime(vec![
+        linear(NO_ID, &[(0, [0., 0., 0.]), (250, [0., -0.9, 0.])]),
+        quat_track(
+            Interpolation::Linear,
+            NO_ID,
+            &[(0, [0., 0., 0., 1.]), (250, [0., 0., -s, s])],
+        ),
+    ]);
+    let plan = UvTransformPlan::checked(&source, [0, 1000], &[1], "synthetic-cooldown").unwrap();
+    let t0 = plan.sample(0, 0, 0).unwrap().unwrap();
+    assert_eq!(t0.offset, [0., 0.]);
+    assert_eq!(t0.rotation, [0., 0., 0., 1.]);
+    let uv = [0.25, 0.8];
+    assert_eq!(t0.apply(uv), uv);
+
+    // At t=250: translate (0, -0.9) -> (0.25, -0.1), then rotate -90 deg about +Z -> (-0.1, -0.25).
+    let t250 = plan.sample(0, 250, 0).unwrap().unwrap();
+    let out = t250.apply(uv);
+    assert!((out[0] - (-0.1)).abs() < 1e-5, "got {:?}", out);
+    assert!((out[1] - (-0.25)).abs() < 1e-5, "got {:?}", out);
+
+    // Reverse track order ([KTAR, KTAT]) must produce identical results.
+    let reversed = runtime(vec![
+        quat_track(
+            Interpolation::Linear,
+            NO_ID,
+            &[(0, [0., 0., 0., 1.]), (250, [0., 0., -s, s])],
+        ),
+        linear(NO_ID, &[(0, [0., 0., 0.]), (250, [0., -0.9, 0.])]),
+    ]);
+    let rev_plan =
+        UvTransformPlan::checked(&reversed, [0, 1000], &[1], "synthetic-cooldown-rev").unwrap();
+    assert_eq!(rev_plan.sample(0, 250, 0).unwrap().unwrap(), t250);
+}
+
+#[test]
+fn uv_transform_plan_handles_rotation_only_global_clocks_and_refuses_scale_or_duplicates() {
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    let rot_only = runtime(vec![quat_track(
+        Interpolation::Linear,
+        0,
+        &[(0, [0., 0., 0., 1.]), (12, [0., 0., -s, s])],
+    )]);
+    let plan = UvTransformPlan::checked(&rot_only, [100, 200], &[1], "rot-only").unwrap();
+    let sample = plan.sample(0, 100, 12).unwrap().unwrap();
+    assert_eq!(sample.offset, [0., 0.]);
+    let out = sample.apply([0.0, 1.0]);
+    assert!(
+        (out[0] - 1.0).abs() < 1e-5 && out[1].abs() < 1e-5,
+        "{out:?}"
+    );
+
+    // Duplicate KTAR, duplicate KTAT, and KTAS must all fail with binding context.
+    let dup_rot = runtime(vec![
+        quat_track(Interpolation::Linear, NO_ID, &[(0, [0., 0., 0., 1.])]),
+        quat_track(Interpolation::Linear, NO_ID, &[(0, [0., 0., 0., 1.])]),
+    ]);
+    assert!(
+        UvTransformPlan::checked(&dup_rot, [0, 100], &[1], "dup-rot")
+            .unwrap_err()
+            .reason
+            .contains("multiple KTAR")
+    );
+    let dup_trans = runtime(vec![
+        linear(NO_ID, &[(0, [0.; 3])]),
+        linear(NO_ID, &[(0, [0.; 3])]),
+    ]);
+    assert!(
+        UvTransformPlan::checked(&dup_trans, [0, 100], &[1], "dup-trans")
+            .unwrap_err()
+            .reason
+            .contains("multiple KTAT")
+    );
+    let mut scale = linear(NO_ID, &[(0, [1., 1., 1.])]);
+    scale.magic = *b"KTAS";
+    let with_scale = runtime(vec![scale]);
+    assert!(
+        UvTransformPlan::checked(&with_scale, [0, 100], &[1], "scale")
+            .unwrap_err()
+            .reason
+            .contains("KTAT/KTAR only")
+    );
+    let mut bad_width = quat_track(Interpolation::Linear, NO_ID, &[(0, [0., 0., 0., 1.])]);
+    bad_width.width = 3;
+    let malformed = runtime(vec![bad_width]);
+    assert!(
+        UvTransformPlan::checked(&malformed, [0, 100], &[1], "bad-width")
+            .unwrap_err()
+            .reason
+            .contains("malformed KTAR")
     );
 }
