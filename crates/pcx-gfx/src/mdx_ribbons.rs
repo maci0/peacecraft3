@@ -364,12 +364,30 @@ impl Simulation {
             .checked_add(delta)
             .ok_or_else(|| budget(&self.plan.source, None, "clock overflow"))?;
         let tick_ns = self.plan.limits.tick.as_nanos();
-        let ticks = (total.as_nanos() / tick_ns) as usize;
-        if ticks > self.plan.limits.max_ticks {
-            return Err(budget(&self.plan.source, None, "tick count"));
-        }
+        let total_ticks = total.as_nanos() / tick_ns;
         self.remainder = Duration::from_nanos((total.as_nanos() % tick_ns) as u64);
         let dt = self.plan.limits.tick.as_secs_f32();
+        let ticks = if total_ticks > self.plan.limits.max_ticks as u128 {
+            // Bound CPU work on long frame stalls while preserving exact expiration
+            // of any edges older than the skipped interval.
+            let skipped = total_ticks - self.plan.limits.max_ticks as u128;
+            let skipped_secs = (skipped.min(u32::MAX as u128) as f32) * dt;
+            for (profile, state) in self.plan.profiles.iter().zip(&mut self.emitters) {
+                for edge in &mut state.edges {
+                    edge.age += skipped_secs;
+                }
+                while state
+                    .edges
+                    .back()
+                    .is_some_and(|edge| edge.age >= profile.edge_lifetime)
+                {
+                    state.edges.pop_back();
+                }
+            }
+            self.plan.limits.max_ticks
+        } else {
+            total_ticks as usize
+        };
         for _ in 0..ticks {
             for (index, (profile, state)) in self
                 .plan
@@ -690,5 +708,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn ribbon_clamps_long_stall_delta_and_expires_stale_edges() {
+        let plan = Plan::checked(
+            &[synthetic_ribbon()],
+            1,
+            &[],
+            "stall.mdx",
+            Limits {
+                tick: Duration::from_millis(50),
+                max_ticks: 4,
+                ..Limits::default()
+            },
+            BladeAxis::LocalY,
+        )
+        .unwrap();
+        let mut sim = Simulation::new(plan);
+        sim.advance(
+            Duration::from_millis(50),
+            0,
+            0,
+            &[(translated(0.0, 0.0, 10.0), [0.0; 3])],
+        )
+        .unwrap();
+        assert_eq!(sim.live_edges(0), 1);
+
+        // Long stall (2s >> 4 * 50ms): expires the stale edge and steps only max_ticks.
+        sim.advance(
+            Duration::from_millis(2_000),
+            2_000,
+            2_000,
+            &[(translated(100.0, 0.0, 10.0), [0.0; 3])],
+        )
+        .unwrap();
+        assert_eq!(sim.live_edges(0), 4);
+        let mesh = sim.build_mesh(0).unwrap();
+        assert!((mesh.positions[0][0] - 100.0).abs() < 1e-5);
     }
 }
