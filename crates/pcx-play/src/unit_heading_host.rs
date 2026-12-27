@@ -1107,6 +1107,7 @@ impl ObjectHost {
                     // Native `0x8b0022` calls `0x8a5760 -> 0x8a57e0` before `0x8b00a3` steering:
                     // pop any waypoint already within `waypoint_radius_cells * cell_size`
                     // (`0x10db0a4` = 0.49f cells, 15.68u on 32u cells) prior to computing goal.
+                    let mut advanced = false;
                     if let Some(cs) = cell_size {
                         while next_motion.next + 1 < next_motion.path.len()
                             && rules
@@ -1118,6 +1119,30 @@ impl ObjectHost {
                                 )
                                 .map_err(|e| self.heading_error(e.to_string()))?
                         {
+                            next_motion.base = next_motion.path[next_motion.next];
+                            next_motion.next += 1;
+                            advanced = true;
+                        }
+                    }
+                    // Native `0x8a599f -> 0x8a5c10 -> 0x8a7ac0` resets segment selection when a
+                    // waypoint is popped and walks forward along the remaining path to the
+                    // farthest clear waypoint (stopping before the first blocked segment).
+                    if advanced
+                        && next_motion.reach <= 0.0
+                        && next_motion.next + 1 < next_motion.path.len()
+                        && let Some(placement) = self.unit_placement.as_ref()
+                    {
+                        let radius = record
+                            .collision_radius
+                            .map_err(|e| self.heading_error(e.to_string()))?;
+                        while next_motion.next + 1 < next_motion.path.len() {
+                            let candidate = next_motion.path[next_motion.next + 1];
+                            let clear = placement
+                                .segment_clear(unit, from, candidate, radius, work)
+                                .map_err(|e| self.heading_error(e.to_string()))?;
+                            if !clear {
+                                break;
+                            }
                             next_motion.base = next_motion.path[next_motion.next];
                             next_motion.next += 1;
                         }

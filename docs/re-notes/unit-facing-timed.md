@@ -506,3 +506,8 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   and zeroes velocity. `unit_heading::Rules::read` decodes
   `waypoint_radius_cells` from `0x8a5948..0x8a596b`; `next_patrol_motion`
   reverses the leg on arrival without requiring exact `position == goal`.
+  When a waypoint is popped, `0x8a599f` resets `seg_idx = -1` and `0x8a5c10`
+  calls `0x8a7ac0` (which raymarches each remaining segment via `0x8a8b40` at
+  1-cell steps `0x112d810`), advancing to the farthest clear waypoint before
+  the first blocked segment. `begin_native_physics` applies the same
+  segment-skipping rule on zero-reach waypoint pops via `segment_clear`.
