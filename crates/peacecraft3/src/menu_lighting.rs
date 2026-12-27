@@ -708,9 +708,10 @@ fn normals(
             .and_then(|i| skeleton.matrices.get(i))
             .map(Mat4::from_cols_array);
         let normal = match matrix {
-            Some(m) if !m.is_finite() || m.determinant() == 0.0 => {
-                return Err("unusable posed normal matrix");
-            }
+            Some(m) if !m.is_finite() => return Err("unusable posed normal matrix"),
+            // Zero-scale/singular bones hide geometry at rest/birth (e.g. HumanCampaign3D);
+            // keep the unrotated normal instead of rejecting the entire scene model.
+            Some(m) if m.determinant().abs() <= f32::EPSILON => None,
             Some(m) => Some(m.inverse().transpose()),
             None => None,
         };

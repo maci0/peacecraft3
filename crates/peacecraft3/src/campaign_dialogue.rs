@@ -437,6 +437,19 @@ impl DialogueAssets {
             .map(|(_, rect, _)| *rect);
         let mut portrait_slot = None;
         for (name, rect, layers) in &self.backdrops {
+            if matches!(
+                name.as_str(),
+                "CinematicBottomBorder" | "CinematicTopBorder"
+            ) {
+                // Opaque black letterbox backing behind the authored border frame
+                // so the 3D world does not bleed through transparent interior texels.
+                commands.spawn((
+                    node(*rect),
+                    BackgroundColor(Color::BLACK),
+                    Pickable::IGNORE,
+                    ChildOf(root),
+                ));
+            }
             if name == "CinematicPortraitCover"
                 && let Some(p_rect) = portrait_rect
                 && portrait_slot.is_none()
