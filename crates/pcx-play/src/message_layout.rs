@@ -16,6 +16,8 @@ pub struct Placement {
     pub width: f32,
     pub height: f32,
     pub viewport: [f32; 2],
+    pub shadow_offset: [f32; 2],
+    pub shadow_colour: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +29,8 @@ pub struct Rules {
     /// Skin key naming the frame that receives placed script text.
     pub message_key: String,
     pub viewport: [f32; 2],
+    pub shadow_offset: [f32; 2],
+    pub shadow_colour: u32,
     message: Rect,
     unit_size: [f32; 2],
     inset: f32,
@@ -247,12 +251,19 @@ impl Rules {
         {
             return Err("invalid message travel scale".into());
         }
+        let shadow_offset = [
+            number(&mut read, 0x5e8649, &[0xc7, 0x85, 0xe0, 0xfe, 0xff, 0xff])?,
+            number(&mut read, 0x5e8657, &[0xc7, 0x85, 0xe4, 0xfe, 0xff, 0xff])?,
+        ];
+        let shadow_colour = word(operand(&mut read, 0x5e8661, &[0xc7, 0x00], 4)?)?;
         let rules = Self {
             origin,
             image_sha256,
             console_key,
             message_key,
             viewport: [viewport_width, viewport_height],
+            shadow_offset,
+            shadow_colour,
             message,
             unit_size,
             inset,
@@ -276,6 +287,8 @@ impl Rules {
             width: self.message.width,
             height: self.message.height,
             viewport: self.viewport,
+            shadow_offset: self.shadow_offset,
+            shadow_colour: self.shadow_colour,
         }
     }
 
@@ -309,6 +322,8 @@ impl Rules {
             width,
             height,
             viewport: self.viewport,
+            shadow_offset: self.shadow_offset,
+            shadow_colour: self.shadow_colour,
         })
     }
 }

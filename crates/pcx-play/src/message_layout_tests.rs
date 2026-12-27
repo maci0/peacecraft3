@@ -62,9 +62,15 @@ pub(crate) fn fixture(unit_width: f32) -> BTreeMap<u32, Vec<u8>> {
         (0x5e860e, &[0xc7, 0x04, 0x24][..], 0.25),
         (0x5e862d, &[0xc7, 0x04, 0x24][..], -0.098125),
         (0x5e8625, &[0xc7, 0x44, 0x24, 0x04][..], 0.0005),
+        (0x5e8649, &[0xc7, 0x85, 0xe0, 0xfe, 0xff, 0xff][..], 0.001),
+        (0x5e8657, &[0xc7, 0x85, 0xe4, 0xfe, 0xff, 0xff][..], -0.001),
     ] {
         records.insert(va, [prefix, &value.to_le_bytes()].concat());
     }
+    records.insert(
+        0x5e8661,
+        [&[0xc7, 0x00][..], &0xff00_0000_u32.to_le_bytes()].concat(),
+    );
     for (va, prefix, pointer, value) in [
         (0xab297d, &[0xf3, 0x0f, 0x5e, 0x05][..], 0x200_u32, 0.8_f32),
         (0xab29a0, &[0xf3, 0x0f, 0x5e, 0x05][..], 0x204, 0.6),
@@ -117,6 +123,9 @@ fn script_origin_uses_the_source_frame_inset() {
     near(origin.height, 0.25);
     near(origin.viewport[0], 0.8);
     near(origin.viewport[1], 0.6);
+    near(origin.shadow_offset[0], 0.001);
+    near(origin.shadow_offset[1], -0.001);
+    assert_eq!(origin.shadow_colour, 0xff00_0000);
 }
 
 #[test]
