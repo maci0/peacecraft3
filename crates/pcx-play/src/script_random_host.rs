@@ -129,15 +129,21 @@ impl ObjectHost {
     /// Runs unit-creation startup RNG consumers (`CAbilityAttack` `vtable[+0x310]`
     /// initial scan draw on secondary channel 2, and `CAbilityWander` duration
     /// draw on the primary stream for fresh units carrying `Awan`).
-    pub fn on_unit_created_startup_random(&mut self, unit_id: HandleId) -> Result<(), Error> {
+    ///
+    /// Returns the soft-float initial `0xd01c1` scan delay (`cadence * draw`) when
+    /// the created unit has a weapon and the host carries an admitted `NumericPolicy`.
+    pub fn on_unit_created_startup_random(
+        &mut self,
+        unit_id: HandleId,
+    ) -> Result<Option<f32>, Error> {
         let Some((wander_policy, attack_policy)) = self
             .startup_random_policies()
             .map(|p| (Arc::clone(&p.wander_delay), Arc::clone(&p.attack_init_scan)))
         else {
-            return Ok(());
+            return Ok(None);
         };
         if self.script_random_state().is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let (has_attack, has_wander) = {
             let unit = self.executed_unit(unit_id)?;
@@ -150,10 +156,25 @@ impl ObjectHost {
                 );
             (has_attack, has_wander)
         };
-        if has_attack {
-            let _ = self
+        let scan_delay = if has_attack {
+            let draw = self
                 .draw_random_secondary_real(attack_policy.channel(), "CAbilityAttack init scan")?;
-        }
+            match self.numeric.as_ref() {
+                Some(numeric) => Some(
+                    attack_policy
+                        .initial_scan_delay(false, draw, numeric)
+                        .map_err(|error| {
+                            self.inner.error(
+                                "CAbilityAttack init scan",
+                                Failure::UnitActivity(error.to_string()),
+                            )
+                        })?,
+                ),
+                None => None,
+            }
+        } else {
+            None
+        };
         if has_wander {
             let unit_ordinal = self
                 .script_random_calls()
@@ -166,7 +187,7 @@ impl ObjectHost {
                 .unwrap_or(0);
             let _ = self.draw_random_wander(unit_ordinal, &wander_policy)?;
         }
-        Ok(())
+        Ok(scan_delay)
     }
 
     /// The supplied new-game word enters both seed helpers before any draws.

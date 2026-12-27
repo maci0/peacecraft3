@@ -306,6 +306,20 @@ pub fn prepare_new_game(
     });
     let hero_vitals = pcx_objects::editor::misc::HeroVitals::read(&game_profiles, 8 << 20)?;
     let combat = pcx_objects::editor::misc::CombatRules::read(&game_profiles, 8 << 20)?;
+    let attack_numeric = inputs
+        .numeric
+        .as_ref()
+        .ok_or("attack timing numeric policy is not admitted")?;
+    let attack_timing = crate::unit_activity::heading::attack_timing::Rules::read_image(
+        image,
+        crate::neutral_player::RuleInputBudget {
+            image_bytes: 32 << 20,
+            profile_bytes: 8 << 20,
+            sections: 96,
+        },
+        attack_numeric,
+        &game_profiles,
+    )?;
     inputs.unit_guards = Some(UnitGuardsInput {
         native: crate::unit_guard_rules::Rules::reviewed_legacy(image, client.clone())?,
         source: combat.clone(),
@@ -384,6 +398,7 @@ pub fn prepare_new_game(
             game_camera: Some(game_camera),
             hero_vitals: Some(hero_vitals),
             combat: Some(combat),
+            attack_timing: Some(attack_timing),
         }),
         startup_random: Some(startup_random),
         local_player: Some(local),

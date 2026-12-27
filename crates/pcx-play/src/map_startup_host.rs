@@ -241,6 +241,9 @@ pub struct NewGameInput {
     pub hero_vitals: Option<pcx_objects::editor::misc::HeroVitals>,
     /// Selected `[Misc]` combat rules; absent leaves attacks unsupported.
     pub combat: Option<pcx_objects::editor::misc::CombatRules>,
+    /// Selected native `CAbilityAttack` timing scalars (`0xd01c1`, `0xd01af`, `AttackHalfAngle`,
+    /// immobile acquire clamp).
+    pub attack_timing: Option<crate::unit_activity::heading::attack_timing::Rules>,
 }
 
 pub struct ResolvedNewGame {
@@ -1192,6 +1195,9 @@ fn assemble_inner(
         }
         if let Some(rules) = input.combat {
             object.admit_combat(rules, "attack")?;
+            if let Some(timing) = input.attack_timing {
+                object.admit_attack_timing(timing)?;
+            }
             if object.has_hero_skills() {
                 object.admit_water_elemental()?;
                 object.admit_mirror_image()?;
@@ -1648,7 +1654,8 @@ impl MapStartupHost {
         if matches!(name, "CreateUnit" | "CreateUnitAtLoc")
             && let Value::Handle(unit_id) = result
         {
-            self.objects_mut()
+            let _ = self
+                .objects_mut()
                 .on_unit_created_startup_random(unit_id)
                 .map_err(|error| error.to_string())?;
         }

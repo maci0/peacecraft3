@@ -1047,6 +1047,26 @@ impl AttackInitScanPolicy {
         self.i32_to_real_va
     }
 
+    /// Evaluates the native `0xb1928e` initial scan delay (`cadence * draw`) using
+    /// the admitted soft-float division helper (`0x9a02d0`) for the idle cadence ratio
+    /// and soft-float multiply (`0x99ffe0`) against the secondary-channel draw.
+    pub fn initial_scan_delay(
+        &self,
+        has_target: bool,
+        draw: f32,
+        numeric: &crate::script_numeric::NumericPolicy,
+    ) -> Result<f32, real::MathError> {
+        let cadence = if has_target {
+            real::from_f32(self.target_cadence)?
+        } else {
+            let num = real::from_i32(self.idle_numerator)?;
+            let den = real::from_i32(self.idle_denominator)?;
+            numeric.division(num, den)?
+        };
+        let draw_bits = real::from_f32(draw)?;
+        real::mul(cadence, draw_bits).map(f32::from_bits)
+    }
+
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn fixture() -> Self {
         Self {

@@ -61,6 +61,7 @@ fn fresh_roster_keeps_executed_controllers_and_only_occupies_selected_slots() {
             game_camera: None,
             hero_vitals: None,
             combat: None,
+            attack_timing: None,
         }),
         local_player: Some(0),
         participants: Some(vec![0]),
