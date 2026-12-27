@@ -590,3 +590,122 @@ fn unit_revision_counts_unit_changes_and_not_reads() {
         .unwrap();
     assert!(h.unit_revision() > moved, "hiding changes the revision");
 }
+
+#[test]
+fn fog_modifier_start_then_stop_in_same_frame_latches_explored_cells() {
+    use crate::playercolor_host::VisionState;
+    let extra = format!(
+        r#"{FOG_DECLARATIONS}
+        type fgamestate extends handle
+        constant native ConvertFGameState takes integer i returns fgamestate
+        constant native GetFloatGameState takes fgamestate s returns real
+        native SetFloatGameState takes fgamestate s, real v returns nothing
+        native SuspendTimeOfDay takes boolean b returns nothing
+        native SetTimeOfDayScale takes real r returns nothing
+        native GetTimeOfDayScale takes nothing returns real
+        native TimerStart takes timer t, real timeout, boolean periodic, code handler returns nothing
+        native TimerGetElapsed takes timer t returns real
+        native TimerGetRemaining takes timer t returns real
+        native TimerGetTimeout takes timer t returns real
+        native GetExpiredTimer takes nothing returns timer
+        globals
+        constant fgamestate CLOCK = ConvertFGameState(2)
+        constant real bj_TOD_DAWN = 6.0
+        constant real bj_TOD_DUSK = 18.0
+        endglobals
+    "#
+    );
+    let mut h = position_host_admitting(
+        1000,
+        16,
+        "// synthetic fog latch map",
+        &extra,
+        &fields("13", "7"),
+        |h| h,
+    )
+    .with_locations()
+    .unwrap()
+    .with_fog_modifiers()
+    .unwrap()
+    .with_player_alliances(crate::playercolor_host::PlayerAllianceBudget { max_records: 4 })
+    .unwrap()
+    .with_startup_clock(crate::startup_clock::tests::input(9), "CLOCK", 64, 16, 1000)
+    .unwrap()
+    .with_timer_runtime(0.)
+    .unwrap();
+    h.admit_time_of_day(&pcx_objects::editor::misc::DayCycle {
+        day_length: 480.,
+        day_hours: 24.,
+        sources: vec!["synthetic".into()],
+    })
+    .unwrap();
+    let owner = h.native("Player", &[Value::Int(4)]).unwrap();
+    let other = h.native("Player", &[Value::Int(5)]).unwrap();
+    let Value::Handle(owner_id) = owner else {
+        panic!("owner")
+    };
+    let Value::Handle(other_id) = other else {
+        panic!("other")
+    };
+    let visible = h.native("ConvertFogState", &[Value::Int(59)]).unwrap();
+    let shared_kind = h.native("ConvertAllianceType", &[Value::Int(73)]).unwrap();
+    h.native(
+        "SetPlayerAlliance",
+        &[owner.clone(), other.clone(), shared_kind, Value::Bool(true)],
+    )
+    .unwrap();
+    assert!(h.admit_shared_vision().unwrap());
+    let work = h.shared_vision_work_limit().unwrap();
+    h.sample_shared_vision(work).unwrap();
+    let before = h.vision_revision().unwrap();
+    assert!(
+        !h.vision_cell(owner_id, [16., 16.])
+            .unwrap()
+            .unwrap()
+            .explored
+    );
+    assert!(
+        !h.vision_cell(other_id, [16., 16.])
+            .unwrap()
+            .unwrap()
+            .explored
+    );
+
+    // Same pattern as Human01.w3m war3map.j:2155..2157 (Start followed immediately by Stop).
+    let modifier = h
+        .native(
+            "CreateFogModifierRadius",
+            &[
+                owner,
+                visible,
+                Value::Real(16.),
+                Value::Real(16.),
+                Value::Real(12.),
+                Value::Bool(true),
+                Value::Bool(false),
+            ],
+        )
+        .unwrap();
+    h.native("FogModifierStart", std::slice::from_ref(&modifier))
+        .unwrap();
+    h.native("FogModifierStop", std::slice::from_ref(&modifier))
+        .unwrap();
+
+    assert!(h.vision_revision().unwrap() > before);
+    for id in [owner_id, other_id] {
+        let cell = h.vision_cell(id, [16., 16.]).unwrap().unwrap();
+        assert!(cell.explored, "start+stop must latch exploration");
+        assert_eq!(cell.raw, VisionState::Fogged);
+    }
+
+    // Subsequent sample preserves latched exploration after the modifier is stopped/destroyed.
+    h.native("DestroyFogModifier", std::slice::from_ref(&modifier))
+        .unwrap();
+    let work = h.shared_vision_work_limit().unwrap();
+    h.sample_shared_vision(work).unwrap();
+    for id in [owner_id, other_id] {
+        let cell = h.vision_cell(id, [16., 16.]).unwrap().unwrap();
+        assert!(cell.explored);
+        assert_eq!(cell.raw, VisionState::Fogged);
+    }
+}

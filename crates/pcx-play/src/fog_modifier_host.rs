@@ -191,6 +191,20 @@ impl ObjectHost {
             let Entry::FogModifier(slot) = self.inner.entry_mut(id)? else {
                 return Err(self.inner.error(name, Failure::WrongFamily));
             };
+            let latch = if name == "FogModifierStart" {
+                match slot.as_ref() {
+                    Some(m) if !m.started => Some(*m),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(snapshot) = latch {
+                self.latch_fog_modifier_start(snapshot)?;
+            }
+            let Entry::FogModifier(slot) = self.inner.entry_mut(id)? else {
+                return Err(self.inner.error(name, Failure::WrongFamily));
+            };
             match (name, slot.as_mut()) {
                 ("DestroyFogModifier", _) => *slot = None,
                 ("FogModifierStart", Some(m)) => m.started = true,

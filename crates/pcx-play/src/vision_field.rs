@@ -1343,6 +1343,104 @@ impl ObjectHost {
         }
     }
 
+    /// Latches exploration immediately when `FogModifierStart` activates a
+    /// `FOG_OF_WAR_VISIBLE` or `FOG_OF_WAR_FOGGED` modifier on a ready vision
+    /// ledger. Shipped maps such as `Human01` call `FogModifierStart` and
+    /// `FogModifierStop` / `DestroyFogModifier` back-to-back within the same
+    /// frame (e.g. `gg_rct_TownCenter` at `war3map.j:2155..2157`), so waiting
+    /// until the next `sample_shared_vision` drops the reveal completely.
+    pub(in crate::playercolor_host::objects) fn latch_fog_modifier_start(
+        &mut self,
+        modifier: super::super::FogModifier,
+    ) -> Result<(), Error> {
+        if !matches!(
+            &self.shared_vision,
+            Some(VisionSlot::Live(vision)) if vision.ready
+        ) {
+            return Ok(());
+        }
+        let fail = |detail: String| {
+            self.inner
+                .error("FogModifierStart", Failure::UnitActivity(detail))
+        };
+        let value = self.inner.symbolic_value(modifier.state, "fogstate")?;
+        let state = self
+            .fog_state_values()
+            .into_iter()
+            .find_map(|(known, state)| (known == Some(value)).then_some(state))
+            .ok_or_else(|| fail("unsupported source fog state".into()))?;
+        if state == VisionState::Masked {
+            return Ok(());
+        }
+        let sharing_kinds = self.sharing_kinds();
+        let candidates: Vec<HandleId> = match self.shared_vision.as_ref() {
+            Some(VisionSlot::Live(vision)) => vision.viewers.keys().copied().collect(),
+            _ => return Ok(()),
+        };
+        let mut viewers = Vec::new();
+        for viewer in candidates {
+            if viewer == modifier.player
+                || (modifier.shared_vision
+                    && self.shares_vision(modifier.player, viewer, &sharing_kinds)?)
+            {
+                viewers.push(viewer);
+            }
+        }
+        if viewers.is_empty() {
+            return Ok(());
+        }
+        let work_limit = self.shared_vision_work_limit()?;
+        let native_sight = self.native_sight.clone();
+        let Some(VisionSlot::Live(vision)) = self.shared_vision.as_mut() else {
+            return Ok(());
+        };
+        let cells = if let (Some(rules), Some(heights)) =
+            (native_sight.as_deref(), vision.native_height.as_ref())
+        {
+            let mut work = crate::native_sight::Work::new(work_limit);
+            match modifier.shape {
+                VisionShape::Circle { center, radius } => {
+                    rules.circle_cells(heights, center, radius, &mut work)
+                }
+                VisionShape::Rectangle { bounds } => {
+                    rules.rectangle_cells(heights, bounds, &mut work)
+                }
+            }
+            .map_err(fail)?
+        } else {
+            let rect = Rect::from_source(modifier.shape, &vision.shape).map_err(fail)?;
+            let width = vision.shape.width;
+            let mut cells = Vec::new();
+            for y in rect.y0..rect.y1 {
+                let (x0, x1) = vision.row_run(modifier.shape, rect, y);
+                let row = y * width;
+                for x in x0..x1 {
+                    cells.push(row + x);
+                }
+            }
+            cells
+        };
+        let mut changed = false;
+        for viewer in viewers {
+            if let Some(grid) = vision.viewers.get_mut(&viewer) {
+                for &at in &cells {
+                    if !grid.explored[at] {
+                        grid.explored[at] = true;
+                        changed = true;
+                    }
+                    if grid.current[at] == VisionState::Masked {
+                        grid.current[at] = VisionState::Fogged;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            vision.revision += 1;
+        }
+        Ok(())
+    }
+
     /// Cell-visit ceiling from the admitted grid and the current materialized
     /// viewers. Independent of timer expiry budgets.
     pub fn shared_vision_work_limit(&self) -> Result<usize, Error> {
