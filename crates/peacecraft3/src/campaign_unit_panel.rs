@@ -22,6 +22,7 @@ use peacecraft3::{
     map_requests::MapRequests,
     map_script_session::MapScriptSession,
 };
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 const MEMBER: &str = r"UI\FrameDef\UI\SimpleInfoPanel.fdf";
@@ -36,6 +37,8 @@ pub(crate) struct UnitPanel {
     parent: Option<Entity>,
     source: Option<Source>,
     view: Option<View>,
+    buff_images: HashMap<String, Handle<Image>>,
+    failed_buff_images: HashSet<String>,
     pub last_error: Option<String>,
 }
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,6 +192,7 @@ struct View {
     agility: String,
     intelligence: String,
     hero_icon: Option<u8>,
+    buffs: Vec<([u8; 4], String)>,
 }
 #[derive(Component)]
 struct PanelRoot;
@@ -257,6 +261,10 @@ fn project(
                 images.remove(image.id());
             }
         }
+        for (_, image) in state.buff_images.drain() {
+            images.remove(image.id());
+        }
+        state.failed_buff_images.clear();
         *state = UnitPanel {
             witness,
             ..default()
@@ -362,6 +370,7 @@ fn project(
         state.view = None;
     }
     let source = state.source.as_ref().unwrap();
+    let texture_filters = source.rules.texture_filters;
     let result = wanted(host.objects(), &context.scripts, source);
     let root = state.root.unwrap();
     let mut desired = match result {
@@ -384,10 +393,38 @@ fn project(
     commands
         .entity(root)
         .insert(surface(inputs.camera.active() && desired.is_some()));
-    if desired != state.view {
+    let mut buff_changed = false;
+    if let Some(view) = &desired
+        && !view.buffs.is_empty()
+        && let Ok(sampler) = source_image_sampler(false, texture_filters)
+    {
+        let mut dummy_receipts = Vec::new();
+        for (_, path) in &view.buffs {
+            if state.buff_images.contains_key(path) || state.failed_buff_images.contains(path) {
+                continue;
+            }
+            match ui_image(&reader, path, &sampler, &mut dummy_receipts, &mut images) {
+                Ok(handle) => {
+                    state.buff_images.insert(path.clone(), handle);
+                    buff_changed = true;
+                }
+                Err(error) => {
+                    warn!("unit panel buff icon {path:?}: {error}");
+                    state.failed_buff_images.insert(path.clone());
+                }
+            }
+        }
+    }
+    if desired != state.view || buff_changed {
         commands.entity(root).despawn_children();
         if let Some(view) = &desired {
-            paint(&mut commands, root, state.source.as_ref().unwrap(), view);
+            paint(
+                &mut commands,
+                root,
+                state.source.as_ref().unwrap(),
+                view,
+                &state.buff_images,
+            );
         }
         state.view = desired;
     }
@@ -1154,6 +1191,9 @@ fn wanted(
         .map_err(|e| e.to_string())?
         .map(|range| rules.experience.fraction(range))
         .transpose()?;
+    let buffs = objects
+        .unit_buff_icons(*id)
+        .map_err(|error| error.to_string())?;
     let view = View {
         experience,
         class,
@@ -1174,6 +1214,7 @@ fn wanted(
         agility,
         intelligence,
         hero_icon,
+        buffs,
     };
     for value in [
         &view.name,
@@ -1319,7 +1360,13 @@ fn text_node(
         commands.entity(entity).add_child(child);
     }
 }
-fn paint(commands: &mut Commands, root: Entity, source: &Source, view: &View) {
+fn paint(
+    commands: &mut Commands,
+    root: Entity,
+    source: &Source,
+    view: &View,
+    buff_images: &HashMap<String, Handle<Image>>,
+) {
     let style = &source.title_style;
     let [r, g, b, a] = style.colour;
     let [sr, sg, sb, sa] = style.shadow_colour;
@@ -1425,6 +1472,34 @@ fn paint(commands: &mut Commands, root: Entity, source: &Source, view: &View) {
         colour(status.shadow),
         status.shadow_offset,
     );
+    if !view.buffs.is_empty()
+        && let Ok(bar) = status.bar_rect(source.info)
+    {
+        for (slot, (_, path)) in view.buffs.iter().enumerate() {
+            let Some(handle) = buff_images.get(path) else {
+                continue;
+            };
+            let rect = Rect {
+                x: bar.x + slot as f32 * bar.height,
+                y: bar.y,
+                width: bar.height,
+                height: bar.height,
+            };
+            commands.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(rect.x / source.viewport[0] * 100.),
+                    bottom: percent(rect.y / source.viewport[1] * 100.),
+                    width: percent(rect.width / source.viewport[0] * 100.),
+                    height: percent(rect.height / source.viewport[1] * 100.),
+                    ..default()
+                },
+                ImageNode::new(handle.clone()).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
+                Pickable::IGNORE,
+                ChildOf(root),
+            ));
+        }
+    }
 }
 fn paint_experience(commands: &mut Commands, root: Entity, source: &Source, fraction: f32) {
     let bar = &source.experience;
