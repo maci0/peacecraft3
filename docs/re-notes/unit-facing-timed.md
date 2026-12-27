@@ -518,3 +518,13 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   retry. `unit_heading::Rules::read` decodes `replan_cooldown_ticks` (`0x0a` =
   10 physics ticks) from `0x8a6d06..0x8a6d0f` to throttle repeated in-place
   retries.
+- Extrapolated waypoint check and steering origin (`0x8aa89a..0x8aa8d0` ->
+  `0x8afee0` -> `0x8a5760` / `0x8b0057..0x8b0073`, native-code on 1.29.2.9231):
+  `0x8aa89a` loads `dt` via `0x8ae7c0`, `0x8aa8a7` calls `0x613110` to compute
+  `extrap_pos = pos + vel * dt` into `[ebp-0x20]`, and `0x8aa8d0` passes that
+  extrapolated position into `0x8afee0` as `ebx`. Inside `0x8afee0`, `0x8b0022`
+  passes `ebx` to `0x8a5760` (`0x8a5948` `0.49f`-cell waypoint reach check), and
+  `0x8b0057..0x8b0073` subtracts `ebx` from the target coordinate via `0x9a00b0`
+  (`real::sub`) to form the steering delta. `begin_native_physics` computes the
+  same `extrap_pos` via `real::add`/`real::mul` and passes it to both
+  `waypoint_reached` and the steering `dx`/`dy`.

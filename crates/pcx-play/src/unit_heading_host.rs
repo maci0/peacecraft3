@@ -1104,6 +1104,39 @@ impl ObjectHost {
                         .ok_or_else(|| self.heading_error("heading profile source missing"))?;
                     let cell_size = self.unit_placement.as_ref().map(|p| p.rules().cell_size());
                     let mut next_motion = motion.clone();
+                    // Native `0x8aa89a..0x8aa8d0` extrapolates `pos + vel * dt` (`0x613110`) and
+                    // passes it into `0x8afee0` for both `0x8a5760` (`0x8a5948` waypoint check)
+                    // and `0x8b0057..0x8b0073` steering delta.
+                    let dt_bits = real::from_f32(rules.period)
+                        .map_err(|e| self.heading_error(e.to_string()))?;
+                    let extrap_pos = [
+                        f32::from_bits(
+                            real::add(
+                                real::from_f32(from[0])
+                                    .map_err(|e| self.heading_error(e.to_string()))?,
+                                real::mul(
+                                    real::from_f32(heading.velocity[0])
+                                        .map_err(|e| self.heading_error(e.to_string()))?,
+                                    dt_bits,
+                                )
+                                .map_err(|e| self.heading_error(e.to_string()))?,
+                            )
+                            .map_err(|e| self.heading_error(e.to_string()))?,
+                        ),
+                        f32::from_bits(
+                            real::add(
+                                real::from_f32(from[1])
+                                    .map_err(|e| self.heading_error(e.to_string()))?,
+                                real::mul(
+                                    real::from_f32(heading.velocity[1])
+                                        .map_err(|e| self.heading_error(e.to_string()))?,
+                                    dt_bits,
+                                )
+                                .map_err(|e| self.heading_error(e.to_string()))?,
+                            )
+                            .map_err(|e| self.heading_error(e.to_string()))?,
+                        ),
+                    ];
                     // Native `0x8b0022` calls `0x8a5760 -> 0x8a57e0` before `0x8b00a3` steering:
                     // pop any waypoint already within `waypoint_radius_cells * cell_size`
                     // (`0x10db0a4` = 0.49f cells, 15.68u on 32u cells) prior to computing goal.
@@ -1113,7 +1146,7 @@ impl ObjectHost {
                             && rules
                                 .waypoint_reached(
                                     numeric,
-                                    from,
+                                    extrap_pos,
                                     next_motion.path[next_motion.next],
                                     cs,
                                 )
@@ -1154,16 +1187,16 @@ impl ObjectHost {
                     let is_last = next_motion.next + 1 == next_motion.path.len();
                     let at_last_waypoint = match cell_size {
                         Some(cs) if is_last && next_motion.reach <= 0.0 => rules
-                            .waypoint_reached(numeric, from, target, cs)
+                            .waypoint_reached(numeric, extrap_pos, target, cs)
                             .map_err(|e| self.heading_error(e.to_string()))?,
                         _ => false,
                     };
                     let dx = f32::from_bits(
-                        real::sub(target[0].to_bits(), from[0].to_bits())
+                        real::sub(target[0].to_bits(), extrap_pos[0].to_bits())
                             .map_err(|e| self.heading_error(e.to_string()))?,
                     );
                     let dy = f32::from_bits(
-                        real::sub(target[1].to_bits(), from[1].to_bits())
+                        real::sub(target[1].to_bits(), extrap_pos[1].to_bits())
                             .map_err(|e| self.heading_error(e.to_string()))?,
                     );
                     let goal = rules
