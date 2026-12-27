@@ -45,6 +45,8 @@ const CONTRACTS: &[(&str, &[&str], &str, bool)] = &[
     ("GetStartLocationX", &["integer"], "real", true),
     ("GetStartLocationY", &["integer"], "real", true),
 ];
+const OPTIONAL_LOC: (&str, &[&str], &str, bool) =
+    ("GetStartLocationLoc", &["integer"], "location", true);
 impl ObjectHost {
     pub fn with_map_config(mut self, budget: MapConfigBudget) -> Result<Self, Error> {
         if self.config.is_some() {
@@ -60,6 +62,26 @@ impl ObjectHost {
         }
         if !below(&self.inner.program, "placement", "handle") {
             return Err(self.inner.error("config", Failure::Signature));
+        }
+        if self.inner.program.natives().get(OPTIONAL_LOC.0).is_some()
+            || self
+                .inner
+                .program
+                .natives()
+                .ambiguous(OPTIONAL_LOC.0)
+                .is_some()
+        {
+            Self::contract(
+                &self.inner,
+                OPTIONAL_LOC.0,
+                OPTIONAL_LOC.1,
+                OPTIONAL_LOC.2,
+                OPTIONAL_LOC.3,
+                None,
+            )?;
+            if !below(&self.inner.program, "location", "agent") {
+                return Err(self.inner.error(OPTIONAL_LOC.0, Failure::Signature));
+            }
         }
         self.config = Some(MapConfig {
             name: None,
@@ -91,7 +113,10 @@ impl ObjectHost {
         if matches!(name, "SetMapFlag" | "IsMapFlagSet") {
             return Some(self.speed_lock_native(name, args));
         }
-        if !CONTRACTS.iter().any(|c| c.0 == name) {
+        if name != OPTIONAL_LOC.0 && !CONTRACTS.iter().any(|c| c.0 == name) {
+            return None;
+        }
+        if name == OPTIONAL_LOC.0 && self.inner.program.natives().get(name).is_none() {
             return None;
         }
         Some(self.apply_config(name, args, strings))
@@ -257,6 +282,21 @@ impl ObjectHost {
                 } else {
                     location.y
                 }))
+            }
+            ("GetStartLocationLoc", [Value::Int(index)]) => {
+                // Legacy 0x496380 performs an unsigned bounds check against 0x18 (24).
+                if (*index as u32) >= 24 {
+                    return Ok(Value::Null);
+                }
+                let location = config
+                    .start_locations
+                    .iter()
+                    .find(|row| row.index == *index)
+                    .ok_or_else(|| fail(Failure::ConfigState("start location is unset")))?;
+                let point = [location.x, location.y];
+                self.inner
+                    .allocate(super::Entry::Location { point: Some(point) }, name)
+                    .map(Value::Handle)
             }
             _ => Err(fail(Failure::ConfigArguments)),
         }

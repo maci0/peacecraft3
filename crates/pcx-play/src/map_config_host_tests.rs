@@ -401,3 +401,61 @@ fn native_string_config_borrowed_and_owned_preserve_nested_tokens_and_tags() {
         );
     }
 }
+
+#[test]
+fn get_start_location_loc_allocates_location_and_checks_legacy_bounds() {
+    let common = format!(
+        "{COMMON}type location extends agent\n\
+constant native GetStartLocationLoc takes integer whichStartLocation returns location\n\
+native GetLocationX takes location whichLocation returns real\n\
+native GetLocationY takes location whichLocation returns real\n\
+native Location takes real x, real y returns location\n\
+native MoveLocation takes location l, real x, real y returns nothing\n\
+native RemoveLocation takes location l returns nothing\n"
+    );
+    let mut h = object(program(&common, ""))
+        .with_locations()
+        .unwrap()
+        .with_map_config(MapConfigBudget {
+            text_bytes: 8,
+            start_locations: 4,
+        })
+        .unwrap();
+    h.native(
+        "DefineStartLocation",
+        &[Value::Int(5), Value::Real(-12.25), Value::Real(7.5)],
+    )
+    .unwrap();
+    let loc1 = h.native("GetStartLocationLoc", &[Value::Int(5)]).unwrap();
+    let loc2 = h.native("GetStartLocationLoc", &[Value::Int(5)]).unwrap();
+    assert!(matches!(loc1, Value::Handle(_)));
+    assert_ne!(loc1, loc2, "each call allocates a distinct location handle");
+    assert_eq!(
+        h.native("GetLocationX", std::slice::from_ref(&loc1))
+            .unwrap(),
+        Value::Real(-12.25)
+    );
+    assert_eq!(h.native("GetLocationY", &[loc1]).unwrap(), Value::Real(7.5));
+    assert_eq!(
+        h.native("GetStartLocationLoc", &[Value::Int(-1)]).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.native("GetStartLocationLoc", &[Value::Int(24)]).unwrap(),
+        Value::Null
+    );
+    assert!(h.native("GetStartLocationLoc", &[Value::Int(2)]).is_err());
+
+    let bad = common.replace(
+        "constant native GetStartLocationLoc",
+        "native GetStartLocationLoc",
+    );
+    assert!(
+        object(program(&bad, ""))
+            .with_map_config(MapConfigBudget {
+                text_bytes: 8,
+                start_locations: 2,
+            })
+            .is_err()
+    );
+}

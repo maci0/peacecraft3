@@ -170,6 +170,7 @@ impl ObjectHost {
             "MoveLocation",
             "RemoveLocation",
             // map_config_host.rs
+            "GetStartLocationLoc",
             "IsMapFlagSet",
             "SetMapFlag",
             // map_music_host.rs
