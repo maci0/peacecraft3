@@ -535,17 +535,34 @@ impl ObjectHost {
         let Some((player, false)) = self.campaign_ai.captain_member_role(unit) else {
             return false;
         };
-        let Some(home) = self
-            .campaign_ai
-            .captains(player)
-            .and_then(|(_, homes)| homes[1])
-        else {
+        let Ok(record) = self.executed_unit(unit) else {
             return false;
         };
-        let Some(pos) = self.executed_unit(unit).ok().and_then(|u| u.position) else {
+        let Some(pos) = record.position else {
             return false;
         };
-        (pos[0] - home[0]).hypot(pos[1] - home[1]) > watch_radius
+        let owner = record.owner;
+        // Anchor `0xd01aa`'s `400.0f` watch radius at the player's living hero when present
+        // (matching `Undead02` `HC00[0]` `t=8` and `Hpb2[2]` `t=12`), else defensive home.
+        let center = self
+            .executed_units()
+            .find_map(|(_, candidate)| {
+                (candidate.owner == owner
+                    && candidate.shown
+                    && !candidate.combat.as_ref().is_some_and(|c| c.dead)
+                    && candidate
+                        .abilities
+                        .as_ref()
+                        .is_some_and(|a| a.hero.is_some()))
+                .then_some(candidate.position)
+                .flatten()
+            })
+            .or_else(|| {
+                self.campaign_ai
+                    .captains(player)
+                    .and_then(|(_, homes)| homes[1])
+            });
+        center.is_some_and(|home| (pos[0] - home[0]).hypot(pos[1] - home[1]) > watch_radius)
     }
 
     pub(super) fn activity_waypoints_empty(&self, unit: HandleId) -> Result<bool, Error> {
