@@ -1027,7 +1027,14 @@ fn text_block(
             .colour
             .map_or(base, |c| Color::linear_rgba(c[0], c[1], c[2], c[3]));
         let span = commands
-            .spawn((TextSpan::new(run.text), style.clone(), TextColor(c)))
+            .spawn((
+                TextSpan::new(run.text),
+                style.clone(),
+                // `TextSpan` requires `LineHeight`, defaulting to `1.2` and
+                // overriding the root `Text`'s `LineHeight::RelativeToFont(1.)`.
+                bevy::text::LineHeight::RelativeToFont(1.),
+                TextColor(c),
+            ))
             .id();
         commands.entity(root).add_child(span);
     }
@@ -1369,7 +1376,9 @@ fn measure_tooltip(
         let t = &source.rules.tooltip;
         let cost_row_w =
             cost_text_size.map_or(0., |size| t.cost_icon_size + t.cost_text_gap + size.x);
-        let cost_row_h = cost_text_size.map_or(0., |size| t.cost_icon_size.max(size.y));
+        // Native `0x65a8c9` anchors the description below the cost icon and
+        // `0x65a95e` reserves `cost_row_gap + cost_icon_size` (0.013375).
+        let cost_row_h = cost_text_size.map_or(0., |_| t.cost_icon_size);
         let cost_block_h = if cost_text_size.is_some() {
             t.cost_row_gap + cost_row_h
         } else {
@@ -2222,6 +2231,26 @@ mod tests {
                 );
                 assert_eq!(tip.record.name, title);
             }
+        }
+
+        #[test]
+        fn tooltip_spans_pin_unit_line_height() {
+            let mut app = tooltip_app(Ok(true));
+            let _item = spawn_item(&mut app, 0, "Holy Light", true);
+            app.update();
+            let spans = app
+                .world_mut()
+                .query_filtered::<&bevy::text::LineHeight, With<TextSpan>>()
+                .iter(app.world())
+                .copied()
+                .collect::<Vec<_>>();
+            assert!(!spans.is_empty(), "expected tooltip TextSpan children");
+            assert!(
+                spans
+                    .iter()
+                    .all(|lh| *lh == bevy::text::LineHeight::RelativeToFont(1.0)),
+                "tooltip TextSpan line heights must be 1.0, got {spans:?}"
+            );
         }
 
         #[test]
