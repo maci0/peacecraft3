@@ -3873,6 +3873,9 @@ mod player_visibility;
 #[path = "widget_position_tests.rs"]
 mod widget_position;
 
+#[path = "event_response_extra_tests.rs"]
+mod event_response_extra;
+
 fn health_create(h: &mut ObjectHost, x: f32) -> pcx_script::HandleId {
     let owner = h.native("Player", &[Value::Int(4)]).unwrap();
     let Value::Handle(id) = h

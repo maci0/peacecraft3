@@ -20,6 +20,8 @@ pub struct EventSubject {
     pub destructable: Option<HandleId>,
     pub dialog: Option<HandleId>,
     pub button: Option<HandleId>,
+    /// Previous owner when an ownership-change event fired (`GetChangingUnitPrevOwner`).
+    pub prev_owner: Option<HandleId>,
     pub player: Option<HandleId>,
     /// Player state whose change fired the event (`GetEventPlayerState`).
     pub player_state: Option<HandleId>,
@@ -100,7 +102,7 @@ struct DeliveryContext {
     active: bool,
 }
 
-const RESPONSES: [&str; 32] = [
+const RESPONSES: [&str; 35] = [
     "GetConstructingStructure",
     "GetConstructedStructure",
     "GetCancelledStructure",
@@ -115,6 +117,9 @@ const RESPONSES: [&str; 32] = [
     "GetSpellTargetUnit",
     "GetSpellAbilityId",
     "GetIssuedOrderId",
+    "GetOrderedUnit",
+    "GetChangingUnit",
+    "GetChangingUnitPrevOwner",
     "GetSpellAbilityUnit",
     "GetTriggerUnit",
     "GetSellingUnit",
@@ -707,7 +712,36 @@ impl ObjectHost {
                 return None;
             }
         }
+        if matches!(
+            name,
+            "GetOrderedUnit" | "GetChangingUnit" | "GetChangingUnitPrevOwner"
+        ) {
+            let result_ty = if name == "GetChangingUnitPrevOwner" {
+                "player"
+            } else {
+                "unit"
+            };
+            if let Err(error) = Self::contract(&self.inner, name, &[], result_ty, true, None) {
+                return Some(Err(error));
+            }
+            if let Ok((source, _)) = self.unit_declaration()
+                && native.source != source
+            {
+                return Some(Err(self.inner.error(name, Failure::Source)));
+            }
+        }
         let value = match name {
+            "GetOrderedUnit" => subject
+                .issued_order
+                .is_some()
+                .then_some(subject.unit)
+                .flatten(),
+            "GetChangingUnit" => subject
+                .prev_owner
+                .is_some()
+                .then_some(subject.unit)
+                .flatten(),
+            "GetChangingUnitPrevOwner" => subject.prev_owner,
             "GetTrainedUnit" => subject.trained,
             "GetLevelingUnit" => matches!(subject.hero, Some(HeroEvent::Level))
                 .then_some(subject.unit)
@@ -736,6 +770,11 @@ impl ObjectHost {
             _ => None,
         };
         Some(Ok(value.map_or(Value::Null, Value::Handle)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_event_subject_for_test(&mut self, subject: EventSubject) {
+        self.events.subject = subject;
     }
 
     pub(crate) fn has_region_subscriptions(&self) -> bool {

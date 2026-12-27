@@ -83,6 +83,8 @@ impl ObjectHost {
             // event_delivery_host.rs
             "GetAttacker",
             "GetCancelledStructure",
+            "GetChangingUnit",
+            "GetChangingUnitPrevOwner",
             "GetConstructedStructure",
             "GetConstructingStructure",
             "GetEventPlayerState",
@@ -95,6 +97,7 @@ impl ObjectHost {
             "GetLevelingUnit",
             "GetManipulatedItem",
             "GetManipulatingUnit",
+            "GetOrderedUnit",
             "GetSellingUnit",
             "GetSoldItem",
             "GetSpellAbilityId",
