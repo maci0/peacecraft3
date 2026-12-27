@@ -138,6 +138,7 @@ mod tests {
 const MODEL_BYTES: u64 = 16 << 20;
 /// Upper bound on one texture file read through the selected resolver.
 const TEXTURE_BYTES: u64 = 16 << 20;
+const MAX_LAYER_VERTICES: usize = 200_000;
 /// A background with all reads and preflight done. It owns its bytes, so its borrows are
 /// valid until it is spawned or dropped.
 pub struct BackgroundPlan {
@@ -147,8 +148,10 @@ pub struct BackgroundPlan {
     pub mdl: pcx_mdl::Mdlx,
     pub model: pcx_gfx::LoadedModel,
     pub runtime: pcx_gfx::mdx_runtime::RuntimePlan,
+    pub layers: Vec<(usize, usize)>,
     pub textures: Vec<pcx_gfx::LoadedTexture>,
     pub interval: [u32; 2],
+    pub non_looping: bool,
     pub opacity: pcx_gfx::mdx_opacity::OpacityPlan,
     pub selection: pcx_gfx::mdx_texture_selection::TextureSelectionPlan,
     pub uv: pcx_gfx::mdx_uv_translation::UvTranslationPlan,
@@ -214,9 +217,13 @@ pub fn prepare_sequence_from_bytes(
         })?),
     };
     let interval = chosen.map_or([0, 0], |first| [first.interval_start, first.interval_end]);
-    let model = pcx_gfx::load_model(&bytes, source).map_err(|e| format!("{source}: {e}"))?;
-    let runtime =
+    let non_looping = chosen.is_some_and(|first| first.non_looping);
+    let mut model = pcx_gfx::load_model(&bytes, source).map_err(|e| format!("{source}: {e}"))?;
+    let mut runtime =
         pcx_gfx::mdx_runtime::RuntimePlan::parse(&bytes).map_err(|e| format!("{source}: {e}"))?;
+    let (_, layers) =
+        crate::campaign_actors::expand_layers(&mut model, &mut runtime, MAX_LAYER_VERTICES)
+            .map_err(|e| format!("{source}: {e}"))?;
     let paths =
         crate::mainmenu_scene::texture_paths(&bytes).map_err(|e| format!("{source}: {e}"))?;
     let textures = crate::mainmenu_scene::load_textures_from_paths(&paths, read_texture)
@@ -233,8 +240,10 @@ pub fn prepare_sequence_from_bytes(
         mdl,
         model,
         runtime,
+        layers,
         textures,
         interval,
+        non_looping,
         opacity,
         selection,
         uv,
@@ -347,7 +356,7 @@ pub fn spawn_backgrounds_on(
                 selection: &plan.selection,
                 uv_translation: &plan.uv,
                 native_cutout_reference: None,
-                material_layers: None,
+                material_layers: Some(&plan.layers),
                 culls_back_faces: false,
             },
             &plan.opacity,
@@ -380,6 +389,7 @@ pub fn spawn_backgrounds_on(
             frame: plan.frame,
             source: plan.source,
             interval: plan.interval,
+            non_looping: plan.non_looping,
             elapsed: std::time::Duration::ZERO,
             model: plan.model,
             runtime: plan.runtime,
@@ -398,12 +408,15 @@ pub fn spawn_backgrounds_on(
 /// Render layer of the score screen's model camera, the glue panel layer.
 pub const SCORE_RENDER_LAYER: usize = 7;
 
-/// Looping frame for a presentation clock inside an authored interval. An empty interval holds
-/// its start.
-pub fn frame_for(interval: [u32; 2], elapsed_ms: u64) -> u32 {
+/// Frame for a presentation clock inside an authored interval, clamping to the end when
+/// `non_looping` is true and wrapping otherwise. An empty interval holds its start.
+pub fn frame_for_mode(interval: [u32; 2], elapsed_ms: u64, non_looping: bool) -> u32 {
     let length = u64::from(interval[1].saturating_sub(interval[0]));
     if length == 0 {
         return interval[0];
+    }
+    if non_looping {
+        return interval[0] + u32::try_from(elapsed_ms.min(length)).unwrap_or(0);
     }
     let offset = elapsed_ms % length;
     // The offset is below `length`, which is a u32 span, so the sum fits in u32.
@@ -417,6 +430,7 @@ pub struct ScoreBackgroundState {
     pub frame: String,
     pub source: String,
     pub interval: [u32; 2],
+    pub non_looping: bool,
     pub elapsed: std::time::Duration,
     pub model: pcx_gfx::LoadedModel,
     pub runtime: pcx_gfx::mdx_runtime::RuntimePlan,
@@ -447,7 +461,7 @@ pub fn animate_backgrounds(
         else {
             continue;
         };
-        let frame = frame_for(state.interval, elapsed_ms);
+        let frame = frame_for_mode(state.interval, elapsed_ms, state.non_looping);
         pose(
             &mut state,
             frame,
@@ -506,6 +520,15 @@ pub fn pose(
             materials,
             visibility,
         );
+        if let Err(e) = crate::mainmenu_scene::apply_geoset_colour(
+            &state.opacity,
+            &state.bound,
+            frame,
+            elapsed_ms,
+            materials,
+        ) {
+            warn_once!("score background {} ({}): {e}", state.frame, state.source);
+        }
         if let Err(e) = crate::mainmenu_scene::apply_texture_selection(
             &state.selection,
             &mut state.textures,
@@ -533,16 +556,25 @@ mod clock_tests {
 
     #[test]
     fn the_presentation_clock_loops_inside_the_authored_interval() {
-        assert_eq!(frame_for([100, 200], 0), 100);
-        assert_eq!(frame_for([100, 200], 150), 150);
-        assert_eq!(frame_for([100, 200], 250), 150);
-        assert_eq!(frame_for([100, 200], 299), 199);
+        assert_eq!(frame_for_mode([100, 200], 0, false), 100);
+        assert_eq!(frame_for_mode([100, 200], 150, false), 150);
+        assert_eq!(frame_for_mode([100, 200], 250, false), 150);
+        assert_eq!(frame_for_mode([100, 200], 299, false), 199);
     }
 
     #[test]
     fn an_empty_interval_holds_its_start() {
-        assert_eq!(frame_for([0, 0], 5000), 0);
-        assert_eq!(frame_for([40, 40], 9), 40);
+        assert_eq!(frame_for_mode([0, 0], 5000, false), 0);
+        assert_eq!(frame_for_mode([40, 40], 9, false), 40);
+    }
+
+    #[test]
+    fn non_looping_sequences_clamp_to_their_end() {
+        assert_eq!(frame_for_mode([100, 200], 0, true), 100);
+        assert_eq!(frame_for_mode([100, 200], 50, true), 150);
+        assert_eq!(frame_for_mode([100, 200], 100, true), 200);
+        assert_eq!(frame_for_mode([100, 200], 999, true), 200);
+        assert_eq!(frame_for_mode([40, 40], 9, true), 40);
     }
 }
 
