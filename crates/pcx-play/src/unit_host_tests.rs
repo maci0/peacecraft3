@@ -4478,5 +4478,110 @@ constant native IsUnitInForce takes unit whichUnit, force whichForce returns boo
     );
 }
 
+#[test]
+fn get_unit_level_reads_unit_balance_level_sentinel_and_guards() {
+    struct LevelCatalog;
+    impl ObjectCatalog for LevelCatalog {
+        fn resolve(&self, rawcode: [u8; 4]) -> Result<Definition, ResolutionProblem> {
+            let level = match &rawcode {
+                b"hfoo" => "2",
+                b"nhem" => "-",
+                _ => {
+                    return Err(ResolutionProblem::MissingRawcode(pcx_objects::fourcc_text(
+                        rawcode,
+                    )));
+                }
+            };
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                *b"ulvl",
+                ObjectField {
+                    metadata: Some(FieldDef {
+                        fourcc: *b"ulvl",
+                        from: SlkId::UnitMetaData,
+                        field: "level".into(),
+                        slk: "UnitBalance".into(),
+                        index: -1,
+                        declared: "int".into(),
+                        kind: FieldKind::Int,
+                        category: "stats".into(),
+                        source: FieldSource::Column {
+                            slk: SlkId::UnitBalance,
+                            column: "level".into(),
+                        },
+                        measured: true,
+                    }),
+                    value: Ok(FieldValue::Cell(level.into())),
+                },
+            );
+            Ok(definition(
+                rawcode,
+                pcx_objects::fourcc_text(rawcode),
+                ObjectKind::Unit,
+                fields,
+            ))
+        }
+    }
+    let common = script_common_with(
+        "widget",
+        true,
+        "\n\
+native RemoveUnit takes unit u returns nothing\n\
+constant native GetUnitLevel takes unit whichUnit returns integer\n",
+    );
+    let ctx = context(300, &common, "// unit level", "unit-catalog");
+    let shared: Arc<dyn ObjectCatalog + Send + Sync> = Arc::new(LevelCatalog);
+    let mut host = object(&ctx, 32)
+        .with_players(Arc::clone(&ctx), slots_rule(301, -3, 9), budget())
+        .unwrap()
+        .with_unit_catalog(shared, source(), limits(2))
+        .unwrap();
+    let p0 = host.native("Player", &[Value::Int(0)]).unwrap();
+    let footman = host
+        .native(
+            "CreateUnit",
+            &[
+                p0.clone(),
+                Value::Int(i32::from_be_bytes(*b"hfoo")),
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap();
+    let sentinel = host
+        .native(
+            "CreateUnit",
+            &[
+                p0.clone(),
+                Value::Int(i32::from_be_bytes(*b"nhem")),
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        host.native("GetUnitLevel", std::slice::from_ref(&footman))
+            .unwrap(),
+        Value::Int(2)
+    );
+    assert_eq!(
+        host.native("GetUnitLevel", &[sentinel]).unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        host.native("GetUnitLevel", &[Value::Null]).unwrap(),
+        Value::Int(0)
+    );
+    assert!(host.native("GetUnitLevel", &[p0]).is_err());
+    host.native("RemoveUnit", std::slice::from_ref(&footman))
+        .unwrap();
+    assert_eq!(
+        host.native("GetUnitLevel", &[footman]).unwrap(),
+        Value::Int(0)
+    );
+}
+
 #[path = "group_membership_lifecycle_tests.rs"]
 mod group_membership_lifecycle;

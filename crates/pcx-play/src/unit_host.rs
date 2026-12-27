@@ -63,6 +63,7 @@ const SET_INVULNERABLE: &str = "SetUnitInvulnerable";
 const GET_INVULNERABLE: &str = "BlzIsUnitInvulnerable";
 const SET_STATE: &str = "SetUnitState";
 const UNIT_OWNED_BY_PLAYER: &str = "IsUnitOwnedByPlayer";
+const UNIT_LEVEL: &str = "GetUnitLevel";
 /// Natives that read the player's count manager with a `(player, includeIncomplete)` signature.
 const PLAYER_COUNT_NATIVES: [&str; 2] = ["GetPlayerStructureCount", "GetPlayerUnitCount"];
 const CONVERT_STATE: &str = "ConvertUnitState";
@@ -1455,6 +1456,9 @@ impl ObjectHost {
         if name == UNIT_OWNED_BY_PLAYER && self.inner.program.natives().get(name).is_some() {
             return Some(self.is_unit_owned_by_player(args));
         }
+        if name == UNIT_LEVEL && self.inner.program.natives().get(name).is_some() {
+            return Some(self.unit_level(args));
+        }
         if name == "GetUnitRace"
             && self.inner.program.natives().get(name).is_some()
             && self
@@ -1714,6 +1718,68 @@ impl ObjectHost {
         self.player_settings(player)
             .map_err(|e| self.inner.error(UNIT_OWNED_BY_PLAYER, e.failure))?;
         Ok(Value::Bool(owner == player))
+    }
+
+    /// `GetUnitLevel` (`0x4974d0`): null or removed unit yields `0`; heroes return
+    /// their current hero level; non-hero units read `UnitBalance.slk` `level` (with
+    /// the authored `"-"` sentinel yielding `0`). Foreign handle families are refused.
+    fn unit_level(&self, args: &[Value]) -> Result<Value, Error> {
+        Self::contract(
+            &self.inner,
+            UNIT_LEVEL,
+            &["unit"],
+            "integer",
+            true,
+            Some("unit"),
+        )?;
+        let natives = self.inner.program.natives();
+        if natives.get(UNIT_LEVEL).map(|n| &n.source)
+            != natives.get("CreateUnit").map(|n| &n.source)
+        {
+            return Err(self.inner.error(UNIT_LEVEL, Failure::Source));
+        }
+        let record = match args {
+            [Value::Null] => return Ok(Value::Int(0)),
+            [Value::Handle(unit)] => match self
+                .inner
+                .entry(*unit)
+                .map_err(|e| self.inner.error(UNIT_LEVEL, e.failure))?
+            {
+                Entry::Unit { record } => record,
+                Entry::RemovedUnit { .. } => return Ok(Value::Int(0)),
+                _ => return Err(self.inner.error(UNIT_LEVEL, Failure::WrongFamily)),
+            },
+            _ => {
+                return Err(self.inner.error(
+                    UNIT_LEVEL,
+                    Failure::UnitState("arguments do not match the unit native declaration"),
+                ));
+            }
+        };
+        if let Some(hero) = record.abilities.as_ref().and_then(|a| a.hero.as_ref()) {
+            return Ok(Value::Int(hero.level));
+        }
+        let field = super::combat::column(&record.definition, SlkId::UnitBalance, "level")
+            .map_err(|e| self.inner.error(UNIT_LEVEL, Failure::UnitActivity(e)))?
+            .ok_or_else(|| {
+                self.inner
+                    .error(UNIT_LEVEL, Failure::UnitState("UnitBalance/level absent"))
+            })?;
+        if matches!(field, FieldValue::Cell(text) if text.trim() == "-") {
+            return Ok(Value::Int(0));
+        }
+        let level = super::combat::number(field, "level")
+            .map_err(|e| self.inner.error(UNIT_LEVEL, Failure::UnitActivity(e)))?
+            .ok_or_else(|| {
+                self.inner
+                    .error(UNIT_LEVEL, Failure::UnitState("UnitBalance/level empty"))
+            })?;
+        if !level.is_finite() || level < 0.0 || level.fract() != 0.0 || level >= i32::MAX as f32 {
+            return Err(self
+                .inner
+                .error(UNIT_LEVEL, Failure::UnitState("invalid UnitBalance/level")));
+        }
+        Ok(Value::Int(level as i32))
     }
 
     /// `UnitData.slk` `points` column (`0x4979a0` -> `0x698ff0`).

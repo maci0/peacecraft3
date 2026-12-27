@@ -31,6 +31,7 @@ constant native IsUnitSelected takes unit u, player p returns boolean
 type effect extends agent
 native AddSpecialEffectTarget takes string model, widget w, string point returns effect
 native AddSpecialEffectLoc takes string modelName, location where returns effect
+native AddSpecialEffect takes string modelName, real x, real y returns effect
 native DestroyEffect takes effect e returns nothing
 constant native GetEnteringUnit takes nothing returns unit
 constant native GetLeavingUnit takes nothing returns unit
@@ -736,6 +737,49 @@ fn point_effects_copy_the_location_and_end_when_destroyed() {
     h.native("RemoveLocation", &[Value::Handle(location)])
         .unwrap();
     assert!(add(h, "m").is_err());
+    // AddSpecialEffect(modelName, x, y) creates a live point effect without a location handle.
+    let xy_effect = h
+        .native(
+            "AddSpecialEffect",
+            &[
+                Value::Str("Models\\Pulse.mdl".into()),
+                Value::Real(-42.5),
+                Value::Real(18.25),
+            ],
+        )
+        .unwrap();
+    let xy_id = match xy_effect {
+        Value::Handle(id) => id,
+        _ => panic!("effect"),
+    };
+    assert_eq!(
+        h.point_effects().collect::<Vec<_>>(),
+        [(xy_id, "Models\\Pulse.mdl", [-42.5, 18.25])]
+    );
+    assert!(
+        h.native(
+            "AddSpecialEffect",
+            &[
+                Value::Str("Models\\Pulse.mdl".into()),
+                Value::Real(f32::NAN),
+                Value::Real(0.0),
+            ],
+        )
+        .is_err()
+    );
+    assert!(
+        h.native(
+            "AddSpecialEffect",
+            &[
+                Value::Str("Models\\Pulse.mdl".into()),
+                Value::Real(0.0),
+                Value::Real(f32::INFINITY),
+            ],
+        )
+        .is_err()
+    );
+    h.native("DestroyEffect", &[xy_effect]).unwrap();
+    assert_eq!(h.point_effects().count(), 0);
 }
 
 #[test]

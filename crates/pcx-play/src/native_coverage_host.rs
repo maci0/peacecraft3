@@ -84,6 +84,8 @@ impl ObjectHost {
             "GetClickedDialog",
             // doodad_host.rs
             "SetDoodadAnimationRect",
+            // effect_host.rs
+            "AddSpecialEffect",
             // environment_host.rs
             "ResetTerrainFog",
             "SetSkyModel",
@@ -390,6 +392,7 @@ impl ObjectHost {
             "GetFoodUsed",
             "GetPlayerStructureCount",
             "GetPlayerUnitCount",
+            "GetUnitLevel",
             "GetUnitName",
             "GetUnitPointValue",
             "GetUnitRace",

@@ -6,6 +6,7 @@ use pcx_script::{HandleId, Value};
 const ADD: &str = "AddSpecialEffectTarget";
 const DESTROY: &str = "DestroyEffect";
 const ADD_AT: &str = "AddSpecialEffectLoc";
+const ADD_XY: &str = "AddSpecialEffect";
 
 /// One live effect as executed: authored model string and attach point, verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +18,8 @@ pub struct UnitEffect<'a> {
 
 impl ObjectHost {
     /// Requires the unit catalog; the natives must share its declaration source.
-    /// `AddSpecialEffectLoc` is admitted when declared and needs the location arena.
+    /// `AddSpecialEffect` and `AddSpecialEffectLoc` are admitted when declared;
+    /// `AddSpecialEffectLoc` also needs the location arena.
     pub fn with_unit_effects(mut self) -> Result<Self, Error> {
         let source = self
             .units
@@ -38,6 +40,19 @@ impl ObjectHost {
             Self::contract(&self.inner, name, args, result, false, Some("effect"))?;
             if self.inner.program.natives().get(name).map(|n| &n.source) != Some(&source) {
                 return Err(self.inner.error(name, Failure::Source));
+            }
+        }
+        if let Some(native) = self.inner.program.natives().get(ADD_XY) {
+            Self::contract(
+                &self.inner,
+                ADD_XY,
+                &["string", "real", "real"],
+                "effect",
+                false,
+                Some("effect"),
+            )?;
+            if native.source != source {
+                return Err(self.inner.error(ADD_XY, Failure::Source));
             }
         }
         if let Some(native) = self.inner.program.natives().get(ADD_AT) {
@@ -180,13 +195,37 @@ impl ObjectHost {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, Error>> {
-        if !self.effects || !matches!(name, ADD | ADD_AT | DESTROY) {
+        if !self.effects || !matches!(name, ADD | ADD_AT | ADD_XY | DESTROY) {
             return None;
         }
-        if name == ADD_AT && self.inner.program.natives().get(ADD_AT).is_none() {
+        if matches!(name, ADD_AT | ADD_XY) && self.inner.program.natives().get(name).is_none() {
             return None;
         }
         Some((|| match (name, args) {
+            (ADD_XY, [Value::Str(model), Value::Real(x), Value::Real(y)]) => {
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(self.inner.error(
+                        name,
+                        Failure::UnitState("effect coordinates must be finite"),
+                    ));
+                }
+                let model = model.as_utf8().map_err(|e| {
+                    self.inner.error(
+                        name,
+                        Failure::ScriptString(format!("effect model is not UTF-8: {e}")),
+                    )
+                })?;
+                self.inner
+                    .allocate(
+                        Entry::PointEffect {
+                            model: model.to_owned(),
+                            point: [*x, *y],
+                            live: true,
+                        },
+                        name,
+                    )
+                    .map(Value::Handle)
+            }
             (ADD_AT, [Value::Str(model), location]) => {
                 let point = self.location_point(location, name)?;
                 let model = model.as_utf8().map_err(|e| {
