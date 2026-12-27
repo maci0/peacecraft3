@@ -376,6 +376,7 @@ fn capture_pointer_press(
 #[derive(SystemParam)]
 struct RenderAssets<'w> {
     launcher: Option<Res<'w, crate::launch_gui::Launcher>>,
+    loading: Option<Res<'w, peacecraft3::campaign_loading::CampaignLoading>>,
     fonts: ResMut<'w, Assets<Font>>,
     images: ResMut<'w, Assets<Image>>,
     materials: ResMut<'w, Assets<BackdropImage>>,
@@ -393,6 +394,7 @@ fn project(
 ) {
     let RenderAssets {
         launcher,
+        loading,
         mut fonts,
         mut images,
         mut materials,
@@ -546,12 +548,17 @@ fn project(
             return;
         }
     };
-    let quests: Vec<_> = board
-        .quests
-        .iter()
-        .filter(|q| q.enabled && q.discovered)
-        .collect();
-    let signature = format!("{quests:?}");
+    let quests: Vec<_> = board.quests.iter().filter(|q| q.enabled).collect();
+    let chapter_header = loading
+        .as_deref()
+        .and_then(peacecraft3::campaign_loading::CampaignLoading::request)
+        .and_then(|request| match &request.kind {
+            peacecraft3::campaign_loading::LoadingKind::Campaign { text, .. } => {
+                Some((text.title.clone(), text.subtitle.clone()))
+            }
+            peacecraft3::campaign_loading::LoadingKind::Melee(_) => None,
+        });
+    let signature = format!("{quests:?}|{chapter_header:?}");
     if state.log.is_some() && state.signature == signature {
         return;
     }
@@ -559,12 +566,33 @@ fn project(
     let Some(source) = state.assets.as_mut() else {
         return;
     };
+    if let Some(bindings) = requests.bindings.as_ref()
+        && let Some(reader) = sources.for_receipts(&bindings.receipts)
+    {
+        for quest in &quests {
+            let Some(icon_path) = quest.icon_path.filter(|p| !p.is_empty()) else {
+                continue;
+            };
+            let key = (icon_path.to_string(), false);
+            if source.backdrop_images.contains_key(&key) {
+                continue;
+            }
+            if let Ok(bytes) = read(&reader, icon_path, 4 << 20, &mut source.receipts)
+                && let Ok(decoded) = pcx_gfx::load_image_bounded(&bytes, icon_path, 16 << 20)
+            {
+                let mut image = crate::menu_composition::image(&decoded);
+                image.sampler = bevy::image::ImageSampler::Descriptor(image_sampler(false));
+                source.backdrop_images.insert(key, images.add(image));
+            }
+        }
+    }
     let previous_materials = std::mem::take(&mut source.materials);
     let candidate = quest_log(
         &mut commands,
         source,
         &quests,
         selected,
+        chapter_header.as_ref(),
         &images,
         &mut materials,
     );
@@ -717,6 +745,11 @@ fn load(
             font_styles.push(upper_text(&fdf, button.frame(), property)?.0);
         }
     }
+    for name in ["QuestTitleValue", "QuestSubtitleValue"] {
+        if fdf.frame(name).is_some() {
+            font_styles.push(name.into());
+        }
+    }
     font_styles.push(
         fdf.string("QuestAcceptButton", "ButtonText")
             .ok_or("missing quest accept text")?,
@@ -839,6 +872,7 @@ fn load(
         "QUESTACCEPT",
         "QUESTCOMPLETED",
         "QUESTFAILED",
+        "UNDISCOVERED_QUEST",
     ] {
         let value = menu_text::global_string(&globals, key)
             .ok_or_else(|| format!("missing global string {key}"))?;
@@ -1037,6 +1071,7 @@ fn upper_button_art(
     })
 }
 fn show_button_states(
+    state: Res<UpperControls>,
     mut buttons: Query<(
         &UpperButtonArt,
         Has<bevy::ui::Pressed>,
@@ -1046,7 +1081,9 @@ fn show_button_states(
     mut labels: Query<(&UpperButtonLabel, &mut Node)>,
     mut roots: Query<(&UpperTextMetrics, &mut crate::hud_render::SourceTextBox)>,
 ) {
+    let modal = state.open || state.messages_open;
     for (art, pressed, disabled, mut image) in &mut buttons {
+        let disabled = disabled || modal;
         let rect = if disabled {
             art.disabled
         } else if pressed {
@@ -1062,6 +1099,7 @@ fn show_button_states(
         let Ok((art, pressed, disabled, _)) = buttons.get(label.0) else {
             continue;
         };
+        let disabled = disabled || modal;
         let offset = if pressed && !disabled {
             art.text_offset
         } else {
@@ -1077,6 +1115,7 @@ fn show_button_states(
         let Ok((art, pressed, disabled, _)) = buttons.get(binding.owner) else {
             continue;
         };
+        let disabled = disabled || modal;
         let point = binding.point
             + if pressed && !disabled {
                 art.source_text_offset
@@ -1089,6 +1128,7 @@ fn show_button_states(
     }
 }
 fn show_hover(
+    state: Res<UpperControls>,
     buttons: Query<
         (&bevy::picking::hover::Hovered, Has<InteractionDisabled>),
         With<UpperButtonArt>,
@@ -1096,10 +1136,12 @@ fn show_hover(
     mut layers: Query<(&UpperButtonHover, &mut Visibility), Without<UpperButtonTextState>>,
     mut labels: Query<(&UpperButtonLabel, &UpperButtonTextState, &mut Visibility)>,
 ) {
+    let modal = state.open || state.messages_open;
     for (owner, mut visibility) in &mut layers {
-        let active = buttons
-            .get(owner.0)
-            .is_ok_and(|(hover, disabled)| hover.get() && !disabled);
+        let active = !modal
+            && buttons
+                .get(owner.0)
+                .is_ok_and(|(hover, disabled)| hover.get() && !disabled);
         *visibility = if active {
             Visibility::Inherited
         } else {
@@ -1110,7 +1152,7 @@ fn show_hover(
         let active = buttons
             .get(owner.0)
             .map(|(hover, disabled)| {
-                if disabled {
+                if disabled || modal {
                     UpperButtonTextState::Disabled
                 } else if hover.get() {
                     UpperButtonTextState::Highlight
@@ -1440,10 +1482,14 @@ fn quest_log(
     source: &mut Source,
     quests: &[&quest_view::QuestProjection<'_>],
     selected: Option<pcx_script::HandleId>,
+    chapter_header: Option<&(String, String)>,
     images: &Assets<Image>,
     materials: &mut Assets<BackdropImage>,
 ) -> Result<Entity, String> {
     for quest in quests {
+        if !quest.discovered {
+            continue;
+        }
         for text in quest
             .title
             .into_iter()
@@ -1461,6 +1507,24 @@ fn quest_log(
         .fdf
         .height("QuestDialog")
         .map_err(|e| e.to_string())?;
+    // Full-screen modal dimming scrim behind the centered dialog (recreation
+    // choice pending native trace of QuestDialog backdrop dimming).
+    let scrim = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(0.),
+                top: Val::Percent(0.),
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0., 0., 0., 0.5)),
+            GlobalZIndex(20),
+            CampaignControlsRoot,
+            peacecraft3::campaign_presentation::CampaignHud,
+        ))
+        .id();
     let root = commands
         .spawn((
             Node {
@@ -1472,9 +1536,7 @@ fn quest_log(
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
-            GlobalZIndex(20),
-            CampaignControlsRoot,
-            peacecraft3::campaign_presentation::CampaignHud,
+            ChildOf(scrim),
         ))
         .id();
     let backdrop = source.backdrop.clone();
@@ -1495,6 +1557,32 @@ fn quest_log(
         height: Val::Percent(r.height / height * 100.),
         ..default()
     };
+    if let Some((chapter_title, chapter_subtitle)) = chapter_header {
+        for (frame, value) in [
+            ("QuestTitleValue", chapter_title.as_str()),
+            ("QuestSubtitleValue", chapter_subtitle.as_str()),
+        ] {
+            if value.is_empty() {
+                continue;
+            }
+            if let Ok(rect) = source.fdf.rect(frame, (width, height)) {
+                let mut node = place(rect);
+                node.justify_content = JustifyContent::Center;
+                node.align_items = AlignItems::Center;
+                let parent = commands.spawn((node, Pickable::IGNORE)).id();
+                commands.entity(root).add_child(parent);
+                label(commands, parent, value.into(), source, frame)?;
+            }
+        }
+    }
+    let row_backdrop = glue_menu::backdrop(&source.fdf, "QuestListItemButton")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            glue_menu::backdrop(&source.fdf, "QuestListItem")
+                .ok()
+                .flatten()
+        });
     for (required, heading, container) in [
         (true, "QuestMainTitle", "QuestMainContainer"),
         (false, "QuestOptionalTitle", "QuestOptionalContainer"),
@@ -1523,32 +1611,122 @@ fn quest_log(
             .fdf
             .height("QuestListItem")
             .map_err(|e| e.to_string())?;
+        let icon_side = source
+            .fdf
+            .height("QuestListItemIconContainer")
+            .ok()
+            .filter(|h| h.is_finite() && *h > 0.)
+            .unwrap_or(row);
         for quest in quests.iter().filter(|q| q.required == required) {
-            let item = commands
-                .spawn((
-                    UiButton,
-                    Action::Select(quest.id),
-                    Node {
-                        width: Val::Percent(100.),
-                        min_height: Val::Vh(row / crate::mainmenu::FRAME_H * 100.),
-                        flex_direction: FlexDirection::Column,
-                        flex_shrink: 0.,
-                        ..default()
-                    },
-                ))
-                .id();
-            commands.entity(parent).add_child(item);
-            if let Some(title) = quest.title {
-                label(commands, item, title.into(), source, "QuestListItemTitle")?;
+            let mut item_cmd = commands.spawn((
+                UiButton,
+                Node {
+                    width: Val::Percent(100.),
+                    min_height: Val::Vh(row / crate::mainmenu::FRAME_H * 100.),
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Vw(0.006 / crate::mainmenu::FRAME_W * 100.),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+            ));
+            if quest.discovered {
+                item_cmd.insert(Action::Select(quest.id));
+            } else {
+                item_cmd.insert(InteractionDisabled);
             }
-            if let Some(key) = row_status_key(quest.completed, quest.failed) {
-                label(
+            let item = item_cmd.id();
+            commands.entity(parent).add_child(item);
+            if let Some(ref art) = row_backdrop {
+                paint_backdrop(
                     commands,
                     item,
-                    global(source, key)?,
                     source,
-                    "QuestListItemComplete",
+                    art,
+                    Vec2::new(rect.width, row),
+                    images,
+                    materials,
                 )?;
+            } else {
+                let border_art = source.details_backdrop.clone();
+                paint_backdrop(
+                    commands,
+                    item,
+                    source,
+                    &border_art,
+                    Vec2::new(rect.width, row),
+                    images,
+                    materials,
+                )?;
+            }
+            let icon_box = commands
+                .spawn((
+                    Node {
+                        width: Val::Vh(icon_side / crate::mainmenu::FRAME_H * 100.),
+                        height: Val::Vh(icon_side / crate::mainmenu::FRAME_H * 100.),
+                        flex_shrink: 0.,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                    ChildOf(item),
+                ))
+                .id();
+            if let Some(handle) = quest
+                .discovered
+                .then_some(quest.icon_path)
+                .flatten()
+                .and_then(|path| source.backdrop_images.get(&(path.to_string(), false)))
+                .cloned()
+            {
+                commands.spawn((
+                    Node {
+                        width: Val::Percent(100.),
+                        height: Val::Percent(100.),
+                        ..default()
+                    },
+                    ImageNode::new(handle).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
+                    Pickable::IGNORE,
+                    ChildOf(icon_box),
+                ));
+            } else if !quest.discovered {
+                label(commands, icon_box, "?".into(), source, "QuestListItemTitle")?;
+            }
+            let text_col = commands
+                .spawn((
+                    Node {
+                        flex_grow: 1.,
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                    ChildOf(item),
+                ))
+                .id();
+            if quest.discovered {
+                if let Some(title) = quest.title {
+                    label(
+                        commands,
+                        text_col,
+                        title.into(),
+                        source,
+                        "QuestListItemTitle",
+                    )?;
+                }
+                if let Some(key) = row_status_key(quest.completed, quest.failed) {
+                    label(
+                        commands,
+                        text_col,
+                        global(source, key)?,
+                        source,
+                        "QuestListItemComplete",
+                    )?;
+                }
+            } else {
+                let text = global(source, "UNDISCOVERED_QUEST")?;
+                label(commands, text_col, text, source, "QuestListItemTitle")?;
             }
         }
     }
@@ -1572,8 +1750,8 @@ fn quest_log(
     )?;
     if let Some(quest) = quests
         .iter()
-        .find(|q| Some(q.id) == selected)
-        .or_else(|| quests.first())
+        .find(|q| q.discovered && Some(q.id) == selected)
+        .or_else(|| quests.iter().find(|q| q.discovered))
     {
         if let Some(title) = quest.title {
             let title_rect = source
@@ -1600,42 +1778,82 @@ fn quest_log(
             .fdf
             .rect("QuestItemListContainer", (width, height))
             .map_err(|e| e.to_string())?;
-        let mut node = place(item_rect);
-        node.flex_direction = FlexDirection::Column;
-        node.overflow = Overflow::scroll_y();
-        let items = commands
-            .spawn((node, QuestScrollArea, Name::new("QuestItemListContainer")))
+        let display_rect = source
+            .fdf
+            .rect("QuestDisplay", (width, height))
+            .map_err(|e| e.to_string())?;
+        let (inset, line_height) = text_area(&source.fdf, "QuestDisplay")?;
+        if display_rect.width <= 2. * inset || display_rect.height <= 2. * inset {
+            return Err("QuestDisplay: inset consumes text area".into());
+        }
+        // Keep requirements and description inside one vertical flow spanning
+        // the authored details region so long requirement lists never overlap
+        // the description text.
+        let top = item_rect.top().max(display_rect.top());
+        let bottom = item_rect.bottom.min(display_rect.bottom);
+        let left = item_rect.left.min(display_rect.left);
+        let right = (item_rect.left + item_rect.width).max(display_rect.left + display_rect.width);
+        let mut flow_node = place(crate::fdf::Rect {
+            left,
+            bottom,
+            width: right - left,
+            height: (top - bottom).max(0.),
+        });
+        flow_node.flex_direction = FlexDirection::Column;
+        flow_node.overflow = Overflow::scroll_y();
+        flow_node.padding = UiRect::all(Val::Vh(inset / crate::mainmenu::FRAME_H * 100.));
+        let flow = commands
+            .spawn((flow_node, QuestScrollArea, Name::new("QuestDetailsContent")))
             .id();
-        commands.entity(root).add_child(items);
+        commands.entity(root).add_child(flow);
+        let items = commands
+            .spawn((
+                Node {
+                    width: Val::Percent(100.),
+                    flex_direction: FlexDirection::Column,
+                    flex_shrink: 0.,
+                    ..default()
+                },
+                Name::new("QuestItemListContainer"),
+                Pickable::IGNORE,
+                ChildOf(flow),
+            ))
+            .id();
+        let mut has_items = false;
         for item in &quest.items {
             if let Some(description) = item.description {
+                has_items = true;
                 let text = if item.completed {
                     format!(
-                        "{description}{COMPLETED_OPEN}{}{COMPLETED_CLOSE}",
+                        "- {description}{COMPLETED_OPEN}{}{COMPLETED_CLOSE}",
                         global(source, "QUESTCOMPLETED")?
                     )
                 } else {
-                    description.into()
+                    format!("- {description}")
                 };
                 label(commands, items, text, source, "QuestItemListItemTitle")?;
             }
         }
         if let Some(description) = quest.description {
-            let rect = source
-                .fdf
-                .rect("QuestDisplay", (width, height))
-                .map_err(|e| e.to_string())?;
-            let (inset, line_height) = text_area(&source.fdf, "QuestDisplay")?;
-            if rect.width <= 2. * inset || rect.height <= 2. * inset {
-                return Err("QuestDisplay: inset consumes text area".into());
-            }
-            let mut node = place(rect);
-            node.padding = UiRect::all(Val::Vh(inset / crate::mainmenu::FRAME_H * 100.));
-            node.overflow = Overflow::scroll_y();
+            let display_font = menu_text::render_style(&source.fdf, "QuestDisplay")?;
+            let gap = if has_items {
+                display_font.height * line_height
+            } else {
+                0.
+            };
             let display = commands
-                .spawn((node, QuestScrollArea, Name::new("QuestDisplay")))
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.),
+                        margin: UiRect::top(Val::Vh(gap / crate::mainmenu::FRAME_H * 100.)),
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                    Name::new("QuestDisplay"),
+                    Pickable::IGNORE,
+                    ChildOf(flow),
+                ))
                 .id();
-            commands.entity(root).add_child(display);
             let text = label(
                 commands,
                 display,
@@ -1665,7 +1883,7 @@ fn quest_log(
         images,
         materials,
     )?;
-    Ok(root)
+    Ok(scrim)
 }
 /// A modal dialog's authored button: state art, hover glow and label, bound to
 /// `action`. `view` is the dialog's size in frame units.
