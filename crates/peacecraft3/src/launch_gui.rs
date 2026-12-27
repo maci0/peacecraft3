@@ -2832,8 +2832,71 @@ fn build_control_layer(
                     .collect();
                 let order = crate::menu_screens::focus_order(fdf, &visible);
                 let options_ok = options_ok_enabled(navigation.screen);
+                let version_label = (navigation.screen == crate::menu_screens::Screen::Main)
+                    .then(|| {
+                        let install = selected_install(&launcher);
+                        let version =
+                            crate::menu_lighting::client_version_string(install.as_deref()).ok()?;
+                        let style =
+                            crate::menu_text::render_style(fdf, "StandardValueTextTemplate")
+                                .ok()?;
+                        let skin_bytes = crate::mainmenu::art_bytes(
+                            install.as_deref(),
+                            crate::mainmenu::SKIN_TABLE,
+                        )?;
+                        let skin = std::str::from_utf8(&skin_bytes).ok()?;
+                        let binding = crate::mainmenu::menu_font_file(skin, &style.font).ok()?;
+                        let served = crate::mainmenu::served_font_name(&binding.file)?;
+                        let font_bytes = crate::mainmenu::art_bytes_named(
+                            install.as_deref(),
+                            &binding.file,
+                            &served,
+                        )?;
+                        Some((version, style, font_bytes))
+                    })
+                    .flatten();
                 commands.queue(move |world: &mut World| {
                     configure_spawned_controls(world, root, &order, options_ok);
+                    if let Some((version, style, font_bytes)) = version_label {
+                        let face = world
+                            .resource_mut::<Assets<Font>>()
+                            .add(Font::from_bytes(font_bytes));
+                        // Native 0x55a0f3..0x55a190 anchors bottom-right version text
+                        // to MainMenuFrame BOTTOMRIGHT at (-0.013, 0.0) in 0.8 x 0.6 space.
+                        let child = world
+                            .spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    right: Val::Percent(0.013 / crate::mainmenu::FRAME_W * 100.0),
+                                    bottom: Val::Percent(0.0),
+                                    ..default()
+                                },
+                                Text::new(version),
+                                TextFont {
+                                    font: bevy::text::FontSource::Handle(face),
+                                    font_size: bevy::text::FontSize::Vh(
+                                        style.height / crate::mainmenu::FRAME_H * 100.0,
+                                    ),
+                                    ..default()
+                                },
+                                TextColor(crate::menu_composition::colour(style.colour)),
+                                TextLayout::new(
+                                    bevy::text::Justify::Right,
+                                    bevy::text::LineBreak::NoWrap,
+                                ),
+                                TextShadow {
+                                    offset: Vec2::ZERO,
+                                    color: crate::menu_composition::colour(style.shadow_colour),
+                                },
+                                crate::glue_menu::FrameShadow(Vec2::from(style.shadow_offset)),
+                                bevy::text::FontHinting::Disabled,
+                                bevy::text::LineHeight::RelativeToFont(1.0),
+                                Pickable::IGNORE,
+                                Name::new("MainMenuVersionText"),
+                            ))
+                            .id();
+                        world.entity_mut(root).add_child(child);
+                    }
                 });
             }
         }

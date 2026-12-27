@@ -1395,10 +1395,18 @@ fn build_campaign_panel(
         .and_then(|art| art.inset)
         .unwrap_or(0.0);
     let inner_width_pct = button_inner_width_pct(button_w, inset)?;
+    // Native CMainMenu/CCampaignMenu (0x557f29..0x55814d) creates
+    // CampaignListBox with size (0.28, 0.375) anchored RIGHT to CampaignMenu
+    // RIGHT at offset (-0.010, +0.0125) in 0.8 x 0.6 UI space.
+    const CAMPAIGN_LIST_WIDTH: f32 = 0.28;
+    const CAMPAIGN_LIST_HEIGHT: f32 = 0.375;
+    const CAMPAIGN_LIST_RIGHT_OFFSET: f32 = -0.010;
+    const CAMPAIGN_LIST_CENTER_Y_OFFSET: f32 = 0.0125;
     let gap = button_h * 0.25;
-    let campaign_left = crate::mainmenu::FRAME_W * 0.04;
-    let mission_left = crate::mainmenu::FRAME_W * 0.45;
-    let top_start = crate::mainmenu::FRAME_H * 0.30;
+    let campaign_left = crate::mainmenu::FRAME_W + CAMPAIGN_LIST_RIGHT_OFFSET - CAMPAIGN_LIST_WIDTH;
+    let mission_left = (campaign_left - button_w - gap).max(crate::mainmenu::FRAME_W * 0.04);
+    let top_start =
+        crate::mainmenu::FRAME_H * 0.5 - CAMPAIGN_LIST_CENTER_Y_OFFSET - CAMPAIGN_LIST_HEIGHT * 0.5;
     let row = |index: usize, left: f32| crate::fdf::Rect {
         left,
         bottom: crate::mainmenu::FRAME_H

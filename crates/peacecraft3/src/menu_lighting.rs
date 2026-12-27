@@ -6,6 +6,130 @@ use pcx_play::menu_lighting::Parameters;
 // Local parsing/work ceiling, independent of original record measurements.
 const MAX_LIGHT_BYTES: usize = 1024 * 1024;
 
+pub(crate) fn client_version_string(install: Option<&std::path::Path>) -> Result<String, String> {
+    with_client_image(install, |source, bytes| {
+        let [a, b, c, d] =
+            pe_file_version_quad(bytes).map_err(|e| format!("{source}: version info: {e}"))?;
+        Ok(format!("{a}.{b}.{c}.{d}"))
+    })
+}
+
+/// Parses `VS_FIXEDFILEINFO` `dwFileVersionMS`/`dwFileVersionLS` from the PE
+/// `RT_RESOURCE` -> `RT_VERSION` (16) tree. Pure std, bounded slice checks.
+fn pe_file_version_quad(bytes: &[u8]) -> Result<[u16; 4], &'static str> {
+    const RT_VERSION: u32 = 16;
+    const VS_FFI_SIGNATURE: u32 = 0xFEEF_04BD;
+    let u16_at = |at: usize| -> Result<u16, &'static str> {
+        let end = at.checked_add(2).ok_or("offset overflow")?;
+        let slice = bytes.get(at..end).ok_or("truncated u16")?;
+        Ok(u16::from_le_bytes([slice[0], slice[1]]))
+    };
+    let u32_at = |at: usize| -> Result<u32, &'static str> {
+        let end = at.checked_add(4).ok_or("offset overflow")?;
+        let slice = bytes.get(at..end).ok_or("truncated u32")?;
+        Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    };
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return Err("not a PE image");
+    }
+    let pe = u32_at(0x3c)? as usize;
+    if pe
+        .checked_add(24)
+        .is_none_or(|end| end > bytes.len() || &bytes[pe..pe + 4] != b"PE\0\0")
+    {
+        return Err("missing PE signature");
+    }
+    let nsec = usize::from(u16_at(pe + 6)?);
+    let opt_size = usize::from(u16_at(pe + 20)?);
+    let opt = pe + 24;
+    let opt_magic = u16_at(opt)?;
+    let dd = match opt_magic {
+        0x10b => opt + 96,
+        0x20b => opt + 112,
+        _ => return Err("unsupported PE optional header"),
+    };
+    // Data directory 2 is IMAGE_DIRECTORY_ENTRY_RESOURCE.
+    let res_rva = u32_at(dd + 2 * 8)?;
+    let res_size = u32_at(dd + 2 * 8 + 4)?;
+    if res_rva == 0 || res_size == 0 {
+        return Err("no resource directory");
+    }
+    let secs = opt.checked_add(opt_size).ok_or("section table overflow")?;
+    let rva_to_off = |rva: u32| -> Result<usize, &'static str> {
+        for i in 0..nsec {
+            let b = secs.checked_add(i * 40).ok_or("section offset overflow")?;
+            let (vs, va, rs, raw) = (
+                u32_at(b + 8)?,
+                u32_at(b + 12)?,
+                u32_at(b + 16)?,
+                u32_at(b + 20)?,
+            );
+            let span = vs.max(rs);
+            if va != 0 && rva >= va && rva < va.saturating_add(span) {
+                return Ok((u64::from(raw) + u64::from(rva - va)) as usize);
+            }
+        }
+        Err("unmapped RVA")
+    };
+    let res_base = rva_to_off(res_rva)?;
+    let child_entry = |dir_off: usize, want_id: Option<u32>| -> Result<(u32, bool), &'static str> {
+        let named = usize::from(u16_at(dir_off + 12)?);
+        let id_count = usize::from(u16_at(dir_off + 14)?);
+        let total = named
+            .checked_add(id_count)
+            .ok_or("resource count overflow")?;
+        for idx in 0..total {
+            let entry = dir_off
+                .checked_add(16 + idx * 8)
+                .ok_or("resource entry overflow")?;
+            let name_or_id = u32_at(entry)?;
+            let data_off = u32_at(entry + 4)?;
+            let is_dir = (data_off & 0x8000_0000) != 0;
+            let rel = data_off & 0x7FFF_FFFF;
+            if let Some(id) = want_id
+                && (idx < named || name_or_id != id)
+            {
+                continue;
+            }
+            return Ok((rel, is_dir));
+        }
+        Err("resource entry not found")
+    };
+    let (type_rel, true) = child_entry(res_base, Some(RT_VERSION))? else {
+        return Err("RT_VERSION is not a directory");
+    };
+    let (name_rel, true) = child_entry(
+        res_base
+            .checked_add(type_rel as usize)
+            .ok_or("dir overflow")?,
+        None,
+    )?
+    else {
+        return Err("RT_VERSION name entry is not a directory");
+    };
+    let (lang_rel, false) = child_entry(
+        res_base
+            .checked_add(name_rel as usize)
+            .ok_or("dir overflow")?,
+        None,
+    )?
+    else {
+        return Err("RT_VERSION lang entry is not data");
+    };
+    let data_entry = res_base
+        .checked_add(lang_rel as usize)
+        .ok_or("data entry overflow")?;
+    let payload_rva = u32_at(data_entry)?;
+    let payload_off = rva_to_off(payload_rva)?;
+    let sig = u32_at(payload_off.checked_add(40).ok_or("ffi overflow")?)?;
+    if sig != VS_FFI_SIGNATURE {
+        return Err("missing VS_FIXEDFILEINFO signature");
+    }
+    let ms = u32_at(payload_off + 48)?;
+    let ls = u32_at(payload_off + 52)?;
+    Ok([(ms >> 16) as u16, ms as u16, (ls >> 16) as u16, ls as u16])
+}
+
 pub(crate) fn parameters(install: Option<&std::path::Path>) -> Result<Parameters, String> {
     with_client_image(install, read_parameters)
 }
