@@ -63,6 +63,8 @@ pub struct ObjectHost {
     uprooted: std::collections::BTreeSet<HandleId>,
     /// Units currently executing `CAbilityRoot::unroot` (`0xd00c6` -> `0xd01e5` after `HeroDur`).
     unrooting: std::collections::BTreeMap<HandleId, (i32, f64)>,
+    /// Original `combat.defense` (`[unit+0x1ec]`) saved before `CAbilityRoot::unroot` wrote `DataD`.
+    rooted_defense: std::collections::BTreeMap<HandleId, usize>,
     morph_fault: Option<String>,
     unit_expirations: std::collections::BTreeMap<HandleId, f64>,
     training: unit_training::State,
@@ -405,6 +407,7 @@ impl ObjectHost {
             morph_active: Vec::new(),
             uprooted: std::collections::BTreeSet::new(),
             unrooting: std::collections::BTreeMap::new(),
+            rooted_defense: std::collections::BTreeMap::new(),
             morph_fault: None,
             unit_expirations: std::collections::BTreeMap::new(),
             indicators: None,

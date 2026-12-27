@@ -69,6 +69,9 @@ endfunction
 function root_order takes nothing returns boolean
 return IssueImmediateOrder(U,"root")
 endfunction
+function root_point_order takes nothing returns boolean
+return IssuePointOrder(U,"root",16.,16.)
+endfunction
 function unroot_order takes nothing returns boolean
 return IssueImmediateOrder(U,"unroot")
 endfunction
@@ -1225,6 +1228,31 @@ fn unroot_is_accepted_once_and_applies_the_uprooted_attack_mask() {
         vm.host().inner.executed_unit(u).unwrap().definition.rawcode,
         *b"u001",
         "unroot changes no form"
+    );
+    // Point-order `root` (0xd00c5) restores DataA weapon (attack 1), defense, and holds Dur (2.5s).
+    let uproot_defense = vm
+        .host()
+        .inner
+        .executed_unit(u)
+        .unwrap()
+        .combat
+        .as_ref()
+        .unwrap()
+        .defense;
+    assert_eq!(uproot_defense, 0);
+    assert_eq!(vm.call("root_point_order", &[]).unwrap(), Value::Bool(true));
+    assert!(!vm.host().inner.unit_uprooted(u));
+    assert_eq!(weapon_of(&mut vm, u).map(|w| w.range), Some(64.));
+    assert_eq!(vm.host().inner.current_unit_order(u).unwrap(), 2801);
+    let root_start = vm.host().inner.timer_game_time().unwrap();
+    advance(&mut vm, root_start + 1.0);
+    assert_eq!(vm.host().inner.current_unit_order(u).unwrap(), 2801);
+    advance(&mut vm, root_start + 2.5);
+    assert_eq!(vm.host().inner.current_unit_order(u).unwrap(), 0);
+    // Already rooted: point-order `root` returns false.
+    assert_eq!(
+        vm.call("root_point_order", &[]).unwrap(),
+        Value::Bool(false)
     );
 }
 

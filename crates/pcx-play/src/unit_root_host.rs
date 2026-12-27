@@ -19,12 +19,30 @@ impl ObjectHost {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, Error>> {
-        let order = self.immediate_order_id(name, args)?;
         let rules = self.admitted_root_rules()?.ok()?;
-        if order != rules.class.root && order != rules.class.unroot {
+        if let Some(order) = self.immediate_order_id(name, args) {
+            if order != rules.class.root && order != rules.class.unroot {
+                return None;
+            }
+            return Some(self.issue_root_order(name, args, order, &rules, false));
+        }
+        let order = self.root_point_order_id(name, args)?;
+        if order != rules.class.root {
             return None;
         }
-        Some(self.issue_root_order(name, args, order, &rules))
+        Some(self.issue_root_order(name, args, order, &rules, true))
+    }
+    fn root_point_order_id(&self, name: &str, args: &[Value]) -> Option<i32> {
+        let by_id = match name {
+            "IssuePointOrder" | "IssuePointOrderLoc" => false,
+            "IssuePointOrderById" | "IssuePointOrderByIdLoc" => true,
+            _ => return None,
+        };
+        match (by_id, args.get(1)) {
+            (true, Some(Value::Int(id))) => Some(*id),
+            (false, Some(Value::Str(text))) => self.order_registry.as_ref()?.id(text),
+            _ => None,
+        }
     }
     /// Whether `unit` has left the rooted state through an accepted `unroot`.
     pub(crate) fn unit_uprooted(&self, unit: HandleId) -> bool {
@@ -94,6 +112,7 @@ impl ObjectHost {
         args: &[Value],
         order: i32,
         rules: &crate::unit_root_rules::Rules,
+        is_point: bool,
     ) -> Result<Value, Error> {
         let unit = match args.first() {
             Some(Value::Null) => return Ok(Value::Bool(false)),
@@ -112,8 +131,9 @@ impl ObjectHost {
         {
             return Err(self.root_error(name, "order/client identity differs"));
         }
-        // The class rejects `root` as an immediate order: it needs a point target.
-        if order == rules.class.root {
+        // `0xb8de60` refuses `root` as an immediate order; `0xb8dec0` accepts `root` as a point
+        // order only when uprooted (state bit `0x8000000` clear).
+        if order == rules.class.root && !is_point {
             return Ok(Value::Bool(false));
         }
         let record = self.executed_unit(unit)?;
@@ -126,7 +146,11 @@ impl ObjectHost {
         else {
             return Ok(Value::Bool(false));
         };
-        if !self.unit_ability_available(unit, ability)? || self.unit_uprooted(unit) {
+        let rooting = order == rules.class.root;
+        if !self.unit_ability_available(unit, ability)?
+            || (!rooting && self.unit_uprooted(unit))
+            || (rooting && !self.unit_uprooted(unit))
+        {
             return Ok(Value::Bool(false));
         }
         if record.paused_since.is_some()
@@ -136,7 +160,7 @@ impl ObjectHost {
         {
             return Err(self.root_error(
                 name,
-                "unroot of a paused, dead or constructing unit takes the deferred order path, which is not decoded",
+                "root/unroot of a paused, dead or constructing unit takes the deferred order path, which is not decoded",
             ));
         }
         let cell = |key: &str| {
@@ -146,13 +170,37 @@ impl ObjectHost {
                 .map_err(|_| self.root_error(name, format!("malformed root {key}")))
         };
         if cell("Cost")? != 0 || self.ability_cooldown_duration(unit, ability, rank)? != 0. {
-            return Err(
-                self.root_error(name, "unroot with a mana cost or cooldown is not qualified")
-            );
+            return Err(self.root_error(
+                name,
+                "root/unroot with a mana cost or cooldown is not qualified",
+            ));
         }
-        // `DataB` is the attack-enable mask applied while uprooted.
-        let weapon = super::combat::weapon_for_ability_mask(&record.definition, cell("DataB")?)
+        // `DataA` is the rooted attack-enable mask (`0xb8ed70(1)`); `DataB` is uprooted (`0xb8ed70(0)`).
+        let mask_key = if rooting { "DataA" } else { "DataB" };
+        let weapon = super::combat::weapon_for_ability_mask(&record.definition, cell(mask_key)?)
             .map_err(|e| self.root_error(name, e))?;
+        let target_defense = if rooting {
+            self.rooted_defense.get(&unit).copied()
+        } else {
+            let raw = self
+                .hero_ability_level_cell(ability, "DataD", rank, FieldKind::Int)
+                .map_err(|e| self.root_error(name, e))?
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| self.root_error(name, "malformed root DataD"))?;
+            let index = usize::try_from(raw)
+                .map_err(|_| self.root_error(name, "root DataD must be non-negative"))?;
+            let defense_count = pcx_objects::editor::misc::DEFENSE_TYPES.len();
+            if index >= defense_count {
+                return Err(self.root_error(
+                    name,
+                    format!(
+                        "root DataD defense type {index} outside {defense_count} defense types"
+                    ),
+                ));
+            }
+            Some(index)
+        };
         if !self
             .prepare_ability_events(
                 unit,
@@ -166,26 +214,46 @@ impl ObjectHost {
                 "issued-order event delivery for the root class is not decoded",
             ));
         }
-        let hero_dur = self
-            .hero_ability_level_cell(ability, "HeroDur", rank, FieldKind::Unreal)
+        // `0xb8e9cc` arms `0xd01e4` after `Dur` on root; `0xb8eaeb` arms `0xd01e5` after `HeroDur` on unroot.
+        let dur_key = if rooting { "Dur" } else { "HeroDur" };
+        let transition_dur = self
+            .hero_ability_level_cell(ability, dur_key, rank, FieldKind::Unreal)
             .map_err(|e| self.root_error(name, e))?
             .trim()
             .parse::<f32>()
-            .map_err(|_| self.root_error(name, "malformed root HeroDur"))?;
-        if !hero_dur.is_finite() || hero_dur < 0.0 {
-            return Err(self.root_error(name, "root HeroDur must be finite and non-negative"));
+            .map_err(|_| self.root_error(name, format!("malformed root {dur_key}")))?;
+        if !transition_dur.is_finite() || transition_dur < 0.0 {
+            return Err(self.root_error(
+                name,
+                format!("root {dur_key} must be finite and non-negative"),
+            ));
         }
-        self.uprooted.insert(unit);
-        if hero_dur > 0.0
+        if rooting {
+            self.uprooted.remove(&unit);
+            self.rooted_defense.remove(&unit);
+        } else {
+            self.uprooted.insert(unit);
+        }
+        if transition_dur > 0.0
             && let Some(now) = self.timer_game_time()
         {
             self.unrooting
-                .insert(unit, (order, now + f64::from(hero_dur)));
+                .insert(unit, (order, now + f64::from(transition_dur)));
         }
+        let mut previous_defense = None;
         if let Entry::Unit { record } = self.inner.entry_mut(unit)?
             && let Some(combat) = &mut record.combat
         {
             combat.weapon = weapon;
+            if let Some(defense) = target_defense {
+                if !rooting {
+                    previous_defense = Some(combat.defense);
+                }
+                combat.defense = defense;
+            }
+        }
+        if let Some(defense) = previous_defense {
+            self.rooted_defense.insert(unit, defense);
         }
         Ok(Value::Bool(true))
     }
