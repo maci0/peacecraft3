@@ -569,6 +569,33 @@ impl ObjectHost {
         {
             return Err(fail("caster lifecycle is unqualified".into()));
         }
+        let scan = caster
+            .position
+            .zip(self.unit_collision_radius(unit, "autocast").ok())
+            .filter(|(_, col)| col.is_finite() && *col >= 0.0)
+            .and_then(|(pos, col)| {
+                let rank = caster.abilities.as_ref()?.level(alias);
+                let cell = self
+                    .hero_ability_level_cell_including_marker(alias, "Rng", rank, FieldKind::Unreal)
+                    .ok()?;
+                let range = cell.trim().parse::<f32>().ok()?;
+                (range.is_finite() && range >= 0.0).then_some((pos, col, range))
+            });
+        let out_of_scan_range = |candidate_id: HandleId, candidate_pos: Option<[f32; 2]>| {
+            let (Some((cp, cc, cr)), Some(tp)) = (scan, candidate_pos) else {
+                return false;
+            };
+            let Ok(tc) = self.unit_collision_radius(candidate_id, "autocast") else {
+                return false;
+            };
+            if !tc.is_finite() || tc < 0.0 {
+                return false;
+            }
+            let dx = f64::from(tp[0]) - f64::from(cp[0]);
+            let dy = f64::from(tp[1]) - f64::from(cp[1]);
+            let limit = f64::from(cr) + f64::from(cc) + f64::from(tc) + 1.0;
+            dx * dx + dy * dy > limit * limit
+        };
         match filter {
             crate::autocast_rules::NegativeFilter::NeverSelects
             | crate::autocast_rules::NegativeFilter::ReactiveOnly => {}
@@ -577,11 +604,36 @@ impl ObjectHost {
                 skip_under_construction,
                 reject_dead,
             } => {
-                for (_, candidate) in self.executed_units() {
+                let shared_spells = if *skip_under_construction {
+                    None
+                } else {
+                    self.source_constant_enumerand("ALLIANCE_SHARED_SPELLS", "alliancetype")
+                        .ok()
+                };
+                for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
-                    if *reject_dead && candidate.combat.as_ref().is_some_and(|c| c.dead) {
+                    if (*reject_dead || !*skip_under_construction)
+                        && (candidate.combat.as_ref().is_some_and(|c| c.dead)
+                            || candidate.vitals.is_some_and(|v| v.life <= 0.0))
+                    {
+                        continue;
+                    }
+                    if out_of_scan_range(candidate_id, candidate.position) {
+                        continue;
+                    }
+                    if !*skip_under_construction
+                        && candidate
+                            .vitals
+                            .is_some_and(|v| v.regen.life_per_second < 0.0)
+                    {
+                        continue;
+                    }
+                    if let Some(kind) = shared_spells
+                        && caster.owner != candidate.owner
+                        && self.alliance_explicitly_false(caster.owner, candidate.owner, kind, work)
+                    {
                         continue;
                     }
                     if *skip_under_construction && candidate.construction.is_some() {
@@ -639,10 +691,13 @@ impl ObjectHost {
                         ));
                     }
                 }
-                for (_, candidate) in self.executed_units() {
+                for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if out_of_scan_range(candidate_id, candidate.position) {
+                        continue;
+                    }
                     let Some(combat) = &candidate.combat else {
                         return Err(unimplemented());
                     };
@@ -663,10 +718,13 @@ impl ObjectHost {
                 }
             }
             crate::autocast_rules::NegativeFilter::CorpseTarget => {
-                for (_, candidate) in self.executed_units() {
+                for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
+                    if out_of_scan_range(candidate_id, candidate.position) {
+                        continue;
+                    }
                     let Some(combat) = &candidate.combat else {
                         return Err(unimplemented());
                     };
@@ -722,13 +780,16 @@ impl ObjectHost {
                         "Web targs is not air-only; positive selection is not implemented".into(),
                     ));
                 }
-                for (_, candidate) in self.executed_units() {
+                for (candidate_id, candidate) in self.executed_units() {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| fail("autocast evaluation work budget exhausted".into()))?;
                     if candidate.combat.as_ref().is_some_and(|c| c.dead)
                         || candidate.vitals.is_some_and(|v| v.life <= 0.0)
                     {
+                        continue;
+                    }
+                    if out_of_scan_range(candidate_id, candidate.position) {
                         continue;
                     }
                     let movement = crate::playercolor_host::objects::unit_positions::text(
@@ -779,6 +840,38 @@ impl ObjectHost {
         };
         Ok((next_legacy, next_native))
     }
+
+    fn alliance_explicitly_false(
+        &self,
+        caster_owner: HandleId,
+        candidate_owner: HandleId,
+        kind: i32,
+        work: &mut usize,
+    ) -> bool {
+        let Ok(caster) = self.player_settings(caster_owner) else {
+            return false;
+        };
+        let Ok(candidate) = self.player_settings(candidate_owner) else {
+            return false;
+        };
+        let mut explicit = None;
+        for (other, setting, value) in &caster.alliances {
+            let Some(next) = work.checked_sub(1) else {
+                return false;
+            };
+            *work = next;
+            if *other == candidate.identity
+                && self.inner.symbolic_value(*setting, "alliancetype").ok() == Some(kind)
+            {
+                if explicit.is_some_and(|old| old != *value) {
+                    return false;
+                }
+                explicit = Some(*value);
+            }
+        }
+        explicit == Some(false)
+    }
+
     pub(crate) fn begin_synchronous_autocast_call(
         &mut self,
         name: &str,

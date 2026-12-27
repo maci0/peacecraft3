@@ -1044,9 +1044,10 @@ fn open_autocast_combat_vm_with_targs(
                 "reqLevel",
                 "levelSkip",
                 "hero",
+                "Rng1",
                 "targs1",
             ],
-            &[&["X002", "X001", "1", "0", "0", "0", targs]],
+            &[&["X002", "X001", "1", "0", "0", "0", "50", targs]],
         )
     } else if let Some(value) = data_b {
         sylk(
@@ -1092,7 +1093,7 @@ set B=CreateUnit(Player(5),'u001',120.,16.,0.)
 endfunction
 "#;
     let extra = format!(
-        "{}\n{}{DECLARATIONS}",
+        "{}\n{}{DECLARATIONS}\nglobals\nconstant unitevent EVENT_UNIT_ISSUED_ORDER=ConvertUnitEvent(123)\nconstant playerunitevent EVENT_PLAYER_UNIT_ISSUED_ORDER=ConvertPlayerUnitEvent(-456)\nendglobals\n",
         enumeration::TRIGGERS,
         super::super::activity::ORDERS
     );
@@ -1320,4 +1321,52 @@ fn dispellable_buff_filter_retries_when_clear() {
         vm.host().inner.next_timer_activity_boundary(start + 10.0),
         Some(first + 3.0)
     );
+}
+
+#[test]
+fn wounded_unit_filter_skips_dead_and_out_of_scan_range_candidates() {
+    let (mut vm, a, b) = open_autocast_combat_vm_with_targs(
+        crate::autocast_rules::NegativeFilter::WoundedUnit {
+            threshold: 1.0,
+            skip_under_construction: false,
+            reject_dead: false,
+        },
+        None,
+        Some("ground,friend"),
+        "foot",
+    );
+    let start = vm.host().inner.timer_game_time().unwrap();
+    let first = start + f64::from(FIRST_TICK);
+    // Disable `b`'s own autocast so only `a` evaluates the wounded out-of-range `b`.
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(b), Value::Str("delta".into())]
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    // `b` is at x=120 vs `a` at x=16 (distance 104 > Rng1=50 + 2*collision(2) + 1), so wounding `b` still retries.
+    vm.host().inner.set_test_life(b, 10.0);
+    advance(&mut vm, first).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 3.0)
+    );
+    // Killing `b` also does not block retry.
+    vm.host()
+        .inner
+        .native("KillUnit", &[Value::Handle(b)])
+        .unwrap();
+    advance(&mut vm, first + 3.0).unwrap();
+    assert_eq!(
+        vm.host().inner.next_timer_activity_boundary(start + 10.0),
+        Some(first + 6.0)
+    );
+    // Wounding `a` (distance 0, in range) refuses atomically.
+    vm.host().inner.set_test_life(a, 18.0);
+    let err = advance(&mut vm, first + 6.0).unwrap_err();
+    assert!(err.contains("wounded candidate present"), "{err}");
 }
