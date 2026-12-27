@@ -3266,8 +3266,10 @@ fn relocate_skirmish_for_roc(items: &mut Vec<crate::glue_menu::Item>) -> Option<
             && cx <= skirmish_old_rect.left + skirmish_old_rect.width
             && cy >= skirmish_old_rect.bottom
             && cy <= skirmish_old_rect.bottom + skirmish_old_rect.height;
+        // Outer riveted button frames span ~2.3x the inner button height,
+        // while the enclosing menu panel backdrop is >10x.
         let button_sized = item.rect.width <= skirmish_old_rect.width * 2.0
-            && item.rect.height <= skirmish_old_rect.height * 2.0;
+            && item.rect.height <= skirmish_old_rect.height * 3.0;
         !(inside_old_slot && button_sized)
     });
     Some(slot)
@@ -6835,7 +6837,7 @@ mod notice_scope_tests {
             },
             crate::glue_menu::Item {
                 frame: "CustomCampaignBackdrop".into(),
-                rect: rect(0.29, 0.20, 0.056),
+                rect: rect(0.275, 0.22, 0.085),
                 kind: empty_backdrop(),
             },
             crate::glue_menu::Item {
@@ -6845,7 +6847,7 @@ mod notice_scope_tests {
             },
             crate::glue_menu::Item {
                 frame: "SkirmishBackdrop".into(),
-                rect: rect(0.23, 0.20, 0.056),
+                rect: rect(0.215, 0.22, 0.085),
                 kind: empty_backdrop(),
             },
             crate::glue_menu::Item {
