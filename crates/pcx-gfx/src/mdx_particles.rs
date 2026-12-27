@@ -1202,6 +1202,18 @@ fn qualify_parent(joints: &JointPlan, parent: u32, globals: &[u32]) -> Result<Ve
     Err(Failure::Unsupported("emitter parent cycle"))
 }
 
+fn uniform_tangent(tangent: [f32; 4]) -> bool {
+    if !tangent.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let max_abs = tangent[0].abs().max(tangent[1].abs()).max(tangent[2].abs());
+    let spread = (tangent[0] - tangent[1])
+        .abs()
+        .max((tangent[1] - tangent[2]).abs())
+        .max((tangent[0] - tangent[2]).abs());
+    spread <= max_abs * 1e-5
+}
+
 fn uniform_nonnegative_scale(track: &pcx_mdl::BoneTrack) -> Result<bool, Failure> {
     for index in 0..track.count as usize {
         let value = track
@@ -1216,10 +1228,7 @@ fn uniform_nonnegative_scale(track: &pcx_mdl::BoneTrack) -> Result<bool, Failure
         if track.interpolation.has_tangents() {
             for tangent in [track.in_tangent(index), track.out_tangent(index)] {
                 let tangent = tangent.ok_or(Failure::Malformed("track value/tangent"))?;
-                if !tangent.iter().all(|v| v.is_finite())
-                    || tangent[0] != tangent[1]
-                    || tangent[1] != tangent[2]
-                {
+                if !uniform_tangent(tangent) {
                     return Ok(false);
                 }
             }

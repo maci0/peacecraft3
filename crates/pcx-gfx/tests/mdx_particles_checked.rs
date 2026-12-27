@@ -2016,6 +2016,75 @@ fn hierarchy_admission_refuses_missing_scaled_and_flagged_parents() {
 }
 
 #[test]
+fn hermite_kgsc_parent_admits_rounding_noise_tangents_and_refuses_anisotropy() {
+    let build = |out_tan: [f32; 3]| {
+        let mut raw = Vec::new();
+        for (frame, val, in_t, out_t) in [
+            (0u32, [1.0f32; 3], [0.0f32; 3], [-0.5f32; 3]),
+            (500u32, [0.002f32; 3], [-0.2f32; 3], out_tan),
+            (1000u32, [0.004f32; 3], out_tan, [0.0f32; 3]),
+        ] {
+            raw.extend(frame.to_le_bytes());
+            for triple in [val, in_t, out_t] {
+                for component in triple {
+                    raw.extend(component.to_le_bytes());
+                }
+            }
+        }
+        let bone = pcx_mdl::Bone {
+            offset: 0,
+            span: 104,
+            name: "hermite-scale".into(),
+            object_id: 1,
+            parent_id: -1,
+            flags: 0x100,
+            tracks: vec![pcx_mdl::BoneTrack {
+                kind: pcx_mdl::TrackKind::Scaling,
+                count: 3,
+                interpolation: Interpolation::Hermite,
+                global_sequence_id: -1,
+                offset: 0,
+                stride: 40,
+                raw,
+            }],
+            geoset_id: -1,
+            geoset_anim_id: -1,
+        };
+        let joints =
+            pcx_gfx::mdx_runtime::JointPlan::checked(&[bone], &[], &Pivots(vec![[0.; 3], [0.; 3]]))
+                .unwrap();
+        let mut node = emitter(properties());
+        node.parent_id = 1;
+        finish(&mut node);
+        Plan::checked_with_joints(
+            &[node],
+            &texture(),
+            &[],
+            Clip {
+                interval: [0, 1000],
+                looping: false,
+            },
+            "synthetic:hermite-kgsc-parent",
+            limits(),
+            &joints,
+        )
+    };
+    let noisy = 0.002_f32;
+    let plan = build([noisy, noisy, noisy * (1.0 - 1.5e-6)]).unwrap();
+    let basis = plan.sample_emitter(0, 750).unwrap().basis.unwrap();
+    assert!((basis[0] - basis[5]).abs() <= 1e-6);
+    assert!((basis[5] - basis[10]).abs() <= 1e-6);
+    assert!(matches!(
+        build([0.1, 0.1, 0.2]).unwrap_err().failure,
+        Failure::Unsupported("scaled emitter parent")
+    ));
+    assert!(matches!(
+        build([1e-8, 0.0, 0.0]).unwrap_err().failure,
+        Failure::Unsupported("scaled emitter parent")
+    ));
+}
+
+#[test]
 fn shared_parent_pose_is_one_update_and_clip_changes_keep_the_hierarchy() {
     let mut props = properties();
     props.emission_rate = 80.;
