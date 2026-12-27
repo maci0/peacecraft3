@@ -7,7 +7,7 @@ use pcx_objects::editor::camera::GameCamera;
 use pcx_script::{HandleId, Value};
 use std::collections::BTreeMap;
 
-const NATIVES: [(&str, &[&str], &str, bool); 12] = [
+const NATIVES: [(&str, &[&str], &str, bool); 14] = [
     (
         "PanCameraToTimed",
         &["real", "real", "real"],
@@ -15,6 +15,7 @@ const NATIVES: [(&str, &[&str], &str, bool); 12] = [
         false,
     ),
     ("ResetToGameCamera", &["real"], "nothing", false),
+    ("StopCamera", &[], "nothing", false),
     ("CameraSetSmoothingFactor", &["real"], "nothing", false),
     (
         "SetCameraQuickPosition",
@@ -22,6 +23,7 @@ const NATIVES: [(&str, &[&str], &str, bool); 12] = [
         "nothing",
         false,
     ),
+    ("GetCameraEyePositionLoc", &[], "location", true),
     ("GetCameraTargetPositionLoc", &[], "location", true),
     ("GetCameraTargetPositionX", &[], "real", true),
     ("GetCameraTargetPositionY", &[], "real", true),
@@ -209,6 +211,15 @@ impl ObjectHost {
 
     fn camera_field_constant(&self, global: &str) -> Result<i32, Error> {
         self.source_constant_enumerand(global, "camerafield")
+    }
+
+    fn camera_field_by_global(&self, global: &str, now: f64) -> Result<Option<f32>, Error> {
+        let field = self.camera_field_constant(global)?;
+        Ok(self
+            .camera_view
+            .as_ref()
+            .and_then(|view| view.fields.get(&field))
+            .map(|ramp| ramp.at(now)[0]))
     }
 
     /// Current target. A script pan wins. With no pan, the local player's
@@ -471,6 +482,51 @@ impl ObjectHost {
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| fail("finite reals required"))?;
             let fallback = self.initial_camera_target();
+            if name == "GetCameraEyePositionLoc" {
+                if !reals.is_empty() {
+                    return Err(self.inner.error(name, Failure::Signature));
+                }
+                if self
+                    .camera_view
+                    .as_ref()
+                    .expect("admitted")
+                    .controller
+                    .is_some()
+                {
+                    return Err(fail(CONTROLLER_SET));
+                }
+                let distance = self
+                    .camera_field_by_global("CAMERA_FIELD_TARGET_DISTANCE", now)?
+                    .ok_or_else(|| fail("camera distance is unset"))?;
+                let attack = self
+                    .camera_field_by_global("CAMERA_FIELD_ANGLE_OF_ATTACK", now)?
+                    .ok_or_else(|| fail("camera angle of attack is unset"))?;
+                let rotation = self
+                    .camera_field_by_global("CAMERA_FIELD_ROTATION", now)?
+                    .ok_or_else(|| fail("camera rotation is unset"))?;
+                let target = self
+                    .camera_view
+                    .as_ref()
+                    .expect("admitted")
+                    .target
+                    .map(|ramp| ramp.at(now))
+                    .or(fallback)
+                    .ok_or_else(|| fail("camera target is unset"))?;
+                // Source Z-up offset matching campaign_camera.rs:540..550 (`eye = target - forward * distance`).
+                let (_, cos_attack) = attack.to_radians().sin_cos();
+                let (sin_rotation, cos_rotation) = rotation.to_radians().sin_cos();
+                let eye = [
+                    target[0] - cos_attack * cos_rotation * distance,
+                    target[1] - cos_attack * sin_rotation * distance,
+                ];
+                if !eye.iter().all(|v| v.is_finite()) {
+                    return Err(fail("camera eye position overflow"));
+                }
+                return self
+                    .inner
+                    .allocate(Entry::Location { point: Some(eye) }, name)
+                    .map(Value::Handle);
+            }
             let view = self.camera_view.as_mut().expect("admitted");
             match (name, reals.as_slice()) {
                 (
@@ -481,6 +537,15 @@ impl ObjectHost {
                     | "GetCameraTargetPositionLoc",
                     _,
                 ) if view.controller.is_some() => return Err(fail(CONTROLLER_SET)),
+                ("StopCamera", []) => {
+                    // Legacy 0x4ac290 -> 0x5e4320(1) cancels target panning and all field ramps.
+                    if let Some(ramp) = view.target.as_mut() {
+                        *ramp = Ramp::fixed(ramp.at(now), now);
+                    }
+                    for ramp in view.fields.values_mut() {
+                        *ramp = Ramp::fixed(ramp.at(now), now);
+                    }
+                }
                 ("PanCameraToTimed", &[x, y, duration]) => match &mut view.target {
                     Some(ramp) => ramp.retarget([x, y], now, duration),
                     None => {

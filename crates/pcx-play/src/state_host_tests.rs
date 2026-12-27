@@ -61,6 +61,8 @@ native CameraSetupSetDestPosition takes camerasetup s, real x, real y, real d re
 native CameraSetupApplyForceDuration takes camerasetup s, boolean pan, real d returns nothing
 native PanCameraToTimed takes real x, real y, real d returns nothing
 native ResetToGameCamera takes real d returns nothing
+native StopCamera takes nothing returns nothing
+constant native GetCameraEyePositionLoc takes nothing returns location
 constant native GetCameraTargetPositionLoc takes nothing returns location
 constant native GetCameraTargetPositionX takes nothing returns real
 constant native GetCameraTargetPositionY takes nothing returns real
@@ -349,6 +351,53 @@ fn camera_ramps_toward_setups_and_game_fields_over_their_durations() {
     h.scroll_camera([7.0, 8.0]).unwrap();
     assert_eq!(h.camera_target(), Some([7.0, 8.0]));
     assert_eq!(h.camera_scroll_rates(), Some([3000.0, 3000.0]));
+
+    // GetCameraEyePositionLoc offsets target along (-cos(attack)*cos(rot), -cos(attack)*sin(rot)) * distance.
+    let Value::Handle(eye_id) = h.native("GetCameraEyePositionLoc", &[]).unwrap() else {
+        panic!("eye location handle");
+    };
+    let Entry::Location {
+        point: Some([eye_x, eye_y]),
+    } = h.inner.entry(eye_id).unwrap()
+    else {
+        panic!("location entry");
+    };
+    let (_, cos_attack) = 304.0f32.to_radians().sin_cos();
+    let (sin_rot, cos_rot) = 90.0f32.to_radians().sin_cos();
+    let expected_x = 7.0 - cos_attack * cos_rot * 1650.0;
+    let expected_y = 8.0 - cos_attack * sin_rot * 1650.0;
+    assert!((eye_x - expected_x).abs() < 1e-3, "{eye_x} vs {expected_x}");
+    assert!((eye_y - expected_y).abs() < 1e-3, "{eye_y} vs {expected_y}");
+
+    // StopCamera freezes both running target pan and running field ramp at the current time.
+    h.native(
+        "PanCameraToTimed",
+        &[Value::Real(207.0), Value::Real(8.0), Value::Real(2.0)],
+    )
+    .unwrap();
+    let setup2 = h.native("CreateCameraSetup", &[]).unwrap();
+    h.native(
+        "CameraSetupSetField",
+        &[
+            setup2.clone(),
+            Value::Handle(distance_id),
+            Value::Real(2650.0),
+            Value::Real(0.0),
+        ],
+    )
+    .unwrap();
+    h.native(
+        "CameraSetupApplyForceDuration",
+        &[setup2, Value::Bool(false), Value::Real(2.0)],
+    )
+    .unwrap();
+    advance(&mut h, 104.0);
+    assert_eq!(h.camera_target(), Some([107.0, 8.0]));
+    assert_eq!(h.camera_field(distance_id).unwrap(), Some(2150.0));
+    h.native("StopCamera", &[]).unwrap();
+    advance(&mut h, 110.0);
+    assert_eq!(h.camera_target(), Some([107.0, 8.0]));
+    assert_eq!(h.camera_field(distance_id).unwrap(), Some(2150.0));
 }
 
 #[test]

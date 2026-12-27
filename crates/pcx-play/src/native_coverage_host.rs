@@ -59,6 +59,7 @@ impl ObjectHost {
             "CameraSetSmoothingFactor",
             "CameraSetSourceNoise",
             "CameraSetTargetNoise",
+            "GetCameraEyePositionLoc",
             "GetCameraField",
             "GetCameraTargetPositionLoc",
             "GetCameraTargetPositionX",
@@ -67,6 +68,7 @@ impl ObjectHost {
             "SetCameraField",
             "SetCameraQuickPosition",
             "SetCameraTargetController",
+            "StopCamera",
             // campaign_flee_host.rs
             "SetUnitsFlee",
             // day_night_host.rs
