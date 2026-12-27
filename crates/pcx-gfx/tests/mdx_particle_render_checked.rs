@@ -250,6 +250,21 @@ fn invalid_texture_requests_fail_with_context() {
     );
 }
 #[test]
+fn geometry_only_replaceable_slot_is_skipped_in_particle_graph() {
+    let textures = [
+        tex("a.blp", 0),
+        Texture {
+            slot: 1,
+            flags: 0,
+            path: String::new(),
+        },
+    ];
+    let p = plan(props(), 0, &textures);
+    let g = ImageGraph::checked(&p, &textures, &[1], ImageLimits { max_requests: 10 }).unwrap();
+    assert!(g.backing_for(0).is_some());
+    assert!(g.backing_for(1).is_none());
+}
+#[test]
 fn head_and_tail_preserve_distinct_asymmetric_atlas_corners_and_segment_rgba() {
     let p = plan(props(), 0, &[tex("a.blp", 0)]);
     let pieces = quads(&p, &particle(), camera()).unwrap();

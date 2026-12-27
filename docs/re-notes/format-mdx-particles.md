@@ -14,7 +14,13 @@ fields are matched against the same executable's keyword handlers:
 - authored-property handler `0x69bc60`,
   `ev_503c59bf1dcee98d4db9a52e6d453accfe4c9e6f92c3de7f0d2b4cdb79bd62a4`;
 - filter modes `0x69d700`,
-  `ev_2135f8cd9917065f2ca74b1c87571e768f398d802a27af50704b21e360b8328c`;
+  `ev_2135f8cd9917065f2ca74b1c87571e768f398d802a27af50704b21e360b8328c`:
+  - `0` → `Blend` (`0x141`)
+  - `1` → `Additive` (`0x12e`)
+  - `2` → `Modulate` (`0x181`, used by `HumanCampaign3D.mdx` emitter `174` `BlizParticle09smoke`)
+  - `3` → `Modulate2x` (`0x182`)
+  - `4` → `AlphaKey` (`0x131`, used by `HumanCampaign3D.mdx` emitter `180` `BlizParticle01leaves`)
+  - (`AddAlpha` `0x12f` is rejected by `0x69d700`.)
 - Head/Tail/Both `0x69d830`,
   `ev_65c061386c3f4173a0babde676eaeacc19ba925a5c913bb775865992da52a641`.
 

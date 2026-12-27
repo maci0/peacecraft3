@@ -124,6 +124,12 @@ impl ImageGraph {
                 .get(id as usize)
                 .ok_or_else(|| fail(Failure::Missing("TEXS record")))?;
             if texture.path.is_empty() || texture.slot != 0 {
+                // Geometry-only replaceable slots (e.g. unit TeamColor/TeamGlow)
+                // are not sampled by PRE2 emitters; skip them while still
+                // refusing replaceable/empty TEXS entries used by an emitter.
+                if emitter.is_none() {
+                    continue;
+                }
                 return Err(fail(Failure::Unsupported(
                     "empty path/nonzero TEXS leading word",
                 )));
