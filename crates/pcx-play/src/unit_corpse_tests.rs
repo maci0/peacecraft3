@@ -8,6 +8,13 @@ fn fixture() -> pcx_script::OwnedVm<ObjectHost> {
     fixture_with_decay(None)
 }
 fn fixture_with_decay(decay: Option<(&str, FieldValue, &str)>) -> pcx_script::OwnedVm<ObjectHost> {
+    fixture_with_decay_and_regen(decay, "3.5", 0.0)
+}
+fn fixture_with_decay_and_regen(
+    decay: Option<(&str, FieldValue, &str)>,
+    regen_hp: &str,
+    regen_cancel_delay: f32,
+) -> pcx_script::OwnedVm<ObjectHost> {
     let mut fields = if decay.is_some() {
         combat::hero_fields("STR")
     } else {
@@ -15,7 +22,7 @@ fn fixture_with_decay(decay: Option<(&str, FieldValue, &str)>) -> pcx_script::Ow
     };
     for (id, field) in &mut fields {
         if id == b"H006" {
-            field.value = Ok(FieldValue::Cell("3.5".into()));
+            field.value = Ok(FieldValue::Cell(regen_hp.into()));
         }
         if id == b"H008" {
             field.value = Ok(FieldValue::Cell("always".into()));
@@ -127,6 +134,7 @@ fn fixture_with_decay(decay: Option<(&str, FieldValue, &str)>) -> pcx_script::Ow
     if decay.is_some() {
         let mut rules = crate::unit_decay::Rules::fixture();
         rules.image_sha256 = h.player_client_sha256().unwrap();
+        rules.regen_cancel_delay = regen_cancel_delay;
         h.admit_unit_decay(rules).unwrap();
     }
     let mut model = crate::unit_model::tests::model();
@@ -647,6 +655,46 @@ fn non_decaying_corpse_is_removed_immediately_inside_create_corpse() {
             h.native("UnitSuspendDecay", &[corpse, Value::Bool(true)])
                 .unwrap(),
             Value::Null
+        );
+    }
+}
+
+#[test]
+fn dead_regen_residual_applies_pe_delay_once_after_expiry() {
+    for (regen_hp, expected_bits) in [("0.5", 0x3851_b717_u32), ("0.25", 0x37d1_b717_u32)] {
+        let mut vm = fixture_with_decay_and_regen(
+            Some(("3.0", FieldValue::Cell("12".into()), "0")),
+            regen_hp,
+            f32::from_bits(0x38d1_b717),
+        );
+        let h = vm.host();
+        let owner = h.native("Player", &[Value::Int(4)]).unwrap();
+        let corpse = h.native("CreateCorpse", &args(owner, b"u001")).unwrap();
+        h.native("UnitSuspendDecay", &[corpse.clone(), Value::Bool(true)])
+            .unwrap();
+        assert_eq!(
+            h.executed_unit(id(&corpse)).unwrap().vitals.unwrap().life,
+            0.0
+        );
+        decay_step(h, 0.25);
+        assert_eq!(
+            h.executed_unit(id(&corpse))
+                .unwrap()
+                .vitals
+                .unwrap()
+                .life
+                .to_bits(),
+            expected_bits
+        );
+        decay_step(h, 3.75);
+        assert_eq!(
+            h.executed_unit(id(&corpse))
+                .unwrap()
+                .vitals
+                .unwrap()
+                .life
+                .to_bits(),
+            expected_bits
         );
     }
 }

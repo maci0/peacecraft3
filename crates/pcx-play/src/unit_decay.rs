@@ -12,6 +12,8 @@ pub struct Rules {
     pub(crate) bone: f64,
     pub(crate) structure: f64,
     pub(crate) dissipate: f64,
+    /// Deferred life-regen cancellation delay (`0x8b8860` -> `0x10db050`, `0.0001f`).
+    pub(crate) regen_cancel_delay: f32,
 }
 impl Rules {
     pub fn read(
@@ -32,6 +34,7 @@ impl Rules {
             .va_bytes(0x66f1bc, 62)
             .ok_or("unit death-type constructor")?;
         let [raise_mask, decay_mask] = Self::masks(bytes)?;
+        let regen_cancel_delay = Self::regen_cancel_delay(&pe)?;
         let ([flesh, bone, structure, dissipate], sources) = Self::durations(profiles, max_bytes)?;
         Ok(Self {
             image_sha256,
@@ -43,6 +46,7 @@ impl Rules {
             bone,
             structure,
             dissipate,
+            regen_cancel_delay,
         })
     }
     /// Gameplay phase durations in logical seconds, in MiscData order
@@ -110,6 +114,47 @@ impl Rules {
         }
         Ok(masks)
     }
+    /// Decodes the deferred stat-cancel minimum delay from `0x8b8883..0x8b88a4`
+    /// (`0x8b8860`, called via `0x6a0090 -> 0x6830d0 (0x683276) -> 0x6a0f20 -> 0x801c90`).
+    fn regen_cancel_delay(pe: &PeSections<'_>) -> Result<f32, String> {
+        let b = pe
+            .va_bytes(0x8b8883, 33)
+            .ok_or("stat-cancel delay window")?;
+        Self::regen_cancel_delay_from_window(b, |va| {
+            let bytes = pe.va_bytes(va, 4).ok_or("stat-cancel float operand")?;
+            Ok(f32::from_le_bytes(bytes.try_into().expect("4 bytes")))
+        })
+    }
+    fn regen_cancel_delay_from_window(
+        b: &[u8],
+        read_f32: impl Fn(u32) -> Result<f32, String>,
+    ) -> Result<f32, String> {
+        let b = b.get(..33).ok_or("truncated stat-cancel delay window")?;
+        if b[..2] != [0x8b, 0x0d]
+            || b[6..12] != [0x8b, 0xf0, 0xf3, 0x0f, 0x10, 0x05]
+            || b[16..29]
+                != [
+                    0x8d, 0x45, 0xfc, 0x89, 0x4d, 0xfc, 0x0f, 0x2f, 0x45, 0xfc, 0x0f, 0x47, 0x0d,
+                ]
+        {
+            return Err("stat-cancel delay instruction shape".into());
+        }
+        let zero_va = u32::from_le_bytes(b[2..6].try_into().expect("4 bytes"));
+        let eps_va = u32::from_le_bytes(b[12..16].try_into().expect("4 bytes"));
+        let eps_va2 = u32::from_le_bytes(b[29..33].try_into().expect("4 bytes"));
+        if eps_va != eps_va2 {
+            return Err("stat-cancel delay operand mismatch".into());
+        }
+        let zero = read_f32(zero_va)?;
+        if zero != 0.0 {
+            return Err("stat-cancel base delay is not zero".into());
+        }
+        let delay = read_f32(eps_va)?;
+        if !delay.is_finite() || delay <= 0.0 {
+            return Err("stat-cancel minimum delay must be finite and positive".into());
+        }
+        Ok(delay)
+    }
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn fixture() -> Self {
         Self {
@@ -122,6 +167,7 @@ impl Rules {
             bone: 1.25,
             structure: 2.5,
             dissipate: 0.625,
+            regen_cancel_delay: 0.0,
         }
     }
 }
@@ -276,6 +322,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!([rules.raise_mask, rules.decay_mask], [1, 2]);
+        assert_eq!(rules.regen_cancel_delay.to_bits(), 0x38d1_b717);
         assert!(rules.flesh > 0. && rules.bone > rules.flesh);
+    }
+    #[test]
+    fn regen_cancel_delay_window_decodes_operand_and_refuses_mutations() {
+        let mut window = [
+            0x8b, 0x0d, 0x10, 0x00, 0x00, 0x00, 0x8b, 0xf0, 0xf3, 0x0f, 0x10, 0x05, 0x20, 0x00,
+            0x00, 0x00, 0x8d, 0x45, 0xfc, 0x89, 0x4d, 0xfc, 0x0f, 0x2f, 0x45, 0xfc, 0x0f, 0x47,
+            0x0d, 0x20, 0x00, 0x00, 0x00,
+        ];
+        let delay = Rules::regen_cancel_delay_from_window(&window, |va| match va {
+            0x10 => Ok(0.0),
+            0x20 => Ok(f32::from_bits(0x38d1_b717)),
+            _ => Err("bad va".into()),
+        })
+        .unwrap();
+        assert_eq!(delay.to_bits(), 0x38d1_b717);
+        assert!(Rules::regen_cancel_delay_from_window(&window[..32], |_| Ok(0.0)).is_err());
+        assert!(
+            Rules::regen_cancel_delay_from_window(&window, |va| match va {
+                0x10 => Ok(1.0),
+                _ => Ok(0.0001),
+            })
+            .is_err()
+        );
+        assert!(Rules::regen_cancel_delay_from_window(&window, |_| Ok(0.0)).is_err());
+        window[29] ^= 1;
+        assert!(Rules::regen_cancel_delay_from_window(&window, |_| Ok(0.0)).is_err());
     }
 }

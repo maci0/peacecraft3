@@ -126,9 +126,25 @@ has `171` units at `t=0.000s` with `ncnk` already absent and the 11 `deathType=3
 corpses retained across `t=0.000s..3.750s`. Previously PC3 retained `ncnk` in
 `Phase::Dying` (`172` units) until `tick=11`.
 
-Open fidelity question (`unverified inference`): in `Orc01` `orig-ticks.json`,
-the 4 `owner=11` corpses (`ncea`, `ncen`, `ncks`) report constant
-`life = 4.99999987e-5` (`0x3851b717`) and the 7 `owner=5` corpses (`oC03`,
-`oC06`, `otau`) report constant `life = 2.49999994e-5` (`0x37d1b717`) across
-`t=0..3.75s`, while PC3 reports `0.0`. The native-code origin of those two values
-is not yet proven, so corpse `life` remains `0.0` pending disassembly.
+## Dead life-regen cancellation residual (`0x8b8860`, 2026-12-28)
+
+`native-code` evidence from Legacy `Warcraft III.exe` 1.29.2.9231 resolves the
+open `Orc01` corpse `life` residual above:
+
+- `0x6a0090` (`0xd0164`, run inside `0x69afe0`) marks `[unit+0x164] |= 0x100`,
+  sets `life = 0.0f` (`0x6a00c5 -> 0x800ff0`), and calls `0x6830d0(0)`.
+- `0x683276` (inside `0x6830d0`) calls `0x6a0f20`, which sees `0x164 & 0x100`
+  and calls `0x6a1025 -> 0x801c90 (vtable 0xe7b150+0x8) -> 0x8b8860`.
+- `0x8b8883..0x8b88a4` clamps the cancellation delay `0.0f` (`0x112d88c`) up to
+  `0.0001f` (`0x10db050`, `0x38d1b717`) and schedules destruction via `0x8b89c0`.
+- So regenerating dead units integrate `regenHP` for exactly `0.0001f` seconds
+  before freezing permanently:
+  - `owner=11` (`ncea`, `ncen`, `ncks`, RoC `war3.mpq` `regenHP=0.5f`):
+    `0.5f * 0.0001f = 0x3851b717` (`4.999999873689376e-05`).
+  - `owner=5` (`otau`, `oC03`, `oC06`, RoC `war3.mpq` `regenHP=0.25f`):
+    `0.25f * 0.0001f = 0x37d1b717` (`2.499999936844688e-05`).
+
+`unit_decay::Rules::read` now decodes `regen_cancel_delay` directly from the
+33-byte window at `0x8b8883` (refusing instruction/operand mutations), and
+`project_regen_unit` applies the residual once when `now - from >= delay` on
+dead `RegenType::Always` units with positive `regenHP` and `decay` state.

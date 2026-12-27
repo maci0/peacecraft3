@@ -879,10 +879,14 @@ impl ObjectHost {
         }
         // The clock still moves on a dead or lifeless unit, so a later revive
         // cannot regenerate across the dead span.
-        if record.paused_since.is_some()
-            || record.combat.as_ref().is_some_and(|c| c.dead)
-            || vitals.life <= 0.0
-        {
+        if record.paused_since.is_some() {
+            return Ok(Some((vitals.life, vitals.mana)));
+        }
+        if record.combat.as_ref().is_some_and(|c| c.dead) {
+            let life = self.dead_regen_residual(record, vitals, from, now);
+            return Ok(Some((life, vitals.mana)));
+        }
+        if vitals.life <= 0.0 {
             return Ok(Some((vitals.life, vitals.mana)));
         }
         let elapsed = now - from;
@@ -911,6 +915,37 @@ impl ObjectHost {
         let mana =
             (f64::from(vitals.mana) + mana_rate * elapsed).clamp(0.0, f64::from(vitals.max_mana));
         Ok(Some((life as f32, mana as f32)))
+    }
+
+    /// Legacy 1.29.2.9231 `0x6a0090 -> 0x6830d0 (0x683276) -> 0x6a0f20 -> 0x801c90 -> 0x8b8860`
+    /// defers life-regen cancellation by `0x10db050` (`0.0001f`). Once that delay elapses, a
+    /// regenerating dead unit freezes at `clamp(soft_mul(regenHP, delay), 0.0, max_life)`.
+    fn dead_regen_residual(
+        &self,
+        record: &ExecutedUnit,
+        vitals: Vitals,
+        from: f64,
+        now: f64,
+    ) -> f32 {
+        let Some(delay) = self
+            .unit_decay
+            .as_ref()
+            .map(|rules| rules.regen_cancel_delay)
+            .filter(|d| *d > 0.0)
+        else {
+            return vitals.life;
+        };
+        if vitals.life != 0.0
+            || vitals.max_life <= 0.0
+            || vitals.regen.life_per_second <= 0.0
+            || vitals.regen.life_type != RegenType::Always
+            || record.decay.is_none()
+            || now - from < f64::from(delay)
+        {
+            return vitals.life;
+        }
+        // Matches f32 multiply (0x99ffe0): 0.5f * 0.0001f = 0x3851b717, 0.25f * 0.0001f = 0x37d1b717.
+        (vitals.regen.life_per_second * delay).min(vitals.max_life)
     }
 
     fn blight_seconds(
