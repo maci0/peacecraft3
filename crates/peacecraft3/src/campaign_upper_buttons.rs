@@ -595,15 +595,19 @@ fn project(
             if source.backdrop_images.contains_key(&key) {
                 continue;
             }
-            match read(&reader, icon_path, 4 << 20, &mut source.receipts) {
-                Ok(bytes) => match pcx_gfx::load_image_bounded(&bytes, icon_path, 16 << 20) {
-                    Ok(decoded) => {
-                        let mut image = crate::menu_composition::image(&decoded);
-                        image.sampler = bevy::image::ImageSampler::Descriptor(image_sampler(false));
-                        source.backdrop_images.insert(key, images.add(image));
+            let resolved = resolve_quest_icon(&reader, icon_path, &mut source.receipts);
+            match resolved {
+                Ok((bytes, used_path)) => {
+                    match pcx_gfx::load_image_bounded(&bytes, &used_path, 16 << 20) {
+                        Ok(decoded) => {
+                            let mut image = crate::menu_composition::image(&decoded);
+                            image.sampler =
+                                bevy::image::ImageSampler::Descriptor(image_sampler(false));
+                            source.backdrop_images.insert(key, images.add(image));
+                        }
+                        Err(error) => warn!("quest icon {used_path:?} decode failed: {error}"),
                     }
-                    Err(error) => warn!("quest icon {icon_path:?} decode failed: {error}"),
-                },
+                }
                 Err(error) => warn!("quest icon {icon_path:?} read failed: {error}"),
             }
         }
@@ -693,6 +697,34 @@ pub(crate) fn read(
         .map_err(|e| format!("{path}: {e}"))?;
     receipts.push(peacecraft3::map_binding::receipt(&asset));
     Ok(asset.bytes)
+}
+
+/// Resolves a quest icon texture path, falling back from `.tga` to `.blp`
+/// because authored map scripts (`QuestSetIconPath`) may reference `.tga`
+/// while shipped archives store the converted `.blp` texture.
+fn resolve_quest_icon(
+    reader: &pcx_assets::Resolver,
+    icon_path: &str,
+    receipts: &mut Vec<peacecraft3::map_binding::AssetReceipt>,
+) -> Result<(Vec<u8>, String), String> {
+    match read(reader, icon_path, 4 << 20, receipts) {
+        Ok(bytes) => Ok((bytes, icon_path.to_string())),
+        Err(first_error) => {
+            let Some(blp_path) = tga_to_blp(icon_path) else {
+                return Err(first_error);
+            };
+            read(reader, &blp_path, 4 << 20, receipts)
+                .map(|bytes| (bytes, blp_path))
+                .map_err(|blp_error| format!("{first_error}; fallback {blp_error}"))
+        }
+    }
+}
+
+fn tga_to_blp(path: &str) -> Option<String> {
+    let suffix_start = path.len().checked_sub(4)?;
+    let (stem, ext) = path.split_at_checked(suffix_start)?;
+    ext.eq_ignore_ascii_case(".tga")
+        .then(|| format!("{stem}.blp"))
 }
 pub(crate) fn text(
     reader: &pcx_assets::Resolver,
@@ -3263,5 +3295,19 @@ mod supplied_asset_tests {
         for key in ["QUESTCOMPLETED", "QUESTFAILED", "MESSAGE_LOG", "OK"] {
             assert!(menu_text::global_string(&globals, key).is_some(), "{key}");
         }
+    }
+
+    #[test]
+    fn quest_icon_tga_maps_to_blp_safely() {
+        assert_eq!(
+            tga_to_blp(r"ReplaceableTextures\CommandButtons\BTNRepair.tga").as_deref(),
+            Some(r"ReplaceableTextures\CommandButtons\BTNRepair.blp")
+        );
+        assert_eq!(
+            tga_to_blp("BTNHellscream.TGA").as_deref(),
+            Some("BTNHellscream.blp")
+        );
+        assert_eq!(tga_to_blp("BTNRepair.blp"), None);
+        assert_eq!(tga_to_blp("a"), None);
     }
 }
