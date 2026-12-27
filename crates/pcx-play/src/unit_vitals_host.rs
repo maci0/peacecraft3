@@ -272,6 +272,19 @@ fn regen_type(definition: &Definition) -> Result<RegenType, String> {
     }
 }
 
+/// Applies Legacy 1.29.2.9231 `0x800ff0 -> 0x801110 -> 0x8c47a0`: computes
+/// `delta = real::sub(target, current)` (`0x9a00b0`) and returns `real::add(current, delta)`
+/// (`0x9a01c0`), preserving native cancellation loss (e.g. `420.0 + (4.2 - 420.0) = 0x40866680`).
+fn native_assign_pool(current: f32, target: f32) -> f32 {
+    let (Ok(cur), Ok(tgt)) = (real::from_f32(current), real::from_f32(target)) else {
+        return target;
+    };
+    let Ok(delta) = real::sub(tgt, cur) else {
+        return target;
+    };
+    real::add(cur, delta).map(f32::from_bits).unwrap_or(target)
+}
+
 impl ObjectHost {
     pub(super) fn blight_native(
         &mut self,
@@ -1450,15 +1463,19 @@ impl ObjectHost {
         };
         match states.iter().position(|&s| s == enumerand) {
             Some(0) => {
-                v.life = value.min(v.max_life);
                 if let (Some(nr), Some(p)) = (v.regen.native.as_mut(), point) {
+                    v.life = native_assign_pool(v.life, value).min(v.max_life);
                     nr.set_life(v.life, v.max_life, p);
+                } else {
+                    v.life = value.min(v.max_life);
                 }
             }
             Some(2) => {
-                v.mana = value.clamp(0.0, v.max_mana);
                 if let (Some(nr), Some(p)) = (v.regen.native.as_mut(), point) {
+                    v.mana = native_assign_pool(v.mana, value).clamp(0.0, v.max_mana);
                     nr.set_mana(v.mana, v.max_mana, p);
+                } else {
+                    v.mana = value.clamp(0.0, v.max_mana);
                 }
             }
             Some(1 | 3) => {}
@@ -1821,5 +1838,57 @@ mod tests {
         assert_eq!(nr.mana_stamp, p2);
         assert_eq!(nr.mana_rate_bits, Some(2.0_f32.to_bits()));
         assert_eq!(m3.to_bits(), m2.to_bits());
+    }
+
+    #[test]
+    fn native_assign_pool_preserves_0x8c47a0_delta_cancellation() {
+        let base_life = native_assign_pool(420.0, 0.01_f32 * 420.0);
+        assert_eq!(base_life.to_bits(), 0x4086_6680);
+        assert_eq!(native_assign_pool(495.0, 0.0).to_bits(), 0);
+        assert_eq!(
+            native_assign_pool(0.0, 100.0).to_bits(),
+            100.0_f32.to_bits()
+        );
+
+        // Projecting 4.200012207 (0x40866680) at 0.25/s on the 0.005f RZ clock matches
+        // Human02 hfoo@p8[6].life across all exponent regimes (t=0, 7, 8, 15, 16, 23).
+        let step_bits = 0.005_f32.to_bits();
+        let min_bits = 0.0001_f32.to_bits();
+        let cycle_bits = 300.0_f32.to_bits();
+        let origin = Point { cycle: 0, local: 0 };
+        let mut nr = NativeRegen::new(base_life, 420.0, 0.0, 0.0, origin);
+        let mut life = base_life;
+        let mut now_point = origin;
+        let expected: &[(usize, u32)] = &[
+            (50, 0x4088_667f),
+            (400, 0x4096_667f),
+            (450, 0x4098_667b),
+            (800, 0x40a6_6665),
+            (850, 0x40a8_665b),
+            (1200, 0x40b6_6619),
+        ];
+        for step in 1..=1200usize {
+            now_point.local = real::add(now_point.local, step_bits).unwrap();
+            life = NativeRegen::project_pool(
+                life,
+                f32::NEG_INFINITY,
+                420.0,
+                0.25,
+                &mut nr.life_base_bits,
+                &mut nr.life_projected_bits,
+                &mut nr.life_max_bits,
+                &mut nr.life_rate_bits,
+                &mut nr.life_stamp,
+                nr.last_point,
+                now_point,
+                min_bits,
+                cycle_bits,
+            )
+            .unwrap();
+            nr.last_point = now_point;
+            if let Some(&(_, expected_bits)) = expected.iter().find(|&&(s, _)| s == step) {
+                assert_eq!(life.to_bits(), expected_bits, "step={step}");
+            }
+        }
     }
 }
