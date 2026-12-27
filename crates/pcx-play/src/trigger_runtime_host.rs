@@ -464,11 +464,6 @@ impl ObjectHost {
             return Ok(Some(pcx_script::ScriptCall::Spawn(callbacks)));
         }
         let mut evaluation = self.trigger_condition_evaluation(*trigger)?;
-        let Some(function) = evaluation.advance(self, true)? else {
-            return Ok(Some(pcx_script::ScriptCall::Return(Value::Bool(
-                evaluation.accepted,
-            ))));
-        };
         if self.callbacks.len() >= pcx_script::eval::MAX_CALL_DEPTH as usize {
             return Err(self
                 .inner
@@ -477,12 +472,33 @@ impl ObjectHost {
         self.callbacks
             .try_reserve(1)
             .map_err(|_| self.inner.error(name, Failure::Capacity))?;
+        let previous = self
+            .trigger_runtime
+            .as_ref()
+            .expect("checked runtime")
+            .active;
+        let Some(function) =
+            self.advance_trigger_conditions(&mut evaluation, true, "TriggerEvaluate")?
+        else {
+            return Ok(Some(pcx_script::ScriptCall::Return(Value::Bool(
+                evaluation.accepted,
+            ))));
+        };
         let state = self.trigger_runtime.as_mut().expect("checked runtime");
-        self.callbacks.push(NativeCallback::Trigger(DirectCall {
-            previous: state.active,
-            evaluation,
-        }));
         state.active = Some(*trigger);
+        // Push the trigger frame underneath any BoolExpr frame pushed by advance_trigger_conditions.
+        let insert_at = if matches!(self.callbacks.last(), Some(NativeCallback::BoolExpr(_))) {
+            self.callbacks.len() - 1
+        } else {
+            self.callbacks.len()
+        };
+        self.callbacks.insert(
+            insert_at,
+            NativeCallback::Trigger(DirectCall {
+                previous,
+                evaluation,
+            }),
+        );
         Ok(Some(pcx_script::ScriptCall::Call(function)))
     }
 
@@ -543,6 +559,43 @@ impl ObjectHost {
         }
     }
 
+    fn advance_trigger_conditions(
+        &mut self,
+        evaluation: &mut ConditionEvaluation,
+        initial: bool,
+        name: &'static str,
+    ) -> Result<Option<FunctionId>, Error> {
+        evaluation.accepted &= initial;
+        // Native trigger condition lists evaluate every remaining condition (ANDing results),
+        // unlike `And(a, b)` combinators which short-circuit.
+        loop {
+            let Some(index) = evaluation.next else {
+                return Ok(None);
+            };
+            if matches!(
+                self.inner.arena.get(index),
+                Some(Entry::DeadTriggerCondition)
+            ) {
+                evaluation.accepted = false;
+                evaluation.next = None;
+                return Ok(None);
+            }
+            let Some(Entry::TriggerCondition(record)) = self.inner.arena.get(index) else {
+                return Err(self.inner.error(name, Failure::Identity));
+            };
+            let expr = self.resolve_boolexpr(record.condition, name)?;
+            evaluation.next = self.next_trigger_condition(evaluation.trigger, index + 1);
+            match self.start_boolexpr(&expr, name)? {
+                super::boolexpr_combinators::BoolExprStart::Call(function) => {
+                    return Ok(Some(function));
+                }
+                super::boolexpr_combinators::BoolExprStart::Immediate(result) => {
+                    evaluation.accepted &= result;
+                }
+            }
+        }
+    }
+
     pub(super) fn continue_trigger_call(
         &mut self,
         value: Value,
@@ -557,14 +610,22 @@ impl ObjectHost {
                 Failure::TriggerState("condition did not return boolean"),
             ));
         };
-        let Some(NativeCallback::Trigger(frame)) = self.callbacks.last() else {
-            return Err(self
-                .inner
-                .error(name, Failure::TriggerState("no active call")));
+        let mut evaluation = match self.callbacks.last() {
+            Some(NativeCallback::Trigger(frame)) => frame.evaluation,
+            _ => {
+                return Err(self
+                    .inner
+                    .error(name, Failure::TriggerState("no active call")));
+            }
         };
-        let mut evaluation = frame.evaluation;
-        let next = evaluation.advance(self, accepted)?;
-        let Some(NativeCallback::Trigger(frame)) = self.callbacks.last_mut() else {
+        let next = self.advance_trigger_conditions(&mut evaluation, accepted, name)?;
+        // Locate Trigger frame (it may now sit directly below a newly pushed BoolExpr frame).
+        let trigger_pos = self
+            .callbacks
+            .iter()
+            .rposition(|frame| matches!(frame, NativeCallback::Trigger(_)))
+            .expect("active trigger call");
+        let NativeCallback::Trigger(frame) = &mut self.callbacks[trigger_pos] else {
             unreachable!("active trigger call");
         };
         frame.evaluation = evaluation;

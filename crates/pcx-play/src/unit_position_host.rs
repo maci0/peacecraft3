@@ -1,15 +1,17 @@
+use super::boolexpr_combinators::{BoolExpr, BoolExprStart};
 use super::{Entry, Error, ExecutedUnit, Failure, NativeCallback, ObjectHost};
 use crate::unit_placement::{Placement, Prepared};
 use pcx_objects::editor::{FieldKind, FieldSource, SlkId};
-use pcx_script::{HandleId, ScriptCall, Value, value::FunctionId};
+use pcx_script::{HandleId, ScriptCall, Value};
 use pcx_sim::world::{Definition, FieldValue};
+use std::sync::Arc;
 
 pub(super) struct Enumeration {
     native: &'static str,
     group: HandleId,
     candidates: Vec<HandleId>,
     next: usize,
-    predicate: FunctionId,
+    predicate: Arc<BoolExpr>,
     count: Option<crate::unit_placement::group_count::Cursor>,
 }
 
@@ -334,11 +336,7 @@ impl ObjectHost {
             let predicate = match query_args.last() {
                 Some(Value::Null) => None,
                 Some(Value::Handle(filter)) if callbacks => {
-                    Some(match self.inner.entry(*filter)? {
-                        Entry::Filter { .. } => self.filter_callback(*filter)?.function,
-                        Entry::Condition { .. } => self.condition_callback(*filter)?.function,
-                        _ => return Err(self.inner.error(name, Failure::WrongFamily)),
-                    })
+                    Some(self.resolve_boolexpr(*filter, name)?)
                 }
                 _ => return Err(self.inner.error(name, Failure::Signature)),
             };
@@ -387,11 +385,7 @@ impl ObjectHost {
             };
             let predicate = match args.last() {
                 Some(Value::Null) => None,
-                Some(Value::Handle(filter)) => Some(match self.inner.entry(*filter)? {
-                    Entry::Filter { .. } => self.filter_callback(*filter)?.function,
-                    Entry::Condition { .. } => self.condition_callback(*filter)?.function,
-                    _ => return Err(self.inner.error(name, Failure::WrongFamily)),
-                }),
+                Some(Value::Handle(filter)) => Some(self.resolve_boolexpr(*filter, name)?),
                 _ => return Err(self.inner.error(name, Failure::Signature)),
             };
             return self.begin_unit_enumeration(name, group, candidates, predicate);
@@ -405,11 +399,7 @@ impl ObjectHost {
                 Failure::UnitState("group, query handle and boolean expression required"),
             ));
         };
-        let predicate = match self.inner.entry(*filter)? {
-            Entry::Filter { .. } => self.filter_callback(*filter)?.function,
-            Entry::Condition { .. } => self.condition_callback(*filter)?.function,
-            _ => return Err(self.inner.error(name, Failure::WrongFamily)),
-        };
+        let predicate = self.resolve_boolexpr(*filter, name)?;
         let (group, candidates) = if name == "GroupEnumUnitsOfPlayer" {
             self.player_candidates(group, *subject)?
         } else {
@@ -519,7 +509,7 @@ impl ObjectHost {
         name: &'static str,
         group: HandleId,
         candidates: Vec<HandleId>,
-        predicate: Option<FunctionId>,
+        predicate: Option<Arc<BoolExpr>>,
     ) -> Result<Option<ScriptCall>, Error> {
         self.begin_unit_enumeration_counted(name, group, candidates, predicate, None)
     }
@@ -529,7 +519,7 @@ impl ObjectHost {
         name: &'static str,
         group: HandleId,
         mut candidates: Vec<HandleId>,
-        predicate: Option<FunctionId>,
+        predicate: Option<Arc<BoolExpr>>,
         count: Option<crate::unit_placement::group_count::Cursor>,
     ) -> Result<Option<ScriptCall>, Error> {
         if count.is_some_and(|c| c.full()) {
@@ -576,11 +566,62 @@ impl ObjectHost {
             native: name,
             group,
             candidates,
-            next: 1,
+            next: 0,
             predicate,
             count,
         }));
-        Ok(Some(ScriptCall::Call(predicate)))
+        self.advance_rectangle_call().map(Some)
+    }
+
+    fn advance_rectangle_call(&mut self) -> Result<ScriptCall, Error> {
+        loop {
+            let (name, group, candidate, predicate) = match self.callbacks.last_mut() {
+                Some(NativeCallback::Rectangle(frame)) => {
+                    if frame.next >= frame.candidates.len()
+                        || frame.count.is_some_and(|count| count.full())
+                    {
+                        self.callbacks.pop();
+                        return Ok(ScriptCall::Return(Value::Null));
+                    }
+                    frame.next += 1;
+                    (
+                        frame.native,
+                        frame.group,
+                        frame.candidates[frame.next - 1],
+                        Arc::clone(&frame.predicate),
+                    )
+                }
+                _ => {
+                    return Err(self.inner.error(
+                        "unit enumeration",
+                        Failure::UnitState("no active unit predicate"),
+                    ));
+                }
+            };
+            match self.start_boolexpr(&predicate, name)? {
+                BoolExprStart::Call(function) => return Ok(ScriptCall::Call(function)),
+                BoolExprStart::Immediate(accepted) => {
+                    let inserted = accepted && !self.members.contains(&(group, candidate));
+                    if inserted {
+                        if self.members.len() >= self.group_limit.unwrap_or(0) {
+                            return Err(self
+                                .inner
+                                .error(name, Failure::Budget("group membership")));
+                        }
+                        self.members
+                            .try_reserve(1)
+                            .map_err(|_| self.inner.error(name, Failure::Capacity))?;
+                        self.members.push((group, candidate));
+                    }
+                    let Some(NativeCallback::Rectangle(frame)) = self.callbacks.last_mut() else {
+                        unreachable!("active rectangle predicate");
+                    };
+                    if inserted && let Some(count) = &mut frame.count {
+                        count.insert();
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn continue_rectangle_call(&mut self, value: Value) -> Result<ScriptCall, Error> {
@@ -621,8 +662,7 @@ impl ObjectHost {
             count.insert();
         }
         if frame.next < frame.candidates.len() && !frame.count.is_some_and(|count| count.full()) {
-            frame.next += 1;
-            return Ok(ScriptCall::Call(frame.predicate));
+            return self.advance_rectangle_call();
         }
         self.callbacks.pop();
         Ok(ScriptCall::Return(Value::Null))

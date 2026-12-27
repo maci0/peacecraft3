@@ -109,10 +109,13 @@ impl ObjectHost {
             // file_sound_host.rs
             "CreateSound",
             "CreateSoundFilenameWithLabel",
-            // filter_host.rs / condition_host.rs
+            // filter_host.rs / condition_host.rs / boolexpr_combinators_host.rs
+            "And",
             "DestroyBoolExpr",
             "DestroyCondition",
             "DestroyFilter",
+            "Not",
+            "Or",
             // fog_modifier_host.rs
             "CreateFogModifierRadius",
             "CreateFogModifierRadiusLoc",

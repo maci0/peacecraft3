@@ -196,6 +196,7 @@ enum NativeCallback {
     Group(group_iteration::Iteration),
     Force(group_iteration::Iteration),
     ForceEnum(forces::ForceFilterFrame),
+    BoolExpr(boolexpr_combinators::BoolExprFrame),
 }
 pub type TimerHost = ObjectHost;
 impl ObjectHost {
@@ -448,6 +449,7 @@ impl ObjectHost {
                 .condition_callback(id)
                 .map(|_| ())
                 .map_err(|e| fail(e.failure)),
+            Entry::BoolExpr { .. } => Ok(()),
             Entry::DeadBoolExpr => Err(fail(Failure::Identity)),
             _ => Err(fail(Failure::WrongFamily)),
         }
@@ -979,6 +981,7 @@ impl Host for ObjectHost {
                 self.continue_member_call()
             }
             Some(NativeCallback::ForceEnum(_)) => self.continue_force_enum(value),
+            Some(NativeCallback::BoolExpr(_)) => self.continue_boolexpr(value),
             None => return Err("no native script callback is active".into()),
         }
         .map_err(|e| e.to_string())
@@ -1390,6 +1393,9 @@ impl ObjectHost {
         if let Some(result) = self.force_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.boolexpr_combinator_native(name, args) {
+            return result.map_err(|e| e.to_string());
+        }
         if let Some(result) = self.condition_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
@@ -1590,6 +1596,8 @@ mod unit_explosion;
 #[path = "unit_food_use_host.rs"]
 mod unit_food_use;
 
+#[path = "boolexpr_combinators_host.rs"]
+pub(super) mod boolexpr_combinators;
 #[path = "boolexpr_destroy_host.rs"]
 mod boolexpr_destroy;
 #[path = "item_drop_host.rs"]

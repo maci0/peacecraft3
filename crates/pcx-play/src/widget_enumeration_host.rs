@@ -33,11 +33,14 @@ const SPECS: [Spec; 2] = [
         kind: Kind::Destructable,
     },
 ];
+use super::boolexpr_combinators::{BoolExpr, BoolExprStart};
+use std::sync::Arc;
+
 pub(super) struct Enumeration {
     spec: &'static Spec,
     candidates: Vec<HandleId>,
     at: usize,
-    predicate: Option<FunctionId>,
+    predicate: Option<Arc<BoolExpr>>,
     action: FunctionId,
     filtering: bool,
 }
@@ -122,11 +125,7 @@ impl ObjectHost {
         }
         let predicate = match filter {
             Value::Null => None,
-            Value::Handle(id) => Some(match self.inner.entry(*id)? {
-                Entry::Filter { .. } => self.filter_callback(*id)?.function,
-                Entry::Condition { .. } => self.condition_callback(*id)?.function,
-                _ => return Err(self.inner.error(name, Failure::WrongFamily)),
-            }),
+            Value::Handle(id) => Some(self.resolve_boolexpr(*id, name)?),
             _ => return Err(fail("filter must be a boolexpr or null")),
         };
         if self.callbacks.len() >= pcx_script::eval::MAX_CALL_DEPTH as usize {
@@ -181,7 +180,24 @@ impl ObjectHost {
                 continue;
             }
             frame.filtering = frame.predicate.is_some();
-            return Ok(ScriptCall::Call(frame.predicate.unwrap_or(frame.action)));
+            let (name, predicate, action) =
+                (frame.spec.name, frame.predicate.clone(), frame.action);
+            let Some(predicate) = predicate else {
+                return Ok(ScriptCall::Call(action));
+            };
+            match self.start_boolexpr(&predicate, name)? {
+                BoolExprStart::Call(function) => return Ok(ScriptCall::Call(function)),
+                BoolExprStart::Immediate(accepted) => {
+                    let Some(NativeCallback::Widget(frame)) = self.callbacks.last_mut() else {
+                        unreachable!()
+                    };
+                    if accepted {
+                        frame.filtering = false;
+                        return Ok(ScriptCall::Call(action));
+                    }
+                    frame.at += 1;
+                }
+            }
         }
     }
     pub(super) fn continue_widget_call(&mut self, value: Value) -> Result<ScriptCall, Error> {

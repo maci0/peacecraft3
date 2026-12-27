@@ -10,6 +10,8 @@ use crate::playercolor_host::{
 use pcx_script::{HandleId, Host, Value};
 use std::sync::Arc;
 
+#[path = "boolexpr_combinators_tests.rs"]
+mod boolexpr_combinators;
 #[path = "player_local_tests.rs"]
 mod local_player;
 #[path = "message_host_tests.rs"]

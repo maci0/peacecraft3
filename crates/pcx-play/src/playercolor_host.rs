@@ -406,6 +406,11 @@ enum Entry {
     Condition {
         function: FunctionId,
     },
+    /// One composite `And`/`Or`/`Not` `boolexpr` node; operands are snapshotted.
+    BoolExpr {
+        expr: std::sync::Arc<objects::boolexpr_combinators::BoolExpr>,
+        depth: u16,
+    },
     /// One `triggeraction` handle. The callback is not run at registration.
     TriggerAction {
         trigger: HandleId,
@@ -905,6 +910,7 @@ impl EnumHost {
                 .ret
                 .kind
                 .name(),
+            Entry::BoolExpr { .. } => "boolexpr",
         })
     }
     pub fn symbolic_value(&self, id: HandleId, kind: &str) -> Result<i32, Error> {

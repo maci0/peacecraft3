@@ -1,9 +1,9 @@
 //! Explicit force memberships on the existing session arena.
 use super::super::{Entry, Error, Failure, below};
+use super::boolexpr_combinators::{BoolExpr, BoolExprStart};
 use super::group_iteration::Iteration;
 use super::{NativeCallback, ObjectHost};
 use crate::map_admission::ParsedMapContext;
-use pcx_script::value::FunctionId;
 use pcx_script::{HandleId, ScriptCall, Value};
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ pub(super) struct ForceFilterFrame {
     force: HandleId,
     candidates: Vec<HandleId>,
     next: usize,
-    predicate: FunctionId,
+    predicate: Arc<BoolExpr>,
     mode: ForceEnumMode,
     limit: u32,
     inserted: u32,
@@ -511,19 +511,10 @@ impl ObjectHost {
         &self,
         name: &'static str,
         filter: &Value,
-    ) -> Result<Option<FunctionId>, Error> {
+    ) -> Result<Option<Arc<BoolExpr>>, Error> {
         match filter {
             Value::Null => Ok(None),
-            Value::Handle(id) => match self
-                .inner
-                .entry(*id)
-                .map_err(|e| self.inner.error(name, e.failure))?
-            {
-                Entry::Filter { .. } => self.filter_callback(*id).map(|cb| Some(cb.function)),
-                Entry::Condition { .. } => self.condition_callback(*id).map(|cb| Some(cb.function)),
-                Entry::DeadBoolExpr => Err(self.inner.error(name, Failure::Identity)),
-                _ => Err(self.inner.error(name, Failure::WrongFamily)),
-            },
+            Value::Handle(id) => self.resolve_boolexpr(*id, name).map(Some),
             _ => Err(self
                 .inner
                 .error(name, Failure::ForceState("expected boolexpr or null"))),
@@ -720,13 +711,60 @@ impl ObjectHost {
                 native: name,
                 force,
                 candidates,
-                next: 1,
+                next: 0,
                 predicate,
                 mode,
                 limit,
                 inserted: 0,
             }));
-        Ok(Some(ScriptCall::Call(predicate)))
+        self.advance_force_enum().map(Some)
+    }
+    fn advance_force_enum(&mut self) -> Result<ScriptCall, Error> {
+        loop {
+            let (name, force, candidate, mode, limit, predicate) = match self.callbacks.last_mut() {
+                Some(NativeCallback::ForceEnum(frame)) => {
+                    if frame.next >= frame.candidates.len() || frame.inserted >= frame.limit {
+                        self.callbacks.pop();
+                        return Ok(ScriptCall::Return(Value::Null));
+                    }
+                    frame.next += 1;
+                    (
+                        frame.native,
+                        frame.force,
+                        frame.candidates[frame.next - 1],
+                        frame.mode,
+                        frame.limit,
+                        Arc::clone(&frame.predicate),
+                    )
+                }
+                _ => {
+                    return Err(self
+                        .inner
+                        .error(ENUM_PLAYERS, Failure::ForceState("no active force filter")));
+                }
+            };
+            match self.start_boolexpr(&predicate, name)? {
+                BoolExprStart::Call(function) => return Ok(ScriptCall::Call(function)),
+                BoolExprStart::Immediate(accepted) => {
+                    let alliance_ok = self.force_alliance_match(name, mode, candidate)?;
+                    let inserted = if accepted && alliance_ok {
+                        self.push_force_enum_member(name, force, candidate)?
+                    } else {
+                        false
+                    };
+                    let Some(NativeCallback::ForceEnum(frame)) = self.callbacks.last_mut() else {
+                        unreachable!("active force filter frame");
+                    };
+                    if inserted {
+                        frame.inserted = frame.inserted.saturating_add(1);
+                    }
+                    if frame.inserted >= limit {
+                        self.callbacks.pop();
+                        return Ok(ScriptCall::Return(Value::Null));
+                    }
+                }
+            }
+        }
     }
     pub(super) fn continue_force_enum(&mut self, value: Value) -> Result<ScriptCall, Error> {
         let (name, force, candidate, mode, limit) = match self.callbacks.last() {
@@ -765,8 +803,7 @@ impl ObjectHost {
             frame.inserted = frame.inserted.saturating_add(1);
         }
         if frame.next < frame.candidates.len() && frame.inserted < limit {
-            frame.next += 1;
-            return Ok(ScriptCall::Call(frame.predicate));
+            return self.advance_force_enum();
         }
         self.callbacks.pop();
         Ok(ScriptCall::Return(Value::Null))

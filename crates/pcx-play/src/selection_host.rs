@@ -215,11 +215,7 @@ impl ObjectHost {
         };
         let predicate = match filter {
             Value::Null => None,
-            Value::Handle(id) => Some(match self.inner.entry(*id)? {
-                Entry::Filter { .. } => self.filter_callback(*id)?.function,
-                Entry::Condition { .. } => self.condition_callback(*id)?.function,
-                _ => return Err(self.inner.error(name, Failure::WrongFamily)),
-            }),
+            Value::Handle(id) => Some(self.resolve_boolexpr(*id, name)?),
             _ => return Err(self.inner.error(name, Failure::WrongFamily)),
         };
         self.begin_unit_enumeration("GroupEnumUnitsSelected", group, candidates, predicate)

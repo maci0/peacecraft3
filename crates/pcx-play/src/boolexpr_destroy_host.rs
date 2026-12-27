@@ -64,7 +64,10 @@ impl ObjectHost {
             _ => return Err(self.inner.error(native, Failure::Arguments)),
         };
         match (kind, self.inner.entry(id)?) {
-            (DestroyKind::Any, Entry::Filter { .. } | Entry::Condition { .. })
+            (
+                DestroyKind::Any,
+                Entry::Filter { .. } | Entry::Condition { .. } | Entry::BoolExpr { .. },
+            )
             | (DestroyKind::Condition, Entry::Condition { .. })
             | (DestroyKind::Filter, Entry::Filter { .. }) => {}
             (_, Entry::DeadBoolExpr) => return Err(self.inner.error(native, Failure::Identity)),
