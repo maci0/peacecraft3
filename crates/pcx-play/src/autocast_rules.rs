@@ -146,21 +146,20 @@ const SCANS_PER_CLASS: usize = 3;
 /// One data scan for the vtables that share an ON handler.
 const FAMILY_SCANS: usize = 1;
 fn decode_heal_cooldown_pad(
-    vtable: &[u8],
+    table: u32,
     read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
 ) -> Result<f32, String> {
     // `CAbilityHeal` / `CAbilityNeutralHeal` slot `+0x42c` (`0xbed2f0`):
-    // `+0x84: push <imm32>` supplies the float added to `Cool` (`0xbed374`).
-    let slot = 0x42cusize;
-    if vtable.len() < slot + 4 {
-        return Err("heal effect slot outside vtable".into());
-    }
-    let effect_va = word(vtable, slot)?;
+    // `+0x84: push <imm32>` supplies the `.data` float added to `Cool` (`0xbed374`).
+    let slot_va = table
+        .checked_add(0x42c)
+        .ok_or("heal effect slot overflow")?;
+    let effect_va = word(&read(slot_va, 4, false)?, 0)?;
     let b = read(effect_va, 0x90, true)?;
     shape(&b, 0x84, &[0x68])?;
     shape(&b, 0x89, &[0xff, 0x77, 0x50])?;
     let pad_va = word(&b, 0x85)?;
-    let raw = read(pad_va, 4, true)?;
+    let raw = read(pad_va, 4, false)?;
     let pad = f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
     if !pad.is_finite() || pad < 0.0 {
         return Err("heal cooldown pad is not finite and non-negative".into());
@@ -169,16 +168,15 @@ fn decode_heal_cooldown_pad(
 }
 
 fn decode_min_life_ratio(
-    vtable: &[u8],
+    table: u32,
     read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
 ) -> Result<f32, String> {
     // `CAbilityFaerieFire` (`0xc3cc90`) `+0x46: movss xmm0, [imm32]` (`0xc3ccd6`).
     // `CAbilityBloodlust`/`CAbilityFrenzy` (`0xbfc6a0`) `+0xee: movss xmm0, [imm32]` (`0xbfc78e`).
-    let slot = 0x458usize;
-    if vtable.len() < slot + 4 {
-        return Err("autocast filter slot outside vtable".into());
-    }
-    let f458_va = word(vtable, slot)?;
+    let slot_va = table
+        .checked_add(0x458)
+        .ok_or("autocast filter slot overflow")?;
+    let f458_va = word(&read(slot_va, 4, false)?, 0)?;
     for (offset, cmp_bytes) in [
         (0x46usize, &[0x0f, 0x2f, 0x45, 0x08][..]),
         (0xeeusize, &[0xf3, 0x0f, 0x10, 0x4d, 0x08][..]),
@@ -188,7 +186,7 @@ fn decode_min_life_ratio(
             && shape(&b, offset + 8, cmp_bytes).is_ok()
         {
             let ratio_va = word(&b, offset + 4)?;
-            let raw = read(ratio_va, 4, true)?;
+            let raw = read(ratio_va, 4, false)?;
             let ratio = f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
             if ratio.is_finite() && (0.0..=1.0).contains(&ratio) {
                 return Ok(ratio);
@@ -467,8 +465,8 @@ impl Rules {
                 enable: enable.map(|e| e.enable),
                 tick: TickTiming::read(table, &mut read).ok(),
                 negative_filter: NegativeFilter::read(table, &mut read).ok(),
-                cooldown_pad: decode_heal_cooldown_pad(&vtable, &mut read).ok(),
-                min_life_ratio: decode_min_life_ratio(&vtable, &mut read).ok(),
+                cooldown_pad: decode_heal_cooldown_pad(table, &mut read).ok(),
+                min_life_ratio: decode_min_life_ratio(table, &mut read).ok(),
                 ..class
             });
             if let Some(e) = enable

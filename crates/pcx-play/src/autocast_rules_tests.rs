@@ -764,3 +764,33 @@ fn alarm_code_refuses_differing_getters_and_changed_bit_operations() {
     memory.truncate(3);
     assert!(read_alarm(&memory).is_err());
 }
+
+#[test]
+fn heal_cooldown_pad_and_min_life_ratio_read_full_vtable_slots_and_data_floats() {
+    let table = 0x00f6_4000u32;
+    let effect_va = 0x00be_d2f0u32;
+    let filter_va = 0x00c3_cc90u32;
+    let pad_va = 0x010d_b058u32;
+    let ratio_va = 0x010d_b078u32;
+    let mut effect = [0u8; 0x90];
+    effect[0x84] = 0x68;
+    effect[0x85..0x89].copy_from_slice(&pad_va.to_le_bytes());
+    effect[0x89..0x8c].copy_from_slice(&[0xff, 0x77, 0x50]);
+    let mut filter = [0u8; 0x56];
+    filter[0x46..0x4a].copy_from_slice(&[0xf3, 0x0f, 0x10, 0x05]);
+    filter[0x4a..0x4e].copy_from_slice(&ratio_va.to_le_bytes());
+    filter[0x4e..0x52].copy_from_slice(&[0x0f, 0x2f, 0x45, 0x08]);
+    let mut read = |va: u32, n: usize, exec: bool| -> Result<Vec<u8>, String> {
+        match (va, n, exec) {
+            (v, 4, false) if v == table + 0x42c => Ok(effect_va.to_le_bytes().to_vec()),
+            (v, 4, false) if v == table + 0x458 => Ok(filter_va.to_le_bytes().to_vec()),
+            (v, 4, false) if v == pad_va => Ok(0.01f32.to_le_bytes().to_vec()),
+            (v, 4, false) if v == ratio_va => Ok(0.1f32.to_le_bytes().to_vec()),
+            (v, len, true) if v == effect_va && len <= effect.len() => Ok(effect[..len].to_vec()),
+            (v, len, true) if v == filter_va && len <= filter.len() => Ok(filter[..len].to_vec()),
+            _ => Err(format!("unexpected read {va:#x} len={n} exec={exec}")),
+        }
+    };
+    assert_eq!(decode_heal_cooldown_pad(table, &mut read), Ok(0.01));
+    assert_eq!(decode_min_life_ratio(table, &mut read), Ok(0.1));
+}
