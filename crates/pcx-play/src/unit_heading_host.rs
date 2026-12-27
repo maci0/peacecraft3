@@ -1145,8 +1145,16 @@ impl ObjectHost {
                     let rem = (f64::from(target[0]) - f64::from(next_kin.pos[0]))
                         .hypot(f64::from(target[1]) - f64::from(next_kin.pos[1]));
                     let is_last = motion.next + 1 == motion.path.len();
-                    let reached = rem <= f64::from(motion.reach).max(f64::from(step_len));
-                    let next_pos = if reached && is_last {
+                    // `route_outcome(..., reach)` already terminates `motion.path` at the
+                    // approach point (`reach` away from `motion.goal`), so comparing `rem` to
+                    // `motion.reach` double-counts `reach` and teleports arriving units. Compare
+                    // `motion.reach` against `motion.goal` instead (also covers `pathing_off`).
+                    let goal_rem = (f64::from(motion.goal[0]) - f64::from(next_kin.pos[0]))
+                        .hypot(f64::from(motion.goal[1]) - f64::from(next_kin.pos[1]));
+                    let at_waypoint = rem <= f64::from(step_len);
+                    let at_goal_reach = is_last && goal_rem <= f64::from(motion.reach);
+                    let reached = at_waypoint || at_goal_reach;
+                    let next_pos = if at_waypoint && is_last {
                         target
                     } else {
                         next_kin.pos
