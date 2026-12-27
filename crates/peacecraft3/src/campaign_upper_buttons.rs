@@ -2059,6 +2059,10 @@ fn quest_log(
             .spawn((
                 Node {
                     width: Val::Percent(100.),
+                    // Match `QuestItemListContainer`'s authored `Height` so
+                    // `QuestDisplay` starts at its `BOTTOMLEFT` when short,
+                    // while expanding cleanly when long lists overflow.
+                    min_height: Val::Vh(item_rect.height / crate::mainmenu::FRAME_H * 100.),
                     padding: UiRect {
                         left: Val::Vh(items_left / crate::mainmenu::FRAME_H * 100.),
                         right: Val::Vh(items_right / crate::mainmenu::FRAME_H * 100.),
@@ -2073,10 +2077,8 @@ fn quest_log(
                 ChildOf(flow),
             ))
             .id();
-        let mut has_items = false;
         for item in &quest.items {
             if let Some(description) = item.description {
-                has_items = true;
                 let text = if item.completed {
                     format!(
                         "- {description}{COMPLETED_OPEN}{}{COMPLETED_CLOSE}",
@@ -2089,14 +2091,19 @@ fn quest_log(
             }
         }
         if let Some(description) = quest.description {
-            let display_font = menu_text::render_style(&source.fdf, "QuestDisplay")?;
-            let gap = if has_items {
-                display_font.height * line_height
-            } else {
-                0.
-            };
+            // Unverified inference: reserve `QuestDisplayScrollBar`'s authored
+            // width on the right wrap edge (pending `0x885850` scrollbar trace).
+            let scrollbar_width = source
+                .fdf
+                .width("QuestDisplayScrollBar")
+                .or_else(|_| source.fdf.width("EscMenuScrollBarTemplate"))
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.)
+                .unwrap_or(0.);
             let display_left = (display_rect.left - left + inset).max(0.);
-            let display_right = (right - (display_rect.left + display_rect.width) + inset).max(0.);
+            let display_right =
+                (right - (display_rect.left + display_rect.width) + inset + scrollbar_width)
+                    .max(0.);
             let display = commands
                 .spawn((
                     Node {
@@ -2107,7 +2114,6 @@ fn quest_log(
                             top: Val::Vh(inset / crate::mainmenu::FRAME_H * 100.),
                             bottom: Val::Vh(inset / crate::mainmenu::FRAME_H * 100.),
                         },
-                        margin: UiRect::top(Val::Vh(gap / crate::mainmenu::FRAME_H * 100.)),
                         flex_shrink: 0.,
                         ..default()
                     },
