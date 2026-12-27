@@ -385,6 +385,8 @@ impl ObjectHost {
             "GetFilterUnit",
             "GetUnitX",
             "GetUnitY",
+            "GetWidgetX",
+            "GetWidgetY",
             "GroupEnumUnitsOfType",
             "GroupEnumUnitsOfTypeCounted",
             "GroupEnumUnitsInRectCounted",

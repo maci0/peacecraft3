@@ -69,6 +69,8 @@ impl ObjectHost {
         for (name, parameters, result) in [
             ("GetUnitX", &["unit"][..], "real"),
             ("GetUnitY", &["unit"][..], "real"),
+            ("GetWidgetX", &["widget"][..], "real"),
+            ("GetWidgetY", &["widget"][..], "real"),
             (
                 "GroupEnumUnitsInRect",
                 &["group", "rect", "boolexpr"][..],
@@ -713,6 +715,8 @@ impl ObjectHost {
             name,
             "GetUnitX"
                 | "GetUnitY"
+                | "GetWidgetX"
+                | "GetWidgetY"
                 | "GroupEnumUnitsInRect"
                 | "GroupEnumUnitsOfPlayer"
                 | "GroupEnumUnitsInRange"
@@ -742,6 +746,44 @@ impl ObjectHost {
                 return Ok(Value::Null);
             }
             let fail = |detail| self.inner.error(name, Failure::UnitState(detail));
+            if matches!(name, "GetWidgetX" | "GetWidgetY") {
+                let id = match args {
+                    [Value::Handle(id)] => *id,
+                    // Exe 0x497e20 / 0x497e60 return the untouched static float (0.0) when
+                    // the handle resolves to no widget object (0x483ba0), including null.
+                    [Value::Null] => return Ok(Value::Real(0.0)),
+                    _ => return Err(fail("one widget required")),
+                };
+                let axis = usize::from(name == "GetWidgetY");
+                let coord = match self
+                    .inner
+                    .entry(id)
+                    .map_err(|e| self.inner.error(name, e.failure))?
+                {
+                    Entry::Unit { record } => {
+                        let stored = record
+                            .position
+                            .ok_or_else(|| fail("accepted unit position missing"))?;
+                        let position = self
+                            .timer_game_time()
+                            .and_then(|now| self.extrapolated_unit_position(id, now))
+                            .unwrap_or(stored);
+                        position[axis]
+                    }
+                    Entry::RemovedUnit { location, .. } => {
+                        let now = self.timer_game_time();
+                        match location {
+                            Some((at, point)) if now == Some(*at) => point[axis],
+                            _ => 0.0,
+                        }
+                    }
+                    Entry::Destructable { creation, .. } => [creation.x, creation.y][axis],
+                    Entry::Item { record } => [record.x, record.y][axis],
+                    Entry::RemovedItem => 0.0,
+                    _ => return Err(self.inner.error(name, Failure::WrongFamily)),
+                };
+                return Ok(Value::Real(coord));
+            }
             if matches!(name, "GetUnitX" | "GetUnitY") {
                 let id = match args {
                     [Value::Handle(id)] => *id,

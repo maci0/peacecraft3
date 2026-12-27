@@ -3870,6 +3870,9 @@ mod inventory;
 #[path = "player_visibility_tests.rs"]
 mod player_visibility;
 
+#[path = "widget_position_tests.rs"]
+mod widget_position;
+
 fn health_create(h: &mut ObjectHost, x: f32) -> pcx_script::HandleId {
     let owner = h.native("Player", &[Value::Int(4)]).unwrap();
     let Value::Handle(id) = h
