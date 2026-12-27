@@ -469,3 +469,16 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   outputs `0.0f` speed while `force_stop != 0 || |arc| >= prop_window (+0xbc)`
   and `soft_add(base_speed, +0xb4)` once `|arc| < prop_window`, while advancing
   logical heading by `clamp(arc, -turn_rate (+0xb8), +turn_rate (+0xb8))`.
+- Velocity-integrated walking (`0x8b01c0` -> `0x8bbc50`, no drag/acceleration):
+  - `0x40d030` initializes the physics period global `0x115e9f8` from `"0.03"`.
+    (`0x8ae7c0` separately reads elapsed clock delta `[ebx+0x40] - last_stamp`,
+    clamping `|dt| < 0.0001f` at `0x10db050` to `0.0f`; `0.25s = 8 * 0.03 + 0.01s`,
+    explaining why `Human02` `Huth@p9` aligns within `dx=+0.004, dy=+0.004` at
+    `0.75s = 25 * 0.03s` and `1.50s = 50 * 0.03s`.)
+  - `0x8bc740` runs first (`pos (+0x78,+0x7c) += prev_vel (+0x80,+0x84) * dt`),
+    then `0x8bca70` sets `vel = (speed * cos(new_h), speed * sin(new_h))` and
+    zeroes `vel` when `vx² + vy² < 2e-7f` (`0x10db124`).
+- `CAbilityMove` patrol-leg builders (`0xb68f9a`, `0xb69239`, `0xb6a567`) push
+  internal sub-order `0xd0017` (`851991`) to `0x698ec0`; `GetUnitCurrentOrder`
+  (`0x4973a0`) returns `[order+0x24]`, whereas external `IssuePointOrder` uses
+  `0xd0016` (`851990` = `"patrol"`).

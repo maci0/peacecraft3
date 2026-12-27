@@ -395,8 +395,8 @@ impl Rules {
     /// 1. Evaluates `(new_heading, speed)` via [`Self::walking_step`].
     /// 2. Integrates `pos += vel * dt` using the previous frame's velocity (`0x8bc740`).
     /// 3. If `speed > 0.0`, updates `vel = (speed * cos(new_heading), speed * sin(new_heading))`
-    ///    via native `0x9a0fe0`/`0x9a1da0` (zeroing components with `|v| < self.tolerance`);
-    ///    otherwise sets `vel = [0.0, 0.0]` (`0x8b028c`).
+    ///    via native `0x9a0fe0`/`0x9a1da0` and zeroes `vel` when `vx² + vy² < self.tolerance`
+    ///    (`0x8bca70`, `[0x10db124]`); otherwise sets `vel = [0.0, 0.0]` (`0x8b028c`).
     pub fn walking_advance(
         &self,
         numeric: &NumericPolicy,
@@ -434,18 +434,14 @@ impl Rules {
                         real::from_f32(math.sine_native(step.logical)?)?,
                     )?),
                 ];
-                [
-                    if raw[0].abs() < self.tolerance {
-                        0.0
-                    } else {
-                        raw[0]
-                    },
-                    if raw[1].abs() < self.tolerance {
-                        0.0
-                    } else {
-                        raw[1]
-                    },
-                ]
+                let vx = real::from_f32(raw[0])?;
+                let vy = real::from_f32(raw[1])?;
+                let speed_sq = f32::from_bits(real::add(real::mul(vx, vx)?, real::mul(vy, vy)?)?);
+                if speed_sq < self.tolerance {
+                    [0.0, 0.0]
+                } else {
+                    raw
+                }
             } else {
                 [0.0, 0.0]
             };
