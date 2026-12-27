@@ -232,6 +232,8 @@ struct UpperControls {
     root: Option<Entity>,
     /// The quest log dialog, not the message log.
     log: Option<Entity>,
+    /// Modal dim scrim below HUD panels (`GlobalZIndex(5)`), while QuestDialog is open.
+    scrim: Option<Entity>,
     messages: message_log::Shown,
     messages_open: bool,
     attempted: bool,
@@ -411,6 +413,7 @@ fn project(
         for entity in [
             state.root.take(),
             state.log.take(),
+            state.scrim.take(),
             state.messages.entity.take(),
         ]
         .into_iter()
@@ -445,7 +448,12 @@ fn project(
             Visibility::Hidden
         });
     }
-    for log in state.log.into_iter().chain(state.messages.entity) {
+    for log in state
+        .log
+        .into_iter()
+        .chain(state.scrim)
+        .chain(state.messages.entity)
+    {
         commands.entity(log).insert(if camera.active() {
             Visibility::Visible
         } else {
@@ -521,6 +529,9 @@ fn project(
     if !state.open {
         if let Some(log) = state.log.take() {
             commands.entity(log).despawn();
+        }
+        if let Some(scrim) = state.scrim.take() {
+            commands.entity(scrim).despawn();
         }
         state.signature.clear();
     }
@@ -610,8 +621,11 @@ fn project(
         }
     }
     match candidate {
-        Ok(root) => {
+        Ok((root, scrim)) => {
             if let Some(old) = state.log.replace(root) {
+                commands.entity(old).despawn();
+            }
+            if let Some(old) = state.scrim.replace(scrim) {
                 commands.entity(old).despawn();
             }
             state.signature = signature;
@@ -1071,7 +1085,7 @@ fn upper_button_art(
     })
 }
 fn show_button_states(
-    state: Res<UpperControls>,
+    state: Option<Res<UpperControls>>,
     mut buttons: Query<(
         &UpperButtonArt,
         Has<bevy::ui::Pressed>,
@@ -1081,7 +1095,7 @@ fn show_button_states(
     mut labels: Query<(&UpperButtonLabel, &mut Node)>,
     mut roots: Query<(&UpperTextMetrics, &mut crate::hud_render::SourceTextBox)>,
 ) {
-    let modal = state.open || state.messages_open;
+    let modal = state.is_some_and(|s| s.open || s.messages_open);
     for (art, pressed, disabled, mut image) in &mut buttons {
         let disabled = disabled || modal;
         let rect = if disabled {
@@ -1128,7 +1142,7 @@ fn show_button_states(
     }
 }
 fn show_hover(
-    state: Res<UpperControls>,
+    state: Option<Res<UpperControls>>,
     buttons: Query<
         (&bevy::picking::hover::Hovered, Has<InteractionDisabled>),
         With<UpperButtonArt>,
@@ -1136,7 +1150,7 @@ fn show_hover(
     mut layers: Query<(&UpperButtonHover, &mut Visibility), Without<UpperButtonTextState>>,
     mut labels: Query<(&UpperButtonLabel, &UpperButtonTextState, &mut Visibility)>,
 ) {
-    let modal = state.open || state.messages_open;
+    let modal = state.is_some_and(|s| s.open || s.messages_open);
     for (owner, mut visibility) in &mut layers {
         let active = !modal
             && buttons
@@ -1485,7 +1499,7 @@ fn quest_log(
     chapter_header: Option<&(String, String)>,
     images: &Assets<Image>,
     materials: &mut Assets<BackdropImage>,
-) -> Result<Entity, String> {
+) -> Result<(Entity, Entity), String> {
     for quest in quests {
         if !quest.discovered {
             continue;
@@ -1507,8 +1521,10 @@ fn quest_log(
         .fdf
         .height("QuestDialog")
         .map_err(|e| e.to_string())?;
-    // Full-screen modal dimming scrim behind the centered dialog (recreation
-    // choice pending native trace of QuestDialog backdrop dimming).
+    // World-dimming scrim sits above the 3D viewport and below HUD panels
+    // (GlobalZIndex(10)) so the resource bar and bottom console keep full
+    // brightness, matching the original client. Dim alpha is an unverified
+    // recreation choice pending native trace of the scrim constant.
     let scrim = commands
         .spawn((
             Node {
@@ -1520,23 +1536,31 @@ fn quest_log(
                 ..default()
             },
             BackgroundColor(Color::srgba(0., 0., 0., 0.5)),
-            GlobalZIndex(20),
+            GlobalZIndex(5),
             CampaignControlsRoot,
             peacecraft3::campaign_presentation::CampaignHud,
         ))
         .id();
+    // Native 0x62827e..0x6282b3 anchors QuestDialog CENTER to parent CENTER
+    // with offset (0.0, +0.064) in 0.8 x 0.6 UI space.
+    const QUEST_DIALOG_CENTER_Y_OFFSET: f32 = 0.064;
     let root = commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Percent((1. - width / crate::mainmenu::FRAME_W) * 50.),
-                top: Val::Percent((1. - height / crate::mainmenu::FRAME_H) * 50.),
+                top: Val::Percent(
+                    (1. - height / crate::mainmenu::FRAME_H) * 50.
+                        - QUEST_DIALOG_CENTER_Y_OFFSET / crate::mainmenu::FRAME_H * 100.,
+                ),
                 width: Val::Percent(width / crate::mainmenu::FRAME_W * 100.),
                 height: Val::Percent(height / crate::mainmenu::FRAME_H * 100.),
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
-            ChildOf(scrim),
+            GlobalZIndex(20),
+            CampaignControlsRoot,
+            peacecraft3::campaign_presentation::CampaignHud,
         ))
         .id();
     let backdrop = source.backdrop.clone();
@@ -1883,7 +1907,7 @@ fn quest_log(
         images,
         materials,
     )?;
-    Ok(scrim)
+    Ok((root, scrim))
 }
 /// A modal dialog's authored button: state art, hover glow and label, bound to
 /// `action`. `view` is the dialog's size in frame units.
