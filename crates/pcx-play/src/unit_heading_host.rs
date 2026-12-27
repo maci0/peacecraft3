@@ -1392,6 +1392,52 @@ impl ObjectHost {
                     if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
                         record.activity.as_mut().expect("prepared activity").motion = pending;
                     }
+                } else if blocked
+                    && self.unit_placement.is_some()
+                    && let Some((from, _)) = step
+                    && *work > 0
+                {
+                    // Native `0x8a59c0 -> 0x8a71a0` replans on the live occupancy grid when a
+                    // dynamic obstacle blocks the next step. Keep the existing motion if no
+                    // detour currently exists so crowded workers wait and retry once clear.
+                    let current = match self.inner.entry_mut(unit)? {
+                        Entry::Unit { record } => {
+                            record.activity.as_mut().and_then(|a| a.motion.take())
+                        }
+                        _ => None,
+                    };
+                    if let Some(mut motion) = current {
+                        let cooldown = self
+                            .unit_activity
+                            .as_ref()
+                            .and_then(|s| s.rules.heading_rules())
+                            .map(|r| f64::from(r.period) * f64::from(r.replan_cooldown_ticks));
+                        // Throttle retries to match `0x8a6d0b`'s decoded tick cooldown when the
+                        // unit has already replanned in place without advancing off `motion.base`.
+                        let throttled = motion.base == from
+                            && motion.next == 0
+                            && cooldown.is_some_and(|cd| now - motion.started < cd);
+                        let replanned = if throttled {
+                            Ok(false)
+                        } else {
+                            let mut search_work = *work;
+                            let r = self.replan_blocked(
+                                unit,
+                                from,
+                                &mut motion,
+                                now,
+                                &mut search_work,
+                                true,
+                            );
+                            *work = search_work;
+                            r
+                        };
+                        if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
+                            record.activity.as_mut().expect("prepared activity").motion =
+                                Some(motion);
+                        }
+                        replanned?;
+                    }
                 }
             }
             for &(unit, heading, _) in &updates {

@@ -511,3 +511,10 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   1-cell steps `0x112d810`), advancing to the farthest clear waypoint before
   the first blocked segment. `begin_native_physics` applies the same
   segment-skipping rule on zero-reach waypoint pops via `segment_clear`.
+- Blocked-path replanning (`0x8a59c0 -> 0x8a71a0`, throttle `0x8a6d06..0x8a6d0f`,
+  native-code on 1.29.2.9231): when a dynamic obstacle blocks a walking step,
+  `begin_native_physics` calls `replan_blocked` on the live occupancy grid and
+  keeps the existing motion if no detour exists so crowded workers wait and
+  retry. `unit_heading::Rules::read` decodes `replan_cooldown_ticks` (`0x0a` =
+  10 physics ticks) from `0x8a6d06..0x8a6d0f` to throttle repeated in-place
+  retries.

@@ -24,6 +24,9 @@ pub struct Rules {
     /// Pathing-cell waypoint-advance radius (`0x10db0a4` = `0.49f` in 1.29.2.9231)
     /// compared squared against `dist_sq(path[wp_idx], pos_cell)` at `0x8a5948..0x8a596b`.
     pub waypoint_radius_cells: f32,
+    /// Minimum physics ticks between blocked-path replans (`0x8a6d06..0x8a6d0f`,
+    /// `0x0a` = `10` ticks in 1.29.2.9231).
+    pub replan_cooldown_ticks: u32,
     pub visual: Option<visual::Rules>,
     pub profile: Option<profile::Rules>,
     pub timed: Option<timed::Rules>,
@@ -277,6 +280,10 @@ impl Rules {
         if word(&wp, 14)? != wp_radius_va {
             return Err("heading waypoint radius operands differ".into());
         }
+        let replan = read(0x8a6d06, 10, true)?;
+        shape(&replan, 0, &[0x8b, 0xc1, 0x2b, 0x43, 0x7c, 0x83, 0xf8])?;
+        shape(&replan, 8, &[0x72])?;
+        let replan_cooldown_ticks = u32::from(replan[7]);
         let value = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
                      va|
          -> Result<f32, String> {
@@ -293,6 +300,7 @@ impl Rules {
             half_turn: value(read, word(&arc, 3)?)?,
             full_turn: value(read, word(&arc, 10)?)?,
             waypoint_radius_cells: value(read, wp_radius_va)?,
+            replan_cooldown_ticks,
             visual: None,
             profile: None,
             timed: None,
@@ -582,6 +590,10 @@ pub(crate) mod tests {
             0x83, 0xc4, 0x18, 0xf3, 0x0f, 0x10, 0x00, 0x0f, 0x2f, 0x45, 0xf8, 0x72,
         ]);
         put(0x8a5948, wp);
+        put(
+            0x8a6d06,
+            vec![0x8b, 0xc1, 0x2b, 0x43, 0x7c, 0x83, 0xf8, 0x0a, 0x72, 0x77],
+        );
         for (va, value) in [
             (0x70400, 0.25_f32),
             (0x70410, 0.03125),
@@ -646,6 +658,21 @@ pub(crate) mod tests {
         assert_eq!(rules.half_turn, 6.);
         assert_eq!(rules.full_turn, 12.);
         assert_eq!(rules.waypoint_radius_cells, 0.49);
+        assert_eq!(rules.replan_cooldown_ticks, 10);
+        let mut replan_drift = fixture();
+        replan_drift
+            .iter_mut()
+            .find(|(va, _)| *va == 0x8a6d06)
+            .unwrap()
+            .1[7] = 7;
+        assert_eq!(decode(&replan_drift).unwrap().replan_cooldown_ticks, 7);
+        let mut replan_bad = fixture();
+        replan_bad
+            .iter_mut()
+            .find(|(va, _)| *va == 0x8a6d06)
+            .unwrap()
+            .1[8] = 0x73;
+        assert!(decode(&replan_bad).is_err());
         let mut wp_drift = fixture();
         wp_drift
             .iter_mut()
@@ -1109,6 +1136,7 @@ pub(crate) mod tests {
             half_turn: 6.,
             full_turn: 12.,
             waypoint_radius_cells: 0.5,
+            replan_cooldown_ticks: 10,
             visual: None,
             profile: None,
             timed: None,

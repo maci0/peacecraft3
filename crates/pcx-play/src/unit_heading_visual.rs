@@ -503,6 +503,7 @@ mod tests {
             half_turn: 6.,
             full_turn: 12.,
             waypoint_radius_cells: 0.5,
+            replan_cooldown_ticks: 10,
             visual: None,
             profile: None,
             timed: None,
