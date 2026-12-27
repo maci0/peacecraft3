@@ -1013,6 +1013,7 @@ fn text_block(
             Node::default(),
             Text::default(),
             style.clone(),
+            bevy::text::LineHeight::RelativeToFont(1.),
             TextColor(base),
             TextLayout::new(justify, bevy::text::LineBreak::NoWrap),
             Pickable::IGNORE,
@@ -1162,13 +1163,18 @@ fn refresh_tooltip(
             _ => (None, None),
         };
         let description = if verbose == Some(true) && !record.ubertip.is_empty() {
+            let desc_colour = if fixed_uber {
+                tooltip.uber_description_colour
+            } else {
+                tooltip.description_colour
+            };
             Some(text_block(
                 &mut commands,
                 root,
                 &record.ubertip,
                 source.tooltip_font.clone(),
                 source.tooltip_description_height / source.rules.viewport[1],
-                colour(tooltip.description_colour),
+                colour(desc_colour),
                 justified(u32::from(tooltip.description_flags))?,
             )?)
         } else {
