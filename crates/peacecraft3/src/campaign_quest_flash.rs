@@ -36,6 +36,8 @@ use std::{
 const LAYER: usize = 13;
 const SKIN: &str = r"UI\war3skins.txt";
 const SKIN_KEY: &str = "QuestChangedParticles";
+const UI_SOUNDS: &str = r"UI\SoundInfo\UISounds.slk";
+const QUEST_LOG_MODIFIED_SOUND: &str = "QuestLogModified";
 // Application read and render-target safety limits, not authored asset values.
 const MODEL_BYTES: u64 = 4 << 20;
 const TARGET_EDGE: f32 = 2048.;
@@ -46,12 +48,14 @@ const TARGET_PIXELS: u32 = 1 << 20;
 struct FlashTracker {
     seen: usize,
     flashing: bool,
+    pending_sound: bool,
 }
 
 impl FlashTracker {
     fn observe(&mut self, flash_count: usize, quest_log_open: bool) {
         if flash_count > self.seen {
             self.seen = flash_count;
+            self.pending_sound = true;
             if !quest_log_open {
                 self.flashing = true;
             }
@@ -59,6 +63,10 @@ impl FlashTracker {
         if quest_log_open {
             self.flashing = false;
         }
+    }
+
+    fn take_pending_sound(&mut self) -> bool {
+        std::mem::take(&mut self.pending_sound)
     }
 }
 
@@ -105,16 +113,46 @@ struct DrawAssets<'w> {
     images: ResMut<'w, Assets<Image>>,
 }
 
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct QuestFlashSet;
+
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<QuestFlash>()
         .add_systems(
             Update,
-            project
-                .after(CampaignCameraSet)
-                .after(crate::campaign_hud::CampaignHudSet)
-                .before(CampaignPresentationSet),
+            (
+                project
+                    .in_set(QuestFlashSet)
+                    .after(CampaignCameraSet)
+                    .after(crate::campaign_hud::CampaignHudSet)
+                    .before(CampaignPresentationSet),
+                play_sound
+                    .after(QuestFlashSet)
+                    .after(crate::campaign_audio::CampaignAudioSet),
+            ),
         )
         .add_systems(PostUpdate, resize.after(bevy::ui::UiSystems::PostLayout));
+}
+
+fn play_sound(
+    mut state: ResMut<QuestFlash>,
+    mut audio: ResMut<crate::campaign_audio::CampaignAudio>,
+    sources: crate::campaign_audio::Sources,
+    mut output: crate::campaign_audio::SoundOutput,
+) {
+    if !state.tracker.take_pending_sound() {
+        return;
+    }
+    let effects = sources.settings.audio.effective_effects();
+    if let Err(error) = audio.play(
+        UI_SOUNDS,
+        QUEST_LOG_MODIFIED_SOUND,
+        effects,
+        &mut output,
+        None,
+    ) {
+        audio.report(error);
+    }
 }
 
 fn clear(commands: &mut Commands, state: &mut QuestFlash, witness: Option<Weak<()>>) {
@@ -523,19 +561,24 @@ mod tests {
         assert!(!tracker.flashing);
         tracker.observe(0, false);
         assert!(!tracker.flashing);
+        assert!(!tracker.take_pending_sound());
         tracker.observe(1, false);
         assert!(tracker.flashing);
+        assert!(tracker.take_pending_sound());
+        assert!(!tracker.take_pending_sound());
         // Opening the dialog clears the pending flash (`0x628375`).
         tracker.observe(1, true);
         assert!(!tracker.flashing);
-        // A flash fired while already open is consumed without re-arming.
+        // A flash fired while already open still queues its sound without re-arming visuals.
         tracker.observe(2, true);
         assert!(!tracker.flashing);
+        assert!(tracker.take_pending_sound());
         tracker.observe(2, false);
         assert!(!tracker.flashing);
         // A later flash while closed arms again.
         tracker.observe(3, false);
         assert!(tracker.flashing);
+        assert!(tracker.take_pending_sound());
     }
 
     #[test]
