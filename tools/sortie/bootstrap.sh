@@ -50,7 +50,9 @@ if command -v apt-get >/dev/null 2>&1; then
     libudev-dev \
     libwayland-dev \
     libx11-dev \
+    libxcb-xkb1 \
     libxkbcommon-dev \
+    libxkbcommon-x11-0 \
     pkg-config \
     python3 \
     rsync >/dev/null
