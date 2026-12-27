@@ -132,41 +132,60 @@ const GET_PLAYER_STATE: &str = "GetPlayerState";
 const SET_PLAYER_STATE: &str = "SetPlayerState";
 const CONVERT_PLAYER_STATE: &str = "ConvertPlayerState";
 const PLAYER_STATE_KIND: &str = "playerstate";
-const VISIBILITY_QUERY_CONTRACTS: [(&str, &[&str], bool, super::VisionState); 6] = [
+#[derive(Clone, Copy)]
+enum VisibilityQueryKind {
+    Coord,
+    Location,
+    Unit,
+}
+
+const VISIBILITY_QUERY_CONTRACTS: [(&str, &[&str], VisibilityQueryKind, super::VisionState); 8] = [
     (
         "IsVisibleToPlayer",
         &["real", "real", "player"],
-        false,
+        VisibilityQueryKind::Coord,
         super::VisionState::Visible,
     ),
     (
         "IsLocationVisibleToPlayer",
         &["location", "player"],
-        true,
+        VisibilityQueryKind::Location,
         super::VisionState::Visible,
     ),
     (
         "IsFoggedToPlayer",
         &["real", "real", "player"],
-        false,
+        VisibilityQueryKind::Coord,
         super::VisionState::Fogged,
     ),
     (
         "IsLocationFoggedToPlayer",
         &["location", "player"],
-        true,
+        VisibilityQueryKind::Location,
         super::VisionState::Fogged,
     ),
     (
         "IsMaskedToPlayer",
         &["real", "real", "player"],
-        false,
+        VisibilityQueryKind::Coord,
         super::VisionState::Masked,
     ),
     (
         "IsLocationMaskedToPlayer",
         &["location", "player"],
-        true,
+        VisibilityQueryKind::Location,
+        super::VisionState::Masked,
+    ),
+    (
+        "IsUnitFogged",
+        &["unit", "player"],
+        VisibilityQueryKind::Unit,
+        super::VisionState::Fogged,
+    ),
+    (
+        "IsUnitMasked",
+        &["unit", "player"],
+        VisibilityQueryKind::Unit,
         super::VisionState::Masked,
     ),
 ];
@@ -776,39 +795,64 @@ impl ObjectHost {
     }
 
     /// `Is{,Location}{Visible,Fogged,Masked}ToPlayer` (`0x49a4a0`, `0x4992d0`,
-    /// `0x498f90`, `0x499200`, `0x4993c0`, `0x499290` in `Warcraft III.exe`
-    /// 1.29.2.9231): null location or null player returns `false`; otherwise
-    /// clamps `(x, y)` to the admitted world bounds (`0x7f4a60`, `0x480cc0`)
-    /// and classifies the cell using the fog/mask presentation table (`0x4775e0`).
+    /// `0x498f90`, `0x499200`, `0x4993c0`, `0x499290`) and
+    /// `IsUnit{Fogged,Masked}` (`0x499a50`, `0x49a000`) in `Warcraft III.exe`
+    /// 1.29.2.9231: null location, null/removed unit, or null player returns
+    /// `false`; otherwise clamps `(x, y)` to the admitted world bounds
+    /// (`0x7f4a60`, `0x480cc0`) and classifies the cell using the fog/mask
+    /// presentation table (`0x4775e0`).
     fn player_visibility_query(
         &self,
         name: &'static str,
-        by_location: bool,
+        kind: VisibilityQueryKind,
         expected: super::VisionState,
         args: &[Value],
     ) -> Result<Value, Error> {
         let fail = |reason| self.inner.error(name, reason);
-        let (point, player_arg) = if by_location {
-            let [loc, player] = args else {
-                return Err(fail(Failure::Signature));
-            };
-            if *loc == Value::Null {
-                return Ok(Value::Bool(false));
+        let (point, player_arg) = match kind {
+            VisibilityQueryKind::Location => {
+                let [loc, player] = args else {
+                    return Err(fail(Failure::Signature));
+                };
+                if *loc == Value::Null {
+                    return Ok(Value::Bool(false));
+                }
+                (self.location_point(loc, name)?, player)
             }
-            (self.location_point(loc, name)?, player)
-        } else {
-            let [x, y, player] = args else {
-                return Err(fail(Failure::Signature));
-            };
-            let (Some(x), Some(y)) = (x.as_real(), y.as_real()) else {
-                return Err(fail(Failure::Signature));
-            };
-            if !x.is_finite() || !y.is_finite() {
-                return Err(fail(Failure::UnitActivity(
-                    "finite visibility coordinates required".into(),
-                )));
+            VisibilityQueryKind::Unit => {
+                let [unit, player] = args else {
+                    return Err(fail(Failure::Signature));
+                };
+                let unit_id = match unit {
+                    Value::Null => return Ok(Value::Bool(false)),
+                    Value::Handle(id) => *id,
+                    _ => return Err(fail(Failure::Signature)),
+                };
+                let position = match self.inner.entry(unit_id).map_err(|e| fail(e.failure))? {
+                    Entry::Unit { record } => record.position.ok_or_else(|| {
+                        fail(Failure::UnitActivity(
+                            "accepted unit position required".into(),
+                        ))
+                    })?,
+                    Entry::RemovedUnit { .. } => return Ok(Value::Bool(false)),
+                    _ => return Err(fail(Failure::WrongFamily)),
+                };
+                (position, player)
             }
-            ([x, y], player)
+            VisibilityQueryKind::Coord => {
+                let [x, y, player] = args else {
+                    return Err(fail(Failure::Signature));
+                };
+                let (Some(x), Some(y)) = (x.as_real(), y.as_real()) else {
+                    return Err(fail(Failure::Signature));
+                };
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(fail(Failure::UnitActivity(
+                        "finite visibility coordinates required".into(),
+                    )));
+                }
+                ([x, y], player)
+            }
         };
         let player = match player_arg {
             Value::Null => return Ok(Value::Bool(false)),
@@ -1800,12 +1844,12 @@ impl ObjectHost {
         if name == "IsPlayerRacePrefSet" && self.inner.program.natives().get(name).is_some() {
             return Some(self.is_player_race_pref_set(args));
         }
-        if let Some(&(static_name, _, by_location, expected)) = VISIBILITY_QUERY_CONTRACTS
+        if let Some(&(static_name, _, kind, expected)) = VISIBILITY_QUERY_CONTRACTS
             .iter()
             .find(|&&(entry, ..)| entry == name)
             && self.inner.program.natives().get(name).is_some()
         {
-            return Some(self.player_visibility_query(static_name, by_location, expected, args));
+            return Some(self.player_visibility_query(static_name, kind, expected, args));
         }
         if name == "GetPlayerSlotState" {
             players.slot_states.as_ref()?;

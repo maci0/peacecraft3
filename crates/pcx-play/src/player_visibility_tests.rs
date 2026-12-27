@@ -31,6 +31,9 @@ constant native IsFoggedToPlayer takes real x, real y, player whichPlayer return
 constant native IsLocationFoggedToPlayer takes location whichLocation, player whichPlayer returns boolean
 constant native IsMaskedToPlayer takes real x, real y, player whichPlayer returns boolean
 constant native IsLocationMaskedToPlayer takes location whichLocation, player whichPlayer returns boolean
+constant native IsUnitFogged takes unit whichUnit, player whichPlayer returns boolean
+constant native IsUnitMasked takes unit whichUnit, player whichPlayer returns boolean
+native RemoveUnit takes unit u returns nothing
 globals
 constant gamespeed TEST_SPEED = ConvertGameSpeed(3)
 constant fgamestate CLOCK = ConvertFGameState(2)
@@ -257,6 +260,80 @@ fn visibility_queries_match_native_fog_mask_table_and_null_clamping() {
         h.native("IsLocationVisibleToPlayer", &[owner.clone(), owner])
             .is_err()
     );
+}
+
+#[test]
+fn unit_fogged_and_masked_match_unit_position_and_null_or_removed_rules() {
+    let (mut h, owner, other, unit) = visibility_host(true, true);
+    assert_eq!(
+        h.native("IsUnitFogged", &[unit.clone(), owner.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsUnitMasked", &[unit.clone(), owner.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsUnitFogged", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsUnitMasked", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+
+    h.native("ShowUnit", &[unit.clone(), Value::Bool(false)])
+        .unwrap();
+    let work = h.shared_vision_work_limit().unwrap();
+    h.sample_shared_vision(work).unwrap();
+    assert_eq!(
+        h.native("IsUnitFogged", &[unit.clone(), owner.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        h.native("IsUnitMasked", &[unit.clone(), owner.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsUnitFogged", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        h.native("IsUnitMasked", &[unit.clone(), other.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+
+    for name in ["IsUnitFogged", "IsUnitMasked"] {
+        assert_eq!(
+            h.native(name, &[Value::Null, owner.clone()]).unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            h.native(name, &[unit.clone(), Value::Null]).unwrap(),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            h.native(name, &[Value::Null, Value::Null]).unwrap(),
+            Value::Bool(false)
+        );
+        assert!(h.native(name, &[owner.clone(), owner.clone()]).is_err());
+    }
+
+    h.native("RemoveUnit", std::slice::from_ref(&unit)).unwrap();
+    for name in ["IsUnitFogged", "IsUnitMasked"] {
+        assert_eq!(
+            h.native(name, &[unit.clone(), other.clone()]).unwrap(),
+            Value::Bool(false)
+        );
+    }
 }
 
 #[test]

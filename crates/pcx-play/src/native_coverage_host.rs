@@ -219,6 +219,8 @@ impl ObjectHost {
             "IsPlayerAlly",
             "IsPlayerEnemy",
             "IsPlayerRacePrefSet",
+            "IsUnitFogged",
+            "IsUnitMasked",
             "IsVisibleToPlayer",
             "SetPlayerHandicap",
             "SetPlayerHandicapXP",
