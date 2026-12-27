@@ -52,6 +52,8 @@ pub(crate) enum Phase {
 pub(crate) struct Request {
     pub(crate) period: u32,
     pub(crate) next: Point,
+    /// Game time stamped by the last completed `0x8bc740` physics step (`0x8ae800`).
+    pub(crate) last_stamp: Option<f64>,
     pub(crate) phase: Phase,
     pub(crate) fault: Option<String>,
 }
@@ -774,6 +776,35 @@ impl ObjectHost {
             .map_err(|e| self.heading_error(e))
     }
 
+    /// Native `0x613110` sub-frame extrapolated unit position (`pos + vel * dt`) using the
+    /// soft-float velocity vector updated by `0x8b01c0` and the last physics step stamp
+    /// (`0x8ae800`). Returns the accepted position unchanged when native walking is inactive,
+    /// velocity is zero, no physics step has stamped yet, or `dt` is outside `(0, period]`.
+    pub fn extrapolated_unit_position(&self, unit: HandleId, now: f64) -> Option<[f32; 2]> {
+        let record = self.executed_unit(unit).ok()?;
+        let pos = record.position?;
+        if !self.native_walking_active() {
+            return Some(pos);
+        }
+        let heading = record.activity.as_ref()?.heading?;
+        if heading.velocity == [0.0, 0.0] {
+            return Some(pos);
+        }
+        let last = self.unit_activity.as_ref()?.physics.as_ref()?.last_stamp?;
+        let period = self.unit_activity.as_ref()?.rules.heading_rules()?.period;
+        let dt = (now - last) as f32;
+        if !dt.is_finite() || dt <= 0.0 || dt > period {
+            return Some(pos);
+        }
+        let dt_bits = real::from_f32(dt).ok()?;
+        let mut out = pos;
+        for (p, v) in out.iter_mut().zip(heading.velocity) {
+            let disp = real::mul(real::from_f32(v).ok()?, dt_bits).ok()?;
+            *p = f32::from_bits(real::add(real::from_f32(*p).ok()?, disp).ok()?);
+        }
+        Some(out)
+    }
+
     pub(crate) fn prepare_native_physics_admission(&self) -> Result<Option<Request>, Error> {
         let Some(heading) = self
             .unit_activity
@@ -804,6 +835,7 @@ impl ObjectHost {
         Ok(Some(Request {
             period,
             next,
+            last_stamp: None,
             phase: Phase::Ready,
             fault: None,
         }))
@@ -1241,6 +1273,9 @@ impl ObjectHost {
                 if arrived {
                     self.resume_slow_heading(unit, now)?;
                 }
+            }
+            if let Some(request) = self.unit_activity.as_mut().and_then(|s| s.physics.as_mut()) {
+                request.last_stamp = Some(now);
             }
             Ok(())
         })();
