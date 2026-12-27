@@ -2037,7 +2037,7 @@ fn route_search_reports_blocked_cell_flag() {
     p.commit(id(1), a);
     let mut work = 10000;
     let (clear, saw_blocked_clear) = p
-        .route_search_with_blocked(id(1), start, target, 0., 0., &mut work)
+        .route_search_with_blocked(id(1), start, target, 0., 0., None, &mut work)
         .unwrap();
     assert!(matches!(clear, RouteOutcome::Reached(_)));
     assert!(!saw_blocked_clear);
@@ -2046,8 +2046,46 @@ fn route_search_reports_blocked_cell_flag() {
     p.grid.pathing.cells[11 * 32 + 4] = p.rules.mask;
     let mut work = 10000;
     let (detour, saw_blocked_detour) = p
-        .route_search_with_blocked(id(1), start, target, 0., 0., &mut work)
+        .route_search_with_blocked(id(1), start, target, 0., 0., None, &mut work)
         .unwrap();
     assert!(matches!(detour, RouteOutcome::Reached(_)));
     assert!(saw_blocked_detour);
+}
+
+#[test]
+fn wc3_astar_heuristic_and_lifo_cost_tie_break() {
+    // 0x8bda00 exact integer fast-hypot heuristic with scale=15.
+    assert_eq!(wc3_heuristic(0, 0, 15), 0);
+    assert_eq!(wc3_heuristic(10, 0, 15), 150);
+    assert_eq!(wc3_heuristic(10, 2, 15), 150); // mx >> 2 >= mn branch
+    assert_eq!(wc3_heuristic(10, 10, 15), 200);
+
+    let mut p = placement(
+        Source {
+            install: "synthetic".into(),
+            edition: "test".into(),
+            map: "wc3 astar".into(),
+        },
+        10000,
+    );
+    let start = [14., 50.]; // cell (3, 12) on 4u grid
+    let target = [30., 30.]; // cell (7, 7) on 4u grid
+    let a = p.prepare(start, Some(0.), "_", 0.).unwrap();
+    p.commit(id(1), a);
+    let costs = AstarCosts {
+        cardinal: 15,
+        diagonal: 21,
+        scale: 15,
+    };
+    let mut work = 10000;
+    let (RouteOutcome::Reached(path), saw_blocked) = p
+        .route_search_with_blocked(id(1), start, target, 0., 0., Some(costs), &mut work)
+        .unwrap()
+    else {
+        panic!("expected unobstructed wc3 A* route");
+    };
+    assert!(!saw_blocked);
+    // Equal-`f` pushes follow row-major 8-neighbor order (`0x8c09c0`) and pop
+    // LIFO (`0x8a30f0`), preferring the later south/east neighbor over north/west.
+    assert_eq!(path.last(), Some(&target));
 }

@@ -546,3 +546,18 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   `unit_heading::Rules::read` decodes all four operands and
   `begin_native_physics` counts down `Motion.wait_ticks` before calling
   `replan_blocked`.
+- Integer A* costs, heuristic, and equal-`f` tie-break (`0x8c0913..0x8c09a2`,
+  `0x8c09c0`, `0x8bf980`, `0x8bda00..0x8bda7a`, `0x8a30f0`, native-code on
+  1.29.2.9231): `0x8c09c0` emits the 8 neighbors in row-major order
+  `(-1,-1)..(+1,+1)`, `0x8c0913`/`0x8c0939`/`0x8c0972`/`0x8c0998` push diagonal
+  step cost `0x15` (`21`), and `0x8c0926`/`0x8c094c`/`0x8c095f`/`0x8c0985` push
+  cardinal step cost `0x0f` (`15`). `0x8bfcea`/`0x8bf99a` pass heuristic scale
+  `0x0f` (`15`) to `0x8bda00`, which computes `mx = max(|dx|,|dy|)*scale`,
+  `mn = min(|dx|,|dy|)*scale`, returning `mx` if `(mx >> 2) >= mn` and
+  otherwise `mx + (a >> 7) + ((mx >> 6) - (mx >> 4)) + (a >> 2)` with
+  `a = mn + (mn >> 1)` (32-bit wrapping arithmetic). `0x8bf9cd` skips relaxing
+  when `new_g >= old_g`, and `0x8a30f0` sifts up on `new_f <= parent_f` so newer
+  equal-`f` pushes take priority over older ones. `unit_heading::Rules::read`
+  decodes the three operands and `route_search_with_blocked` uses
+  `AstarCosts`/`wc3_heuristic` with monotonic `seq` LIFO tie-breaking when
+  heading rules are active.

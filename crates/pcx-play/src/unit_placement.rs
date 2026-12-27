@@ -94,6 +94,33 @@ fn fail(message: impl Into<String>) -> Error {
     Error(message.into(), false)
 }
 
+/// Native A* step costs and heuristic scale (`0x8c0913..0x8c09a2`, `0x8bfcea`/`0x8bf99a`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AstarCosts {
+    pub cardinal: u32,
+    pub diagonal: u32,
+    pub scale: u32,
+}
+
+/// Exact integer heuristic matching native `0x8bda00..0x8bda7a`.
+pub(crate) fn wc3_heuristic(dx: u32, dy: u32, scale: u32) -> u32 {
+    let s_dx = dx.wrapping_mul(scale);
+    let s_dy = dy.wrapping_mul(scale);
+    let (mx, mn) = if s_dx >= s_dy {
+        (s_dx, s_dy)
+    } else {
+        (s_dy, s_dx)
+    };
+    if (mx >> 2) >= mn {
+        mx
+    } else {
+        let a = mn.wrapping_add(mn >> 1);
+        let b = (mx >> 6).wrapping_sub(mx >> 4);
+        let c = (a >> 7).wrapping_add(mx).wrapping_add(b);
+        (a >> 2).wrapping_add(c)
+    }
+}
+
 /// A bounded route's termination, independent of its best accepted path.
 #[derive(Debug, PartialEq)]
 pub(crate) enum RouteOutcome {
@@ -2484,7 +2511,7 @@ impl Placement {
         work: &mut usize,
     ) -> Result<RouteOutcome, Error> {
         Ok(self
-            .route_outcome_with_blocked(unit, start, target, radius, reach, work)?
+            .route_outcome_with_blocked(unit, start, target, radius, reach, None, work)?
             .0)
     }
 
@@ -2492,6 +2519,10 @@ impl Placement {
     /// cell (matching native `0x8bfe30` clearing `[pathfinder+0xcd]` at `0x8bffeb`
     /// and `0x8bdbe0`/`0x8be05a`/`0x8be404` setting it to `1` on blockage).
     /// Returns `None` when the straight-segment fast path bypassed A*.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal route entry matches existing parameters plus optional PE-derived costs"
+    )]
     pub(crate) fn route_outcome_with_blocked(
         &self,
         unit: HandleId,
@@ -2499,6 +2530,7 @@ impl Placement {
         target: [f32; 2],
         radius: f32,
         reach: f32,
+        costs: Option<AstarCosts>,
         work: &mut usize,
     ) -> Result<(RouteOutcome, Option<bool>), Error> {
         if !reach.is_finite() || reach < 0.0 {
@@ -2520,10 +2552,14 @@ impl Placement {
             return Ok((RouteOutcome::Reached(path), None));
         }
         let (outcome, saw_blocked) =
-            self.route_search_with_blocked(unit, start, target, radius, reach, work)?;
+            self.route_search_with_blocked(unit, start, target, radius, reach, costs, work)?;
         Ok((outcome, Some(saw_blocked)))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal route entry matches existing parameters plus optional PE-derived costs"
+    )]
     pub(crate) fn route_outcome_streaming_with_blocked(
         &self,
         unit: HandleId,
@@ -2531,6 +2567,7 @@ impl Placement {
         target: [f32; 2],
         radius: f32,
         reach: f32,
+        costs: Option<AstarCosts>,
         work: &mut usize,
     ) -> Result<(RouteOutcome, Option<bool>), Error> {
         if !reach.is_finite() || reach < 0.0 {
@@ -2552,7 +2589,7 @@ impl Placement {
             return Ok((RouteOutcome::Reached(path), None));
         }
         let (outcome, saw_blocked) =
-            self.route_search_with_blocked(unit, start, target, radius, reach, work)?;
+            self.route_search_with_blocked(unit, start, target, radius, reach, costs, work)?;
         Ok((outcome, Some(saw_blocked)))
     }
 
@@ -2567,10 +2604,14 @@ impl Placement {
         work: &mut usize,
     ) -> Result<RouteOutcome, Error> {
         Ok(self
-            .route_search_with_blocked(unit, start, target, radius, reach, work)?
+            .route_search_with_blocked(unit, start, target, radius, reach, None, work)?
             .0)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal A* entry matches existing parameters plus optional PE-derived costs"
+    )]
     pub(crate) fn route_search_with_blocked(
         &self,
         unit: HandleId,
@@ -2578,6 +2619,7 @@ impl Placement {
         target: [f32; 2],
         radius: f32,
         reach: f32,
+        costs: Option<AstarCosts>,
         work: &mut usize,
     ) -> Result<(RouteOutcome, bool), Error> {
         use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -2585,6 +2627,9 @@ impl Placement {
         struct Open {
             cost: f64,
             travelled: f64,
+            /// Monotonic push order when `costs.is_some()` (matching native `0x8a30f0`
+            /// sifting up equal-`f` pushes ahead of older ones); `0` otherwise.
+            seq: u64,
             cell: usize,
         }
         impl Eq for Open {}
@@ -2595,16 +2640,27 @@ impl Placement {
         }
         impl Ord for Open {
             fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-                // Prefer larger `g` (smaller remaining `h`) on equal `f` so
-                // unobstructed octile routes take diagonal steps instead of
-                // hugging the lowest cell index (`y * width + x`).
+                // When PE-derived integer costs are supplied, `seq` breaks equal-`f`
+                // ties LIFO (`0x8a30f0`); otherwise `seq` is 0 and we prefer larger `g`
+                // so unobstructed octile routes take diagonal steps instead of hugging
+                // the lowest cell index (`y * width + x`).
                 other
                     .cost
                     .total_cmp(&self.cost)
+                    .then_with(|| self.seq.cmp(&other.seq))
                     .then_with(|| self.travelled.total_cmp(&other.travelled))
                     .then_with(|| other.cell.cmp(&self.cell))
             }
         }
+        let mut next_seq: u64 = 0;
+        let mut push_seq = || -> u64 {
+            if costs.is_some() {
+                next_seq += 1;
+                next_seq
+            } else {
+                0
+            }
+        };
         // Exact form: sqrt(s) <= reach iff s <= reach*reach for finite s, reach.
         let reach_sq = reach * reach;
         let in_range = |point: [f32; 2]| {
@@ -2651,11 +2707,20 @@ impl Placement {
         let heuristic = |p: [i32; 2]| {
             if reach > 0.0 {
                 let point = centre(p);
-                return ((f64::from(point[0]) - f64::from(target[0]))
+                let h = ((f64::from(point[0]) - f64::from(target[0]))
                     .hypot(f64::from(point[1]) - f64::from(target[1]))
                     - f64::from(reach))
                 .max(0.0)
                     / f64::from(self.rules.cell_size());
+                return match costs {
+                    Some(c) => h * f64::from(c.scale),
+                    None => h,
+                };
+            }
+            if let Some(c) = costs {
+                let dx = (i64::from(p[0]) - i64::from(target_cell[0])).unsigned_abs() as u32;
+                let dy = (i64::from(p[1]) - i64::from(target_cell[1])).unsigned_abs() as u32;
+                return f64::from(wc3_heuristic(dx, dy, c.scale));
             }
             let dx = (i64::from(p[0]) - i64::from(target_cell[0])).unsigned_abs() as f64;
             let dy = (i64::from(p[1]) - i64::from(target_cell[1])).unsigned_abs() as f64;
@@ -2674,6 +2739,7 @@ impl Placement {
             candidates.push(Open {
                 cost: 0.0,
                 travelled: 0.0,
+                seq: push_seq(),
                 cell: goal,
             });
             let mut seen = BTreeSet::from([goal]);
@@ -2713,6 +2779,7 @@ impl Placement {
                             candidates.push(Open {
                                 cost: heuristic(p),
                                 travelled: 0.0,
+                                seq: push_seq(),
                                 cell: next,
                             });
                         }
@@ -2726,6 +2793,7 @@ impl Placement {
         frontier.push(Open {
             cost: heuristic(start_cell),
             travelled: 0.,
+            seq: push_seq(),
             cell: begin,
         });
         let mut reached = BTreeMap::new();
@@ -2770,10 +2838,11 @@ impl Placement {
                     let Ok(next) = index(p) else {
                         continue;
                     };
-                    let distance = if dx != 0 && dy != 0 {
-                        std::f64::consts::SQRT_2
-                    } else {
-                        1.
+                    let distance = match costs {
+                        Some(c) if dx != 0 && dy != 0 => f64::from(c.diagonal),
+                        Some(c) => f64::from(c.cardinal),
+                        None if dx != 0 && dy != 0 => std::f64::consts::SQRT_2,
+                        None => 1.,
                     };
                     let travelled = open.travelled + distance;
                     if reached.get(&next).is_some_and(|(old, _)| *old <= travelled) {
@@ -2816,6 +2885,7 @@ impl Placement {
                     frontier.push(Open {
                         cost: travelled + heuristic(p),
                         travelled,
+                        seq: push_seq(),
                         cell: next,
                     });
                 }

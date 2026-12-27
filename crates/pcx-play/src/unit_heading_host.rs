@@ -1179,12 +1179,18 @@ impl ObjectHost {
                             .collision_radius
                             .map_err(|e| self.heading_error(e.to_string()))?;
                         let mut search_work = *work;
+                        let astar_costs = Some(crate::unit_placement::AstarCosts {
+                            cardinal: rules.astar_cardinal_cost,
+                            diagonal: rules.astar_diagonal_cost,
+                            scale: rules.astar_heuristic_scale,
+                        });
                         match placement.route_search_with_blocked(
                             unit,
                             from,
                             next_motion.goal,
                             radius,
                             0.0,
+                            astar_costs,
                             &mut search_work,
                         ) {
                             Ok((

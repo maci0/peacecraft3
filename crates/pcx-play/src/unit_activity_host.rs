@@ -1021,6 +1021,15 @@ impl ObjectHost {
                 })?;
                 let radius = self.unit_collision_radius(unit, name)?;
                 let mut work = route_work;
+                let astar_costs = self
+                    .unit_activity
+                    .as_ref()
+                    .and_then(|s| s.rules.heading_rules())
+                    .map(|r| crate::unit_placement::AstarCosts {
+                        cardinal: r.astar_cardinal_cost,
+                        diagonal: r.astar_diagonal_cost,
+                        scale: r.astar_heuristic_scale,
+                    });
                 let (path, saw_blocked) = if activity.pathing_off {
                     (vec![[x, y]], Some(false))
                 } else {
@@ -1033,7 +1042,15 @@ impl ObjectHost {
                                 Failure::UnitActivity("live placement required".into()),
                             )
                         })?
-                        .route_outcome_with_blocked(unit, start, [x, y], radius, 0.0, &mut work)
+                        .route_outcome_with_blocked(
+                            unit,
+                            start,
+                            [x, y],
+                            radius,
+                            0.0,
+                            astar_costs,
+                            &mut work,
+                        )
                         .map_err(|e| {
                             self.inner.error(name, Failure::UnitActivity(e.to_string()))
                         })?;
@@ -1818,6 +1835,15 @@ impl ObjectHost {
                     .ok_or_else(|| fail("accepted position required"))?;
                 let radius = record.collision_radius.map_err(fail)?;
                 let mut work = route_work;
+                let astar_costs = self
+                    .unit_activity
+                    .as_ref()
+                    .and_then(|s| s.rules.heading_rules())
+                    .map(|r| crate::unit_placement::AstarCosts {
+                        cardinal: r.astar_cardinal_cost,
+                        diagonal: r.astar_diagonal_cost,
+                        scale: r.astar_heuristic_scale,
+                    });
                 let (path, budget_partial, saw_blocked) = if activity.pathing_off {
                     (
                         vec![crate::unit_placement::approach_point(start, target, reach)],
@@ -1829,7 +1855,15 @@ impl ObjectHost {
                         .unit_placement
                         .as_ref()
                         .ok_or_else(|| fail("live placement required"))?
-                        .route_outcome_with_blocked(unit, start, target, radius, reach, &mut work)
+                        .route_outcome_with_blocked(
+                            unit,
+                            start,
+                            target,
+                            radius,
+                            reach,
+                            astar_costs,
+                            &mut work,
+                        )
                         .map_err(|e| {
                             self.inner.error(name, Failure::UnitActivity(e.to_string()))
                         })?;
@@ -2628,6 +2662,15 @@ impl ObjectHost {
         let allowance = route_work.min(*work);
         let mut budget = allowance;
         let construction = self.construction_owns_motion(unit, motion)?;
+        let astar_costs = self
+            .unit_activity
+            .as_ref()
+            .and_then(|s| s.rules.heading_rules())
+            .map(|r| crate::unit_placement::AstarCosts {
+                cardinal: r.astar_cardinal_cost,
+                diagonal: r.astar_diagonal_cost,
+                scale: r.astar_heuristic_scale,
+            });
         let placement = self.unit_placement.as_ref().expect("admitted placement");
         // shortcut: zero-progress searches restart; retain request-owned search state
         // when progress under repeatedly insufficient allowances is required.
@@ -2638,6 +2681,7 @@ impl ObjectHost {
                 motion.goal,
                 radius,
                 motion.reach,
+                astar_costs,
                 &mut budget,
             )
         } else {
@@ -2647,6 +2691,7 @@ impl ObjectHost {
                 motion.goal,
                 radius,
                 motion.reach,
+                astar_costs,
                 &mut budget,
             )
         };

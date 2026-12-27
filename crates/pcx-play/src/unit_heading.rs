@@ -38,6 +38,15 @@ pub struct Rules {
     /// Random integer span added to `block_wait_crowd_base_ticks`
     /// (`0x8a8723` `push 2` -> `{7, 8}` in 1.29.2.9231).
     pub block_wait_crowd_span: u32,
+    /// Native A* cardinal step cost (`0x8c0926`/`0x8c094c`/`0x8c095f`/`0x8c0985`,
+    /// `0x0f` = `15` in 1.29.2.9231).
+    pub astar_cardinal_cost: u32,
+    /// Native A* diagonal step cost (`0x8c0913`/`0x8c0939`/`0x8c0972`/`0x8c0998`,
+    /// `0x15` = `21` in 1.29.2.9231).
+    pub astar_diagonal_cost: u32,
+    /// Native A* heuristic scale passed to `0x8bda00` (`0x8bfcea`/`0x8bf99a`,
+    /// `0x0f` = `15` in 1.29.2.9231).
+    pub astar_heuristic_scale: u32,
     pub visual: Option<visual::Rules>,
     pub profile: Option<profile::Rules>,
     pub timed: Option<timed::Rules>,
@@ -329,6 +338,34 @@ impl Rules {
             return Err("heading inconsistent block wait range".into());
         }
         let block_wait_crowd_base_ticks = crowd_min + 1;
+        let read_push_i8 = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+                            va: u32|
+         -> Result<u32, String> {
+            let bytes = read(va, 2, true)?;
+            if bytes[0] != 0x6a || bytes[1] == 0 {
+                return Err("heading malformed A* cost push".into());
+            }
+            Ok(u32::from(bytes[1]))
+        };
+        let astar_heuristic_scale = read_push_i8(read, 0x8bfcea)?;
+        if read_push_i8(read, 0x8bf99a)? != astar_heuristic_scale {
+            return Err("heading A* heuristic scale operands differ".into());
+        }
+        let astar_diagonal_cost = read_push_i8(read, 0x8c0913)?;
+        for va in [0x8c0939, 0x8c0972, 0x8c0998] {
+            if read_push_i8(read, va)? != astar_diagonal_cost {
+                return Err("heading A* diagonal cost operands differ".into());
+            }
+        }
+        let astar_cardinal_cost = read_push_i8(read, 0x8c0926)?;
+        for va in [0x8c094c, 0x8c095f, 0x8c0985] {
+            if read_push_i8(read, va)? != astar_cardinal_cost {
+                return Err("heading A* cardinal cost operands differ".into());
+            }
+        }
+        if astar_diagonal_cost <= astar_cardinal_cost {
+            return Err("heading inconsistent A* step costs".into());
+        }
         let value = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
                      va|
          -> Result<f32, String> {
@@ -350,6 +387,9 @@ impl Rules {
             block_wait_solo_ticks,
             block_wait_crowd_base_ticks,
             block_wait_crowd_span,
+            astar_cardinal_cost,
+            astar_diagonal_cost,
+            astar_heuristic_scale,
             visual: None,
             profile: None,
             timed: None,
@@ -662,6 +702,12 @@ pub(crate) mod tests {
         wait_crowd.extend(8_u32.to_le_bytes());
         put(0x8a871c, wait_crowd);
         put(0x8a8731, vec![0x8b, 0x4d, 0xf8, 0x41, 0x03, 0xc1]);
+        for va in [0x8bfcea, 0x8bf99a, 0x8c0926, 0x8c094c, 0x8c095f, 0x8c0985] {
+            put(va, vec![0x6a, 0x0f]);
+        }
+        for va in [0x8c0913, 0x8c0939, 0x8c0972, 0x8c0998] {
+            put(va, vec![0x6a, 0x15]);
+        }
         for (va, value) in [
             (0x70400, 0.25_f32),
             (0x70410, 0.03125),
@@ -731,6 +777,16 @@ pub(crate) mod tests {
         assert_eq!(rules.block_wait_solo_ticks, 2);
         assert_eq!(rules.block_wait_crowd_base_ticks, 7);
         assert_eq!(rules.block_wait_crowd_span, 2);
+        assert_eq!(rules.astar_cardinal_cost, 15);
+        assert_eq!(rules.astar_diagonal_cost, 21);
+        assert_eq!(rules.astar_heuristic_scale, 15);
+        let mut astar_drift = fixture();
+        astar_drift
+            .iter_mut()
+            .find(|(va, _)| *va == 0x8c0913)
+            .unwrap()
+            .1[1] = 22;
+        assert!(decode(&astar_drift).is_err());
         let mut wait_drift = fixture();
         wait_drift
             .iter_mut()
@@ -1227,6 +1283,9 @@ pub(crate) mod tests {
             block_wait_solo_ticks: 2,
             block_wait_crowd_base_ticks: 7,
             block_wait_crowd_span: 2,
+            astar_cardinal_cost: 15,
+            astar_diagonal_cost: 21,
+            astar_heuristic_scale: 15,
             visual: None,
             profile: None,
             timed: None,
