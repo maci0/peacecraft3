@@ -779,6 +779,35 @@ impl ObjectHost {
         Ok(found)
     }
 
+    fn worker_lists_build(&self, worker: HandleId, kind: [u8; 4]) -> Result<bool, Error> {
+        let definition = &self.executed_unit(worker)?.definition;
+        let has_builds = definition.fields.values().any(|field| {
+            field.metadata.as_ref().is_some_and(|metadata| {
+                matches!(
+                    &metadata.source,
+                    pcx_objects::editor::FieldSource::Profile { key, .. }
+                        if key.eq_ignore_ascii_case("Builds")
+                )
+            })
+        });
+        if !has_builds {
+            return Ok(false);
+        }
+        let builds = super::unit_training::profile(definition, "Builds", "unitList")
+            .map_err(|why| self.construction_error(why))?;
+        let mut found = false;
+        for token in builds.split(',').map(str::trim) {
+            if matches!(token, "" | "_" | "-") {
+                continue;
+            }
+            if token.len() != 4 || !token.as_bytes().iter().all(u8::is_ascii_graphic) {
+                return Err(self.construction_error("malformed Builds rawcode"));
+            }
+            found |= token.as_bytes() == kind;
+        }
+        Ok(found)
+    }
+
     fn refresh_construction_assistants(
         &self,
         state: &mut Site,
@@ -1413,21 +1442,22 @@ impl ObjectHost {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, Error>> {
-        if matches!(name, "IssueTargetOrder" | "IssueTargetOrderById") {
-            let [Value::Handle(worker), order, Value::Handle(site)] = args else {
-                return None;
-            };
-            let repair = self.order_registry.as_ref()?.id("repair")?;
-            let order = match order {
+        if matches!(name, "IssueTargetOrder" | "IssueTargetOrderById")
+            && let [Value::Handle(worker), order, Value::Handle(site)] = args
+            && let Some(repair) = self.order_registry.as_ref().and_then(|r| r.id("repair"))
+            && let Some(order) = match order {
                 Value::Int(id) if name == "IssueTargetOrderById" => Some(*id),
                 Value::Str(order) if name == "IssueTargetOrder" => {
-                    self.order_registry.as_ref()?.id(order)
+                    self.order_registry.as_ref().and_then(|r| r.id(order))
                 }
                 _ => None,
-            };
-            if order != Some(repair) || self.executed_unit(*site).ok()?.construction.is_none() {
-                return None;
             }
+            && order == repair
+            && self
+                .executed_unit(*site)
+                .ok()
+                .is_some_and(|u| u.construction.is_some())
+        {
             return Some((|| {
                 Self::contract(
                     &self.inner,
@@ -1457,6 +1487,82 @@ impl ObjectHost {
                     return Err(self.inner.error(name, Failure::Source));
                 }
                 self.resume_unit_construction(*worker, *site)
+                    .map(Value::Bool)
+            })());
+        }
+        // `IssueTargetOrderById(worker, rawcode, mine)` issues linked-mine
+        // construction (e.g. `Blizzard.j`'s `IssueHauntOrderAtLocBJ` passes
+        // `'ugol'`). Match only resource structures resolved from the catalog.
+        if name == "IssueTargetOrderById"
+            && let [Value::Handle(worker), Value::Int(kind), target] = args
+            && kind.to_be_bytes().iter().all(u8::is_ascii_graphic)
+            && let Some(definition) = self
+                .unit_catalog()
+                .ok()
+                .and_then(|catalog| catalog.resolve(kind.to_be_bytes()).ok())
+            && matches!(super::unit_types::structure(&definition), Ok(true))
+            && matches!(
+                super::unit_positions::text(
+                    &definition,
+                    pcx_objects::editor::SlkId::UnitData,
+                    "buffType",
+                ),
+                Ok(buff) if buff.trim() == "resource"
+            )
+        {
+            return Some((|| {
+                Self::contract(
+                    &self.inner,
+                    name,
+                    &["unit", "integer", "widget"],
+                    "boolean",
+                    false,
+                    None,
+                )?;
+                if self
+                    .inner
+                    .program
+                    .natives()
+                    .get(name)
+                    .expect("checked native")
+                    .source
+                    != self.unit_declaration()?.0
+                {
+                    return Err(self.inner.error(name, Failure::Source));
+                }
+                let Value::Handle(mine) = *target else {
+                    return Ok(Value::Bool(false));
+                };
+                let Some(worker_record) = self.live(*worker) else {
+                    return Ok(Value::Bool(false));
+                };
+                let owner = worker_record.owner;
+                if !worker_record.shown
+                    || worker_record.paused_since.is_some()
+                    || worker_record.combat.as_ref().is_some_and(|c| c.dead)
+                    || worker_record.vitals.is_some_and(|v| v.life <= 0.)
+                {
+                    return Ok(Value::Bool(false));
+                }
+                if !self.worker_lists_build(*worker, kind.to_be_bytes())? {
+                    return Ok(Value::Bool(false));
+                }
+                let Some(mine_record) = self.live(mine) else {
+                    return Ok(Value::Bool(false));
+                };
+                if !mine_record.shown
+                    || mine_record.combat.as_ref().is_some_and(|c| c.dead)
+                    || mine_record.resource_amount.is_none()
+                    || !super::unit_creation::lists_admitted_alias(&mine_record.definition, "Agld")
+                {
+                    return Ok(Value::Bool(false));
+                }
+                if !self.training_prerequisites_met(&definition, owner)?
+                    || !self.training_limit_allows(owner, *kind)?
+                {
+                    return Ok(Value::Bool(false));
+                }
+                self.request_linked_mine_construction(*worker, *kind, mine)
                     .map(Value::Bool)
             })());
         }

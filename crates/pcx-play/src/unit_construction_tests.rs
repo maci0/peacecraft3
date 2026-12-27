@@ -1738,6 +1738,220 @@ fn linked_mine_construction_hides_the_source_copies_gold_and_restores_it() {
     assert_eq!(resource_amount(h, mine), LINKED_GOLD);
 }
 
+struct LinkedMineTargetCatalog(Arc<dyn ObjectCatalog + Send + Sync>);
+
+impl ObjectCatalog for LinkedMineTargetCatalog {
+    fn resolve(&self, code: [u8; 4]) -> Result<Definition, ResolutionProblem> {
+        let mut definition = LinkedMineCatalog(Arc::clone(&self.0)).resolve(code)?;
+        if code == *b"m001" {
+            let (_, abils) = column(
+                b"uabi",
+                SlkId::UnitAbilities,
+                "abilList",
+                FieldKind::Token,
+                "Agld",
+            );
+            definition.fields.insert(*b"uabi", abils);
+        }
+        Ok(definition)
+    }
+}
+
+fn linked_target_resource_tables() -> Arc<pcx_objects::editor::defaults::DefaultTables> {
+    let data = b"ID;PWXL;N;E\r\nC;X1;Y1;K\"alias\"\r\nC;X2;Y1;K\"code\"\r\nC;X3;Y1;K\"levels\"\r\nC;X4;Y1;K\"DataA1\"\r\nC;X5;Y1;K\"DataB1\"\r\nC;X1;Y2;K\"Agld\"\r\nC;X2;Y2;K\"Agld\"\r\nC;X3;Y2;K\"1\"\r\nC;X4;Y2;K\"12500\"\r\nC;X5;Y2;K\"0\"\r\nE\r\n";
+    Arc::new(
+        pcx_objects::editor::defaults::DefaultTables::from_bytes(
+            pcx_objects::editor::defaults::Identity {
+                install: "synthetic linked mine target".into(),
+                edition_version: "fixture".into(),
+            },
+            &[(
+                pcx_objects::editor::SlkId::AbilityData.path(),
+                data.as_slice(),
+            )],
+            &[],
+            pcx_objects::editor::EditorReadLimits {
+                max_listed_paths: 1,
+                max_asset_bytes: 65536,
+                max_aggregate_input_bytes: 131072,
+            },
+        )
+        .expect("synthetic resource tables"),
+    )
+}
+
+#[test]
+fn issue_target_order_by_id_starts_linked_mine_construction_and_rejects_invalid_targets() {
+    let script = format!(
+        "{EVENTS}\nnative SetUnitPosition takes unit u, real x, real y returns nothing\nnative SetResourceAmount takes unit whichUnit, integer amount returns nothing\nnative AddResourceAmount takes unit whichUnit, integer amount returns nothing\nnative GetResourceAmount takes unit whichUnit returns integer\nnative ShowUnit takes unit u, boolean shown returns nothing\nconstant native IsUnitHidden takes unit u returns boolean\nnative IssueTargetOrderById takes unit u, integer order, widget target returns boolean\n"
+    );
+    let (mut vm, worker, producer) = super::fixture_with_training_configured(
+        &[
+            profile_field(b"C001", "Builds", "unitList", "b001"),
+            column(
+                b"C002",
+                SlkId::UnitData,
+                "race",
+                FieldKind::Token,
+                "fixture",
+            ),
+            column(
+                b"C004",
+                SlkId::UnitBalance,
+                "preventPlace",
+                FieldKind::Token,
+                "unbuildable",
+            ),
+            column(
+                b"C005",
+                SlkId::UnitBalance,
+                "requirePlace",
+                FieldKind::Token,
+                "_",
+            ),
+            column(
+                b"C006",
+                SlkId::UnitData,
+                "requireWaterRadius",
+                FieldKind::Real,
+                "0",
+            ),
+            column(b"F001", SlkId::UnitBalance, "isbldg", FieldKind::Bool, "1"),
+            column(b"T006", SlkId::UnitBalance, "fused", FieldKind::Int, "0"),
+            empty_ability_list(),
+        ],
+        8,
+        0.37,
+        true,
+        super::super::super::super::activity::rules_with_repair(),
+        true,
+        (&script, |mut host| {
+            let catalog = Arc::new(LinkedMineTargetCatalog(host.unit_catalog().unwrap()));
+            host.construction_test_catalog(catalog);
+            host.construction_test_footprint_loader(|path| {
+                assert_eq!(path, "build.tga");
+                Ok(crate::unit_placement::Footprint {
+                    dimensions: [2, 2],
+                    origin: crate::scripts::AssetIdentity {
+                        source: "synthetic build footprint".into(),
+                        edition: "fixture".into(),
+                        version: "nonstock".into(),
+                    },
+                    cells: vec![[-1, -1], [0, -1], [-1, 0], [0, 0]],
+                })
+            });
+            host.with_resource_amounts(linked_target_resource_tables())
+                .expect("resource amounts")
+        }),
+    );
+    let h = &mut vm.host().inner;
+    let context = Arc::clone(h.player_context().unwrap());
+    h.admit_upgrade_research(
+        &context,
+        crate::upgrade_research::fixture(&context.sources.catalog),
+    )
+    .unwrap();
+    h.native("RemoveGuardPosition", &[Value::Handle(worker)])
+        .unwrap();
+    let owner = h.executed_unit(worker).unwrap().owner;
+    let kind = i32::from_be_bytes(*b"b001");
+    let mine = create_linked_mine(&mut vm, owner, [80., 16.]);
+    let position = vm
+        .host()
+        .inner
+        .executed_unit(mine)
+        .unwrap()
+        .position
+        .unwrap();
+
+    // Non-mine target and null target return false without ordering or charging.
+    let before = bank(&vm.host().inner, owner, "PLAYER_STATE_RESOURCE_GOLD");
+    assert_eq!(
+        vm.host().inner.native(
+            "IssueTargetOrderById",
+            &[Value::Handle(worker), Value::Int(kind), Value::Null],
+        ),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(
+        vm.host().inner.native(
+            "IssueTargetOrderById",
+            &[
+                Value::Handle(worker),
+                Value::Int(kind),
+                Value::Handle(producer),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
+    // A unit that does not list the resource structure in Builds returns false.
+    assert_eq!(
+        vm.host().inner.native(
+            "IssueTargetOrderById",
+            &[
+                Value::Handle(producer),
+                Value::Int(kind),
+                Value::Handle(mine),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
+    // An already-haunted/entangled resource structure (without Agld) returns false.
+    let Value::Handle(other_resource) = vm
+        .host()
+        .inner
+        .native(
+            "CreateUnit",
+            &[
+                Value::Handle(owner),
+                Value::Int(kind),
+                Value::Real(48.),
+                Value::Real(48.),
+                Value::Real(0.),
+            ],
+        )
+        .unwrap()
+    else {
+        panic!("resource structure")
+    };
+    assert_eq!(
+        vm.host().inner.native(
+            "IssueTargetOrderById",
+            &[
+                Value::Handle(worker),
+                Value::Int(kind),
+                Value::Handle(other_resource),
+            ],
+        ),
+        Ok(Value::Bool(false))
+    );
+    assert_eq!(
+        bank(&vm.host().inner, owner, "PLAYER_STATE_RESOURCE_GOLD"),
+        before
+    );
+    assert!(
+        vm.host()
+            .inner
+            .unit_construction_order(worker)
+            .unwrap()
+            .is_none()
+    );
+
+    // Valid plain gold mine target accepts the order and starts linked construction.
+    assert_eq!(
+        vm.host().inner.native(
+            "IssueTargetOrderById",
+            &[Value::Handle(worker), Value::Int(kind), Value::Handle(mine),],
+        ),
+        Ok(Value::Bool(true))
+    );
+    let h = &mut vm.host().inner;
+    assert!(bank(h, owner, "PLAYER_STATE_RESOURCE_GOLD") < before);
+    let order = h.unit_construction_order(worker).unwrap().unwrap();
+    assert_eq!(order.position, position);
+    assert!(order.site.is_none());
+}
+
 #[test]
 fn begin_linked_mine_construction_answers_none_when_the_source_is_already_hidden() {
     let (mut vm, worker, _) = linked_mine_fixture();
