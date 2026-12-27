@@ -725,8 +725,13 @@ fn balances(objects: &ObjectHost, globals: &str) -> (HashMap<&'static str, Strin
         value("PLAYER_STATE_RESOURCE_FOOD_USED"),
         value("PLAYER_STATE_RESOURCE_FOOD_CAP"),
     ) {
-        // Neutral mathematical separator is a recreation choice; no authored format binding is established.
-        values.insert("ResourceBarSupplyText", format!("{used}/{cap}"));
+        // Original omits the "/cap" denominator when food capacity is zero (e.g. "8" not "8/0").
+        let text = if cap > 0 {
+            format!("{used}/{cap}")
+        } else {
+            used.to_string()
+        };
+        values.insert("ResourceBarSupplyText", text);
     }
     match objects.player_upkeep_label(player) {
         Ok(Some(binding)) => match upkeep_text(globals, &binding) {
