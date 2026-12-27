@@ -38,10 +38,48 @@ impl MessageState {
     }
 }
 const TIMED: &str = "DisplayTimedTextToPlayer";
+const FROM: &str = "DisplayTimedTextFromPlayer";
 const CLEAR: &str = "ClearTextMessages";
+/// Legacy `DisplayTimedTextFromPlayer` (`0x48fb00`) formats into a 0x400-byte stack buffer.
+const MAX_FORMATTED_BYTES: usize = 0x3ff;
+
+fn format_from_player(template: &[u8], sender_name: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut out = Vec::new();
+    out.try_reserve(template.len().min(MAX_FORMATTED_BYTES))
+        .map_err(|_| ())?;
+    let mut i = 0usize;
+    let mut used_name = false;
+    while i < template.len() && out.len() < MAX_FORMATTED_BYTES {
+        let byte = template[i];
+        if byte == b'%' && i + 1 < template.len() {
+            match template[i + 1] {
+                b'%' => {
+                    out.try_reserve(1).map_err(|_| ())?;
+                    out.push(b'%');
+                    i += 2;
+                    continue;
+                }
+                b's' if !used_name => {
+                    used_name = true;
+                    let room = MAX_FORMATTED_BYTES - out.len();
+                    let chunk = &sender_name[..sender_name.len().min(room)];
+                    out.try_reserve(chunk.len()).map_err(|_| ())?;
+                    out.extend_from_slice(chunk);
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.try_reserve(1).map_err(|_| ())?;
+        out.push(byte);
+        i += 1;
+    }
+    Ok(out)
+}
 impl ObjectHost {
     /// Optional declarations must belong to the same source as the timer/player APIs.
-    /// Automatic-duration text and sender-prefixed text remain unsupported.
+    /// Automatic-duration text remains unsupported.
     pub fn admit_messages(&mut self, budget: MessageBudget) -> Result<(), Error> {
         let fail = |why| self.inner.error(CLEAR, why);
         if self.messages.is_some() {
@@ -60,6 +98,7 @@ impl ObjectHost {
         for (name, params) in [
             (CLEAR, &[][..]),
             (TIMED, &["player", "real", "real", "real", "string"][..]),
+            (FROM, &["player", "real", "real", "real", "string"][..]),
         ] {
             if self.inner.program.natives().get(name).is_none()
                 && self.inner.program.natives().ambiguous(name).is_none()
@@ -76,7 +115,7 @@ impl ObjectHost {
             if &native.source != source {
                 return Err(self.inner.error(name, Failure::Source));
             }
-            if name == TIMED {
+            if name == TIMED || name == FROM {
                 Self::contract(
                     &self.inner,
                     "Player",
@@ -118,7 +157,7 @@ impl ObjectHost {
         strings: Option<&pcx_script::text::NativeStringLookup<'_>>,
     ) -> Option<Result<Value, Error>> {
         self.messages.as_ref()?;
-        if !matches!(name, TIMED | CLEAR) {
+        if !matches!(name, TIMED | FROM | CLEAR) {
             return None;
         }
         self.inner.program.natives().get(name)?;
@@ -145,15 +184,32 @@ impl ObjectHost {
             state.revision = revision;
             return Ok(Value::Null);
         }
-        let [
-            Value::Handle(player),
-            Value::Real(x),
-            Value::Real(y),
-            Value::Real(duration),
-            Value::Str(text),
-        ] = args
-        else {
-            return Err(fail("arguments do not match the declaration"));
+        let (player, x, y, duration, text) = match args {
+            [
+                Value::Null,
+                Value::Real(x),
+                Value::Real(y),
+                Value::Real(duration),
+                Value::Str(text),
+            ] if name == FROM => {
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || !duration.is_finite()
+                    || *duration < 0.0
+                    || text.as_bytes().contains(&0)
+                {
+                    return Err(fail("invalid position, duration or text"));
+                }
+                return Ok(Value::Null);
+            }
+            [
+                Value::Handle(player),
+                Value::Real(x),
+                Value::Real(y),
+                Value::Real(duration),
+                Value::Str(text),
+            ] => (player, x, y, duration, text),
+            _ => return Err(fail("arguments do not match the declaration")),
         };
         if !x.is_finite()
             || !y.is_finite()
@@ -163,18 +219,34 @@ impl ObjectHost {
         {
             return Err(fail("invalid position, duration or text"));
         }
-        let player = self
+        let settings = self
             .player_settings(*player)
-            .map_err(|error| self.inner.error(name, error.failure))?
-            .number;
-        let local = self
-            .local_player_number()
-            .ok_or_else(|| fail("local client is not admitted"))?;
-        if player != local {
-            return Ok(Value::Null);
-        }
-        let text = pcx_script::text::native_map_bytes(text.as_bytes(), strings)
-            .map_err(|why| self.inner.error(name, Failure::ScriptString(why)))?;
+            .map_err(|error| self.inner.error(name, error.failure))?;
+        let text = if name == FROM {
+            let raw = pcx_script::text::native_map_bytes(text.as_bytes(), strings)
+                .map_err(|why| self.inner.error(name, Failure::ScriptString(why)))?;
+            let fallback_name;
+            let sender_name: &[u8] = match settings.name.as_ref().map(|s| s.as_bytes()) {
+                Some(bytes) if !bytes.is_empty() => bytes,
+                _ => {
+                    fallback_name = format!("PLAYER {}", settings.number + 1);
+                    fallback_name.as_bytes()
+                }
+            };
+            std::borrow::Cow::Owned(
+                format_from_player(&raw, sender_name)
+                    .map_err(|_| self.inner.error(name, Failure::Capacity))?,
+            )
+        } else {
+            let local = self
+                .local_player_number()
+                .ok_or_else(|| fail("local client is not admitted"))?;
+            if settings.number != local {
+                return Ok(Value::Null);
+            }
+            pcx_script::text::native_map_bytes(text.as_bytes(), strings)
+                .map_err(|why| self.inner.error(name, Failure::ScriptString(why)))?
+        };
         let now = self
             .timer_game_time()
             .ok_or_else(|| fail("logical clock is not admitted"))?;

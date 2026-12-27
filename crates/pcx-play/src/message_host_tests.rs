@@ -436,3 +436,71 @@ fn message_bytes_survive_retention_and_local_budget_failures_are_atomic() {
         &[0xff]
     );
 }
+
+#[test]
+fn display_timed_text_from_player_formats_sender_ignores_local_filter_and_skips_null() {
+    let decls = format!(
+        "{DECLARATIONS}native DisplayTimedTextFromPlayer takes player toPlayer, real x, real y, real duration, string message returns nothing\n"
+    );
+    let ctx = context(
+        302,
+        &format!("{COMMON}{decls}"),
+        "// from-msg",
+        "synthetic:from-msg",
+    );
+    let mut h = object(&ctx, 32)
+        .with_players(ctx.clone(), slots_rule(302, -3, 9), budget())
+        .unwrap()
+        .with_timer_runtime(0.)
+        .unwrap();
+    h.admit_local_player(&ctx, 2).unwrap();
+    h.admit_messages(MessageBudget {
+        records: 4,
+        text_bytes: 2048,
+    })
+    .unwrap();
+    let other = player(&mut h, 1);
+    let args = |p, msg: &[u8]| {
+        vec![
+            p,
+            Value::Real(0.25),
+            Value::Real(0.5),
+            Value::Real(3.0),
+            Value::Str(msg.to_vec().into()),
+        ]
+    };
+    // Null sender is a silent no-op (Legacy 0x48fb3c).
+    h.native("DisplayTimedTextFromPlayer", &args(Value::Null, b"ignored"))
+        .unwrap();
+    assert_eq!(h.messages().unwrap().visible(0.).count(), 0);
+
+    // Non-local sender still displays and substitutes %s with PLAYER <num+1> fallback.
+    h.native(
+        "DisplayTimedTextFromPlayer",
+        &args(other.clone(), b"%s: 100%% ready"),
+    )
+    .unwrap();
+    let entries: Vec<_> = h.messages().unwrap().visible(0.).collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].text.as_bytes(), b"PLAYER 2: 100% ready");
+    assert_eq!(entries[0].position, [0.25, 0.5]);
+
+    // Named sender uses configured player name, and output caps at 0x3ff bytes.
+    h.native(
+        "SetPlayerName",
+        &[other.clone(), Value::Str("Arthas".into())],
+    )
+    .unwrap();
+    let long_msg = vec![b'x'; 1200];
+    h.native(
+        "DisplayTimedTextFromPlayer",
+        &args(other.clone(), &long_msg),
+    )
+    .unwrap();
+    h.native("DisplayTimedTextFromPlayer", &args(other, b"%s speaks"))
+        .unwrap();
+    let entries: Vec<_> = h.messages().unwrap().visible(0.).collect();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[1].text.as_bytes().len(), 0x3ff);
+    assert_eq!(entries[2].text.as_bytes(), b"Arthas speaks");
+}

@@ -178,6 +178,8 @@ impl ObjectHost {
             "EndThematicMusic",
             "PlayThematicMusic",
             "SetMapMusic",
+            // message_host.rs
+            "DisplayTimedTextFromPlayer",
             // object_host.rs
             "Atan2",
             "Cos",
