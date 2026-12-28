@@ -35,6 +35,15 @@ const TABLE_COORDINATES: pcx_slq::CoordinateLimits = pcx_slq::CoordinateLimits {
 const SOUND_CACHE_BYTES: usize = 32 << 20;
 /// Most distinct problem reports kept for de-duplication.
 const MAX_REPORTS: usize = 256;
+const UI_SOUNDS_TABLE: &str = "UI\\SoundInfo\\UISounds.slk";
+/// Played when opening an in-game pausing modal (`F10`, `F9`, `F12`), matching
+/// `Warcraft III.exe` 1.29.2.9231 `0x627f56`/`0x628102`/`0x6282e4`.
+const PAUSE_GAME_SOUND: &str = "PauseGame";
+
+#[derive(Resource, Default)]
+struct DialogPauseAudio {
+    was_open: bool,
+}
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct CampaignAudioSet;
@@ -43,13 +52,61 @@ pub(crate) fn install(app: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     crate::regular_music_epoch::install(app);
     app.init_resource::<CampaignAudio>()
+        .init_resource::<DialogPauseAudio>()
         .init_resource::<Assets<AudioSource>>()
         .add_systems(
             Update,
             drive_music
                 .in_set(CampaignAudioSet)
                 .after(peacecraft3::campaign_startup::CampaignStartupSet),
-        );
+        )
+        .add_systems(Update, dialog_pause_sound.after(CampaignAudioSet));
+}
+
+fn observe_dialog_pause(
+    active: bool,
+    open: bool,
+    state: &mut DialogPauseAudio,
+    audio: &mut CampaignAudio,
+    table: &'static str,
+    effects: f32,
+    output: &mut SoundOutput,
+) {
+    if !active {
+        state.was_open = false;
+        return;
+    }
+    let opening = open && !state.was_open;
+    state.was_open = open;
+    if opening
+        && audio.bank.is_some()
+        && let Err(error) = audio.play(table, PAUSE_GAME_SOUND, effects, output, None)
+    {
+        audio.report(error);
+    }
+}
+
+fn dialog_pause_sound(
+    view: Option<Res<peacecraft3::campaign_camera::CampaignCamera>>,
+    hud: Option<Res<crate::campaign_hud::CampaignHud>>,
+    settings: Res<crate::menu_settings::Backend>,
+    mut state: ResMut<DialogPauseAudio>,
+    mut audio: ResMut<CampaignAudio>,
+    mut output: SoundOutput,
+) {
+    let active = view.as_ref().is_some_and(|v| v.active());
+    let open = active
+        && (view.as_ref().is_some_and(|v| v.menu_open())
+            || hud.as_ref().is_some_and(|h| h.quest_log_open));
+    observe_dialog_pause(
+        active,
+        open,
+        &mut state,
+        &mut audio,
+        UI_SOUNDS_TABLE,
+        settings.audio.effective_effects(),
+        &mut output,
+    );
 }
 
 /// A map-music request exactly as the script executed it.
@@ -1507,5 +1564,75 @@ mod tests {
         audio.report("b".into());
         assert_eq!(audio.reported.len(), 2);
         assert_eq!(audio.last_error.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn dialog_pause_sound_plays_only_on_rising_edge_while_campaign_is_active() {
+        let mut world = world(1);
+        world.insert_resource(DialogPauseAudio::default());
+        let step = |world: &mut World, active: bool, open: bool| {
+            world
+                .run_system_once(
+                    move |mut state: ResMut<DialogPauseAudio>,
+                          mut audio: ResMut<CampaignAudio>,
+                          mut output: SoundOutput| {
+                        observe_dialog_pause(
+                            active,
+                            open,
+                            &mut state,
+                            &mut audio,
+                            TABLE,
+                            0.5,
+                            &mut output,
+                        );
+                    },
+                )
+                .unwrap();
+        };
+        // Inactive campaign never fires or latches open state.
+        step(&mut world, false, true);
+        assert!(!world.resource::<DialogPauseAudio>().was_open);
+        assert_eq!(world.resource::<CampaignAudio>().reported.len(), 0);
+        // Add a PauseGame row to the synthetic table and verify edge triggering.
+        let pause_table = pcx_slq::Table::parse_bounded(
+            &slk(&[[
+                PAUSE_GAME_SOUND,
+                "TestYes1.wav",
+                "Units\\Test",
+                "100",
+                "1",
+                "0",
+                "1000",
+                "8",
+                "0",
+            ]]),
+            TABLE_COORDINATES,
+        )
+        .unwrap();
+        world
+            .resource_mut::<CampaignAudio>()
+            .bank
+            .as_mut()
+            .unwrap()
+            .tables
+            .insert(TABLE, pause_table);
+        step(&mut world, true, false);
+        assert_eq!(world.resource::<CampaignAudio>().last_error, None);
+        assert_eq!(voices(&mut world).len(), 0);
+        // Rising edge plays once; staying open does not replay.
+        step(&mut world, true, true);
+        assert_eq!(world.resource::<CampaignAudio>().last_error, None);
+        assert_eq!(voices(&mut world).len(), 1);
+        assert_eq!(voices(&mut world)[0].0, PAUSE_GAME_SOUND);
+        step(&mut world, true, true);
+        assert_eq!(voices(&mut world).len(), 1);
+        // Closing and reopening plays a second time.
+        step(&mut world, true, false);
+        step(&mut world, true, true);
+        assert_eq!(voices(&mut world).len(), 2);
+        // Leaving the campaign resets was_open without playing.
+        step(&mut world, false, false);
+        assert!(!world.resource::<DialogPauseAudio>().was_open);
+        assert_eq!(voices(&mut world).len(), 2);
     }
 }
