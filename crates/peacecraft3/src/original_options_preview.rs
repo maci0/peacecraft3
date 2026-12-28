@@ -174,6 +174,15 @@ pub(crate) struct Control {
     pub(crate) popup: Option<String>,
     available: bool,
 }
+#[cfg(test)]
+impl Control {
+    pub(crate) fn unavailable_for_test() -> Self {
+        Self {
+            popup: None,
+            available: false,
+        }
+    }
+}
 /// Called only while building the same admitted candidate's control tree.
 pub(crate) fn attach(
     commands: &mut Commands,

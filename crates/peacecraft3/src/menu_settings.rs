@@ -294,9 +294,11 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
             continue;
         }
         if (!matches!(name.as_str(), "MusicVolumeSlider" | "SoundVolumeSlider")
-            && !camera::scalar(name))
+            && !camera::scalar(name)
+            && !video::supports_scalar(name))
             || !value.is_finite()
             || (camera::scalar(name) && camera::units(*value).is_none())
+            || (video::supports_scalar(name) && video::gamma_exponent(*value).is_err())
         {
             return Err(format!("Unsupported or invalid saved setting {name}"));
         }
@@ -307,7 +309,7 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
             "MusicCheckBox" | "SoundCheckBox" | "MouseScrollDisableCheckBox" | "TooltipsCheckBox"
         ) && !gameplay::supports(name)
             && !sound_preference::supports(name)
-            && !video::supports(name)
+            && !video::supports_toggle(name)
     }) {
         return Err("Saved settings contain an unsupported toggle".into());
     }
@@ -1570,7 +1572,7 @@ fn attach_controls(
         });
     let video_defaults = controls
         .iter()
-        .any(|(_, c)| video::supports(&c.name))
+        .any(|(_, c)| video::supports_toggle(&c.name))
         .then(|| {
             let install = launcher
                 .as_deref()
@@ -1582,6 +1584,24 @@ fn attach_controls(
                         source: source.into(),
                         edition: "selected menu client".into(),
                         version: "reviewed Legacy 1.29.2.9231 video-preference profile".into(),
+                    },
+                )
+            })
+        });
+    let gamma_seed = controls
+        .iter()
+        .any(|(_, c)| video::supports_scalar(&c.name))
+        .then(|| {
+            let install = launcher
+                .as_deref()
+                .and_then(crate::launch_gui::selected_install);
+            crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
+                video::gamma_default(
+                    image,
+                    pcx_play::scripts::AssetIdentity {
+                        source: source.into(),
+                        edition: "selected menu client".into(),
+                        version: "reviewed Legacy 1.29.2.9231 gamma descriptor profile".into(),
                     },
                 )
             })
@@ -1605,7 +1625,7 @@ fn attach_controls(
             })
         });
     for (entity, control) in &controls {
-        if video::supports(&control.name) {
+        if video::supports_toggle(&control.name) {
             let result = video_defaults
                 .as_ref()
                 .expect("video-preference batch")
@@ -1616,6 +1636,21 @@ fn attach_controls(
                         .get(&control.name)
                         .ok_or_else(|| format!("{}: source default missing", control.name))?;
                     video::attach(control, &mut nav, seed)
+                });
+            if let Err(error) = result {
+                commands.entity(entity).insert(InteractionDisabled);
+                nav.notice = format!("{}: {error}", control.name);
+            }
+            continue;
+        }
+        if video::supports_scalar(&control.name) {
+            let result = gamma_seed
+                .as_ref()
+                .expect("gamma batch")
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|seed| {
+                    video::attach_gamma(&mut commands, entity, control, &mut nav, *seed)
                 });
             if let Err(error) = result {
                 commands.entity(entity).insert(InteractionDisabled);
@@ -1803,6 +1838,7 @@ fn slider_changed(
             control.name.as_str(),
             "MusicVolumeSlider" | "SoundVolumeSlider"
         ) && !camera::scalar(&control.name)
+            && !video::supports_scalar(&control.name)
             || !event.value.is_finite()
         {
             return;

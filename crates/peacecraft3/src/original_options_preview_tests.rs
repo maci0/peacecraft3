@@ -187,8 +187,16 @@ fn checkbox_and_slider_restricted_profiles_preserve_raw_units() {
         (b"1.0", None),
         (b" 7", None),
     ] {
-        let s = snapshot("GammaSlider", "gamma", raw, "SLIDER", "A");
-        assert_eq!(s.value("GammaSlider").and_then(|v| v.slider), expected);
+        let (image, binding, budget) = named_fixture(0x300000, 7, "gamma", "unused", raw, b"0");
+        let defaults = Defaults::discover(&image, binding, budget).unwrap();
+        let w = widget("GammaSlider", "SLIDER");
+        let mut remaining = LABEL_BYTES;
+        assert_eq!(
+            selected(&defaults, &w, "GammaSlider", "", &mut remaining)
+                .ok()
+                .and_then(|v| v.slider),
+            expected
+        );
     }
 }
 #[test]
@@ -268,7 +276,9 @@ fn source_replacement_and_unavailable_reset_art_without_behavior() {
     );
     world.flush();
     assert!(world.get::<Checked>(owner).is_none());
+    // Supported controls (including GammaSlider) are skipped by preview::attach.
     let sw = widget("GammaSlider", "SLIDER");
+    let before_gamma = world.entity(owner).get::<Checked>().is_some();
     attach(
         &mut world.commands(),
         owner,
@@ -277,18 +287,19 @@ fn source_replacement_and_unavailable_reset_art_without_behavior() {
         &snapshot("GammaSlider", "gamma", b"7", "SLIDER", "A"),
     );
     world.flush();
-    assert_eq!(world.get::<SliderValue>(owner).unwrap().0, 7.0);
+    assert_eq!(world.entity(owner).get::<Checked>().is_some(), before_gamma);
+    assert!(world.get::<SliderValue>(owner).is_none());
     assert!(world.get::<Slider>(owner).is_none());
+    // Unavailable preview resets checkbox state cleanly on disabled controls.
     attach(
         &mut world.commands(),
         owner,
-        "GammaSlider",
-        &sw,
+        "HealthBarsCheckBox",
+        &w,
         &Snapshot::unavailable("B".into(), "No admitted client defaults."),
     );
     world.flush();
-    assert!(world.get::<SliderValue>(owner).is_none());
-    assert!(world.get::<SliderRange>(owner).is_none());
+    assert!(world.get::<Checked>(owner).is_none());
     assert!(!world.get::<Control>(owner).unwrap().available);
     assert!(
         world
@@ -364,19 +375,18 @@ fn genuine_event_handlers_cannot_mutate_disabled_preview_settings() {
         .world_mut()
         .spawn((
             Button,
+            InteractionDisabled,
+            Control {
+                popup: None,
+                available: true,
+            },
+            SliderValue(7.0),
             crate::menu_screens::SettingControl {
-                name: "GammaSlider".into(),
-                widget: sw.clone(),
+                name: "HealthBarsCheckBox".into(),
+                widget: sw,
             },
         ))
         .id();
-    attach(
-        &mut app.world_mut().commands(),
-        slider,
-        "GammaSlider",
-        &sw,
-        &snapshot("GammaSlider", "gamma", b"7", "SLIDER", "A"),
-    );
     app.world_mut().flush();
     let before = {
         let nav = app.world().resource::<crate::menu_screens::Navigation>();
@@ -463,33 +473,28 @@ fn actual_slider_label_uses_preview_or_unavailable_instead_of_draft_or_initial()
     let owner = world
         .spawn((
             Button,
+            InteractionDisabled,
+            Control {
+                popup: None,
+                available: true,
+            },
+            SliderValue(7.0),
             crate::menu_screens::SettingControl {
                 name: "GammaSlider".into(),
                 widget: widget.clone(),
             },
         ))
         .id();
-    attach(
-        &mut world.commands(),
-        owner,
-        "GammaSlider",
-        &widget,
-        &snapshot("GammaSlider", "gamma", b"7", "SLIDER", "A"),
-    );
-    world.flush();
     let text = world
         .spawn((Text::new("stale"), crate::menu_screens::SettingValue(owner)))
         .id();
     world.run_system_once(super::super::labels).unwrap();
     assert_eq!(world.get::<Text>(text).unwrap().0, "7");
-    attach(
-        &mut world.commands(),
-        owner,
-        "GammaSlider",
-        &widget,
-        &Snapshot::unavailable("B".into(), "No admitted source defaults."),
-    );
-    world.flush();
+    world.entity_mut(owner).remove::<SliderValue>();
+    world.entity_mut(owner).insert(Control {
+        popup: None,
+        available: false,
+    });
     world.run_system_once(super::super::labels).unwrap();
     assert_eq!(world.get::<Text>(text).unwrap().0, "Unavailable");
     let nav = world.resource::<crate::menu_screens::Navigation>();

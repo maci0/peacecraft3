@@ -2619,13 +2619,10 @@ Frame "GLUEPOPUPMENU" "Popup" {
             "synthetic".into(),
             "No admitted client defaults.",
         );
-        crate::menu_settings::preview::attach(
-            &mut world.commands(),
-            owner,
-            "GammaSlider",
-            &widget,
-            &missing,
-        );
+        world.entity_mut(owner).insert((
+            InteractionDisabled,
+            crate::menu_settings::preview::Control::unavailable_for_test(),
+        ));
         world.flush();
         let thumb = world
             .spawn((
@@ -2665,13 +2662,13 @@ Frame "GLUEPOPUPMENU" "Popup" {
             panic!("relative thumb position required")
         };
         assert!((left - 63.0).abs() < 0.001);
-        crate::menu_settings::preview::attach(
-            &mut world.commands(),
-            owner,
-            "GammaSlider",
-            &widget,
-            &missing,
-        );
+        let _ = (widget, missing);
+        world
+            .entity_mut(owner)
+            .remove::<(bevy::ui_widgets::SliderValue, bevy::ui_widgets::SliderRange)>();
+        world
+            .entity_mut(owner)
+            .insert(crate::menu_settings::preview::Control::unavailable_for_test());
         world.flush();
         world.run_system_once(update_setting_art).unwrap();
         assert_eq!(*world.get::<Visibility>(thumb).unwrap(), Visibility::Hidden);

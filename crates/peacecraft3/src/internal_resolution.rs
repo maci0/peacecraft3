@@ -1,16 +1,35 @@
-//! Isolated world composition and launcher supersampling; UI keeps its display target.
-use crate::{campaign_actors::sky::SkyCamera, menu_composition::RenderedImage as Downsample};
+//! Isolated world composition, launcher supersampling and world gamma; UI keeps its display target.
+use crate::campaign_actors::sky::SkyCamera;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use crate::menu_composition::RenderedImage as Downsample;
 use bevy::{
     camera::{CameraUpdateSystems, ImageRenderTarget, RenderTarget, visibility::RenderLayers},
     ecs::system::SystemParam,
     prelude::*,
     render::{
-        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages},
         renderer::RenderDevice,
     },
+    shader::ShaderRef,
     window::{PrimaryWindow, WindowRef},
 };
 use peacecraft3::campaign_camera::CampaignSceneCamera;
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub(crate) struct WorldImage {
+    #[texture(0)]
+    pub(crate) image: Handle<Image>,
+    /// `x = downsample factor`, `y = SetDeviceGammaRamp exponent`.
+    #[uniform(1)]
+    pub(crate) params: Vec4,
+}
+// WGSL @binding(1): single vec4<f32> in a uniform block (world_gamma.wgsl).
+const _: () = assert!(std::mem::size_of::<Vec4>() == 16 && std::mem::align_of::<Vec4>() == 16);
+impl UiMaterial for WorldImage {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://peacecraft3/world_gamma.wgsl".into()
+    }
+}
 
 #[derive(Resource)]
 pub(crate) struct InternalResolution {
@@ -34,7 +53,7 @@ struct Pass {
     camera: Entity,
     root: Entity,
     image: Handle<Image>,
-    material: Handle<Downsample>,
+    material: Handle<WorldImage>,
     output: RenderTarget,
     viewport: Option<bevy::camera::Viewport>,
     order: isize,
@@ -43,7 +62,9 @@ struct Pass {
     factor: u32,
 }
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<InternalResolution>()
+    bevy::asset::embedded_asset!(app, "world_gamma.wgsl");
+    app.add_plugins(UiMaterialPlugin::<WorldImage>::default())
+        .init_resource::<InternalResolution>()
         .add_systems(PostUpdate, sync.before(CameraUpdateSystems));
 }
 
@@ -73,8 +94,9 @@ struct Targets<'w, 's> {
     windows: Query<'w, 's, (Entity, &'static Window)>,
     primary: Query<'w, 's, Entity, With<PrimaryWindow>>,
     images: ResMut<'w, Assets<Image>>,
-    materials: ResMut<'w, Assets<Downsample>>,
+    materials: ResMut<'w, Assets<WorldImage>>,
     device: Option<Res<'w, RenderDevice>>,
+    navigation: Option<Res<'w, crate::menu_screens::Navigation>>,
 }
 impl Targets<'_, '_> {
     fn size(&self, target: &RenderTarget) -> Option<(UVec2, f32)> {
@@ -319,6 +341,9 @@ fn sync(
                     && p.factor == state.factor
             })
         });
+    let gamma = crate::menu_settings::video::effective_gamma(
+        targets.navigation.as_deref().map(|nav| &nav.applied),
+    );
     if !unchanged {
         if let Some(pass) = state.pass.take() {
             retire(&mut commands, pass, &mut targets, &mut scenes);
@@ -337,9 +362,9 @@ fn sync(
             image.texture_descriptor.usage =
                 TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
             let image = targets.images.add(image);
-            let material = targets.materials.add(Downsample {
+            let material = targets.materials.add(WorldImage {
                 image: image.clone(),
-                factor: state.factor,
+                params: Vec4::new(state.factor as f32, gamma, 0.0, 0.0),
             });
             let (_, mut camera, mut target) = scenes.get_mut(entity).expect("live scene");
             camera.order = -1;
@@ -394,6 +419,11 @@ fn sync(
                 factor: state.factor,
             });
         }
+    } else if let Some(pass) = &state.pass
+        && let Some(mut mat) = targets.materials.get_mut(&pass.material)
+        && (mat.params.y - gamma).abs() >= crate::menu_settings::video::GAMMA_EPSILON
+    {
+        mat.params.y = gamma;
     }
     if let Some(pass) = &state.pass {
         // Draw into the HUD's own buffer; its final write otherwise replaces the earlier 2D pass.
