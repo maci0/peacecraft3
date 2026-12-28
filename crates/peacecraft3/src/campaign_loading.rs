@@ -653,9 +653,11 @@ fn advance_loading(mut loading: ResMut<CampaignLoading>, state: LoadState, press
         mouse.clear();
     }
     // Presses are consumed while the screen is up so they do not reach the menu
-    // or the game behind it.
-    if pressed {
-        loading.press();
+    // or the game behind it. Record the admitted bindings revision so
+    // `ensure_loading` does not immediately re-open a pre-launch screen whose
+    // `begin` ran before the inbox delivered those bindings.
+    if pressed && loading.press() {
+        loading.revision = requests.bindings.as_ref().map(|b| b.revision);
     }
     // A screen that finished loading but whose session is gone (quit to
     // menu) can never start its game; dismiss it so it stops holding the

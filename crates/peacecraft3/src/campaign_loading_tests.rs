@@ -326,8 +326,7 @@ fn the_signals_wait_for_this_loads_revision_and_session() {
     assert!(!same.published && !same.ready);
 }
 
-#[test]
-fn an_admitted_live_session_counts_as_published_for_its_bindings() {
+fn fixture_requests(revision: u64) -> MapRequests {
     use crate::map_binding::{AssetReceipt, BindingLimits, BindingReceipts, OverlayLimits};
     use crate::map_requests::{BoundCatalog, BoundScript, MapBindings};
     use pcx_assets::{AssetPath, LayerKind, Provenance, SourceInfo};
@@ -345,10 +344,6 @@ fn an_admitted_live_session_counts_as_published_for_its_bindings() {
         }
     }
 
-    // A re-begun screen that snapshots its already-admitted session (the
-    // continuation path) can never observe a post-begin replacement: the
-    // session it waits for is already running for these bindings.
-    const REVISION: u64 = 7;
     let identity = AssetIdentity {
         edition: "roc".into(),
         version: "1.29.2".into(),
@@ -387,7 +382,7 @@ fn an_admitted_live_session_counts_as_published_for_its_bindings() {
         aggregate_input_bytes: 1,
         required_fields: 1,
     };
-    let requests = MapRequests {
+    MapRequests {
         bindings: Some(MapBindings {
             map_identity: identity.clone(),
             map_label: "fixture".into(),
@@ -402,7 +397,7 @@ fn an_admitted_live_session_counts_as_published_for_its_bindings() {
             }),
             resolver: None,
             catalog_map_bytes: Arc::<[u8]>::from([]),
-            revision: REVISION,
+            revision,
             common: BoundScript {
                 identity: identity.clone(),
                 label: "common".into(),
@@ -441,11 +436,20 @@ fn an_admitted_live_session_counts_as_published_for_its_bindings() {
         last_outcome: Some(MapOutcome {
             label: "fixture".into(),
             identity: None,
-            binding_revision: Some(REVISION),
+            binding_revision: Some(revision),
             result: Ok(()),
         }),
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn an_admitted_live_session_counts_as_published_for_its_bindings() {
+    // A re-begun screen that snapshots its already-admitted session (the
+    // continuation path) can never observe a post-begin replacement: the
+    // session it waits for is already running for these bindings.
+    const REVISION: u64 = 7;
+    let requests = fixture_requests(REVISION);
     let supply = CampaignHostSupply {
         revision: REVISION,
         inputs: None,
@@ -513,6 +517,24 @@ fn a_press_ends_the_loaded_screen_and_never_reaches_the_game() {
             .just_pressed(MouseButton::Left),
         "the press that ends the screen is consumed"
     );
+}
+
+#[test]
+fn dismissing_a_prelaunch_screen_records_the_admitted_bindings_revision() {
+    let mut app = app();
+    app.insert_resource(fixture_requests(7));
+    // Pre-launch begin ran before the inbox delivered revision 7.
+    let mut loading = begun();
+    assert_eq!(loading.revision(), None);
+    loading.observe(LOADED);
+    app.insert_resource(loading);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Space);
+    app.update();
+    let loading = app.world().resource::<CampaignLoading>();
+    assert_eq!(loading.phase(), Phase::Idle);
+    assert_eq!(loading.revision(), Some(7));
 }
 
 #[test]
