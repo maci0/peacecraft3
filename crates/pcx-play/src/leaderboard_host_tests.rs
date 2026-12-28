@@ -16,6 +16,9 @@ native LeaderboardAddItem takes leaderboard b, string label, integer value, play
 native LeaderboardRemovePlayerItem takes leaderboard b, player p returns nothing
 native LeaderboardRemoveItem takes leaderboard b, integer i returns nothing
 native LeaderboardClear takes leaderboard b returns nothing
+native LeaderboardSortItemsByValue takes leaderboard b, boolean ascending returns nothing
+native LeaderboardSortItemsByLabel takes leaderboard b, boolean ascending returns nothing
+native LeaderboardSortItemsByPlayer takes leaderboard b, boolean ascending returns nothing
 native LeaderboardHasPlayerItem takes leaderboard b, player p returns boolean
 native LeaderboardGetPlayerIndex takes leaderboard b, player p returns integer
 native LeaderboardSetLabel takes leaderboard b, string label returns nothing
@@ -496,7 +499,7 @@ fn leaderboard_invalid_arguments_and_resource_limits_preserve_all_accepted_state
             vec![board.clone(), other_player.clone()],
         ),
         ("PlayerSetLeaderboard", vec![third_player, other]),
-        ("LeaderboardSortItemsByValue", vec![board]), // outside the admitted API
+        ("LeaderboardSetItemStyle", vec![board]), // outside the admitted API
     ] {
         let error = h.native(native, &args).unwrap_err();
         assert!(error.contains(native), "{error}");
@@ -1078,4 +1081,105 @@ fn leaderboard_remove_item_and_clear_release_budgets_and_guard_null_or_oob() {
     h.native("LeaderboardRemoveItem", &[board.clone(), Value::Int(0)])
         .unwrap();
     h.native("LeaderboardClear", &[board]).unwrap();
+}
+
+#[test]
+fn leaderboard_sort_items_orders_by_value_label_and_player_and_guards_null() {
+    let mut h = host();
+    let board = create(&mut h);
+    let p0 = player(&mut h, 0);
+    let p1 = player(&mut h, 1);
+    let p2 = player(&mut h, 2);
+    for (label, value, p) in [("charlie", 20, &p2), ("alpha", 30, &p0), ("bravo", 10, &p1)] {
+        h.native(
+            "LeaderboardAddItem",
+            &[board.clone(), text(label), Value::Int(value), p.clone()],
+        )
+        .unwrap();
+    }
+    let idx = |h: &mut ObjectHost, p: &Value| match h
+        .native("LeaderboardGetPlayerIndex", &[board.clone(), p.clone()])
+        .unwrap()
+    {
+        Value::Int(i) => i,
+        other => panic!("expected int index, got {other:?}"),
+    };
+    // Sort by value ascending: p1 (10), p2 (20), p0 (30).
+    h.native(
+        "LeaderboardSortItemsByValue",
+        &[board.clone(), Value::Bool(true)],
+    )
+    .unwrap();
+    assert_eq!(
+        (idx(&mut h, &p1), idx(&mut h, &p2), idx(&mut h, &p0)),
+        (0, 1, 2)
+    );
+    // Sort by value descending: p0 (30), p2 (20), p1 (10).
+    h.native(
+        "LeaderboardSortItemsByValue",
+        &[board.clone(), Value::Bool(false)],
+    )
+    .unwrap();
+    assert_eq!(
+        (idx(&mut h, &p0), idx(&mut h, &p2), idx(&mut h, &p1)),
+        (0, 1, 2)
+    );
+    // Sort by label ascending: alpha (p0), bravo (p1), charlie (p2).
+    h.native(
+        "LeaderboardSortItemsByLabel",
+        &[board.clone(), Value::Bool(true)],
+    )
+    .unwrap();
+    assert_eq!(
+        (idx(&mut h, &p0), idx(&mut h, &p1), idx(&mut h, &p2)),
+        (0, 1, 2)
+    );
+    // Sort by label descending: charlie (p2), bravo (p1), alpha (p0).
+    h.native(
+        "LeaderboardSortItemsByLabel",
+        &[board.clone(), Value::Bool(false)],
+    )
+    .unwrap();
+    assert_eq!(
+        (idx(&mut h, &p2), idx(&mut h, &p1), idx(&mut h, &p0)),
+        (0, 1, 2)
+    );
+    // Sort by player ascending: p0 (0), p1 (1), p2 (2).
+    h.native(
+        "LeaderboardSortItemsByPlayer",
+        &[board.clone(), Value::Bool(true)],
+    )
+    .unwrap();
+    assert_eq!(
+        (idx(&mut h, &p0), idx(&mut h, &p1), idx(&mut h, &p2)),
+        (0, 1, 2)
+    );
+    // Sort by player descending: p2 (2), p1 (1), p0 (0).
+    h.native(
+        "LeaderboardSortItemsByPlayer",
+        &[board.clone(), Value::Bool(false)],
+    )
+    .unwrap();
+    assert_eq!(
+        (idx(&mut h, &p2), idx(&mut h, &p1), idx(&mut h, &p0)),
+        (0, 1, 2)
+    );
+    // Null and destroyed boards are safe no-ops.
+    for native in [
+        "LeaderboardSortItemsByValue",
+        "LeaderboardSortItemsByLabel",
+        "LeaderboardSortItemsByPlayer",
+    ] {
+        h.native(native, &[Value::Null, Value::Bool(true)]).unwrap();
+    }
+    h.native("DestroyLeaderboard", std::slice::from_ref(&board))
+        .unwrap();
+    for native in [
+        "LeaderboardSortItemsByValue",
+        "LeaderboardSortItemsByLabel",
+        "LeaderboardSortItemsByPlayer",
+    ] {
+        h.native(native, &[board.clone(), Value::Bool(false)])
+            .unwrap();
+    }
 }

@@ -86,6 +86,21 @@ pub(super) const NATIVES: &[(&str, &[&str], &str)] = &[
     ),
     ("LeaderboardClear", &["leaderboard"], "nothing"),
     (
+        "LeaderboardSortItemsByValue",
+        &["leaderboard", "boolean"],
+        "nothing",
+    ),
+    (
+        "LeaderboardSortItemsByLabel",
+        &["leaderboard", "boolean"],
+        "nothing",
+    ),
+    (
+        "LeaderboardSortItemsByPlayer",
+        &["leaderboard", "boolean"],
+        "nothing",
+    ),
+    (
         "LeaderboardHasPlayerItem",
         &["leaderboard", "player"],
         "boolean",
@@ -357,6 +372,9 @@ impl ObjectHost {
                     | "LeaderboardSetItemLabelColor"
                     | "LeaderboardClear"
                     | "LeaderboardRemoveItem"
+                    | "LeaderboardSortItemsByValue"
+                    | "LeaderboardSortItemsByLabel"
+                    | "LeaderboardSortItemsByPlayer"
             ) {
                 match args[0] {
                     Value::Null => return Ok(Value::Null),
@@ -713,6 +731,55 @@ impl ObjectHost {
                 state.boards[index].items.clear();
                 state.items -= items;
                 state.text_bytes -= text;
+            }
+            ("LeaderboardSortItemsByValue", [_, Value::Bool(ascending)]) => {
+                let state = self.leaderboards.as_mut().expect("admitted");
+                if *ascending {
+                    state.boards[index].items.sort_by_key(|item| item.value);
+                } else {
+                    state.boards[index]
+                        .items
+                        .sort_by_key(|a| std::cmp::Reverse(a.value));
+                }
+            }
+            ("LeaderboardSortItemsByLabel", [_, Value::Bool(ascending)]) => {
+                // Byte-order stable sort; native collation/case-folding is not yet decoded.
+                let state = self.leaderboards.as_mut().expect("admitted");
+                if *ascending {
+                    state.boards[index]
+                        .items
+                        .sort_by(|a, b| a.label.as_bytes().cmp(b.label.as_bytes()));
+                } else {
+                    state.boards[index]
+                        .items
+                        .sort_by(|a, b| b.label.as_bytes().cmp(a.label.as_bytes()));
+                }
+            }
+            ("LeaderboardSortItemsByPlayer", [_, Value::Bool(ascending)]) => {
+                let mut numbers = Vec::with_capacity(board.items.len());
+                for item in &board.items {
+                    let number = self
+                        .player_settings(item.player)
+                        .map_err(|e| fail(e.failure))?
+                        .number;
+                    numbers.push((item.player, number));
+                }
+                let state = self.leaderboards.as_mut().expect("admitted");
+                let slot_of = |id: HandleId| {
+                    numbers
+                        .iter()
+                        .find_map(|&(p, n)| (p == id).then_some(n))
+                        .unwrap_or(i32::MAX)
+                };
+                if *ascending {
+                    state.boards[index]
+                        .items
+                        .sort_by_key(|item| slot_of(item.player));
+                } else {
+                    state.boards[index]
+                        .items
+                        .sort_by_key(|a| std::cmp::Reverse(slot_of(a.player)));
+                }
             }
             ("LeaderboardRemoveItem", [_, Value::Int(row)]) => {
                 let row = usize::try_from(*row)
