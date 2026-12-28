@@ -82,7 +82,7 @@ impl ObjectHost {
     ) -> Result<PreparedVisibility, Error> {
         self.prepare_unit_visibility_at(unit, true, "Mirror Image reveal", Some(point))
     }
-    fn prepare_unit_visibility_at(
+    pub(super) fn prepare_unit_visibility_at(
         &mut self,
         unit: pcx_script::HandleId,
         shown: bool,

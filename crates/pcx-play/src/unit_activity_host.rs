@@ -852,6 +852,12 @@ impl ObjectHost {
         {
             return Some(self.attack_ground_native(name, args, location));
         }
+        if point && self.is_cargo_unload_all_order(order) {
+            return Some(self.cargo_drop_native(name, args, location));
+        }
+        if !getter && !point && self.is_cargo_unload_all_instant_order(order) {
+            return Some(self.cargo_drop_instant_native(name, args));
+        }
         let rally = point
             && self
                 .order_registry
@@ -1139,6 +1145,7 @@ impl ObjectHost {
                 record.activity.as_mut().expect("activity").patrol = patrol_plan;
             }
             self.cancel_inventory_order(unit);
+            self.cancel_pending_cargo(unit);
             self.clear_combat_target(unit);
             if let Entry::Unit { record } = self.inner.entry_mut(unit)?
                 && let Some(combat) = &mut record.combat
