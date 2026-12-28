@@ -275,6 +275,11 @@ impl AiWorld for AiResearchWorld {
             .set_ai_peons_repair(player, enabled)
             .map_err(|e| e.to_string())
     }
+    fn ai_shift_town_spot(&mut self, player: i32, spot: [f32; 2]) -> Result<(), String> {
+        self.object
+            .shift_ai_town_spot(player, spot)
+            .map_err(|e| e.to_string())
+    }
     fn ai_stop_gathering(&mut self, player: i32) -> Result<(), String> {
         self.object
             .stop_ai_gathering(player)

@@ -223,6 +223,7 @@ pub(crate) trait AiWorld: Host {
     fn ai_set_replacement_count(&mut self, player: i32, count: i32) -> Result<(), String>;
     fn ai_set_slow_chopping(&mut self, player: i32, enabled: bool) -> Result<(), String>;
     fn ai_set_peons_repair(&mut self, player: i32, enabled: bool) -> Result<(), String>;
+    fn ai_shift_town_spot(&mut self, player: i32, spot: [f32; 2]) -> Result<(), String>;
     fn ai_stop_gathering(&mut self, player: i32) -> Result<(), String>;
     fn ai_clear_harvest(&mut self, player: i32) -> Result<(), String>;
     fn ai_harvest_gold(&mut self, player: i32, town: i32, count: i32) -> Result<(), String>;
@@ -765,6 +766,17 @@ impl AiWorld for NeutralStack {
             .map_err(|e| e.to_string())
     }
 
+    fn ai_shift_town_spot(&mut self, player: i32, spot: [f32; 2]) -> Result<(), String> {
+        self.inner_mut()
+            .inner_mut()
+            .inner_mut()
+            .inner_mut()
+            .inner_mut()
+            .inner_mut()
+            .shift_ai_town_spot(player, spot)
+            .map_err(|e| e.to_string())
+    }
+
     fn ai_stop_gathering(&mut self, player: i32) -> Result<(), String> {
         self.inner_mut()
             .inner_mut()
@@ -1293,6 +1305,7 @@ fn admit_ai_natives(scripts: &MapScripts) -> Result<(), String> {
         "SetNewHeroes",
         "SetSlowChopping",
         "SetPeonsRepair",
+        "ShiftTownSpot",
         "GroupTimedLife",
     ] {
         let Some(native) = scripts.program().natives().get(name) else {
@@ -1803,6 +1816,14 @@ impl<W: AiWorld> Host for AiHost<W> {
                 self.world_mut()?.ai_set_peons_repair(player, *enabled)?;
                 Ok(Value::Null)
             }
+            "ShiftTownSpot" => {
+                let [Value::Real(x), Value::Real(y)] = args else {
+                    return Err("ShiftTownSpot: expected real, real".into());
+                };
+                let player = self.player;
+                self.world_mut()?.ai_shift_town_spot(player, [*x, *y])?;
+                Ok(Value::Null)
+            }
             "StopGathering" => {
                 if !args.is_empty() {
                     return Err("StopGathering: expected no arguments".into());
@@ -2073,6 +2094,7 @@ mod tests {
         guard_returns: Vec<i32>,
         slow_chopping: BTreeMap<i32, bool>,
         peons_repair: BTreeMap<i32, bool>,
+        town_spots: BTreeMap<i32, [f32; 2]>,
         gathering: BTreeMap<i32, bool>,
         harvest_clears: BTreeMap<i32, usize>,
         gold_requests: Vec<(i32, i32, i32)>,
@@ -2492,6 +2514,7 @@ mod tests {
             self.0.lock().unwrap().replacement_counts.remove(&player);
             self.0.lock().unwrap().slow_chopping.remove(&player);
             self.0.lock().unwrap().peons_repair.remove(&player);
+            self.0.lock().unwrap().town_spots.remove(&player);
             self.0.lock().unwrap().gathering.remove(&player);
             self.0.lock().unwrap().captain_creates.remove(&player);
             self.0.lock().unwrap().group_timed_life.remove(&player);
@@ -2553,6 +2576,15 @@ mod tests {
                 return Err("AI player is not active".into());
             }
             state.peons_repair.insert(player, enabled);
+            Ok(())
+        }
+
+        fn ai_shift_town_spot(&mut self, player: i32, spot: [f32; 2]) -> Result<(), String> {
+            let mut state = self.0.lock().unwrap();
+            if !state.active.contains_key(&player) {
+                return Err("AI player is not active".into());
+            }
+            state.town_spots.insert(player, spot);
             Ok(())
         }
 

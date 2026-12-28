@@ -44,6 +44,7 @@ struct PlayerFlags {
     replacement_count: Option<i32>,
     slow_chopping: Option<bool>,
     peons_repair: Option<bool>,
+    town_spot: Option<[f32; 2]>,
     gathering: Option<bool>,
     gathering_unit: Option<HandleId>,
     captains_created: bool,
@@ -86,6 +87,7 @@ impl Registry {
                 replacement_count: None,
                 slow_chopping: None,
                 peons_repair: None,
+                town_spot: None,
                 gathering: None,
                 gathering_unit: None,
                 captains_created: false,
@@ -189,6 +191,10 @@ impl Registry {
         self.players
             .get(&player)
             .and_then(|flags| flags.peons_repair)
+    }
+
+    pub(super) fn town_spot(&self, player: i32) -> Option<[f32; 2]> {
+        self.players.get(&player).and_then(|flags| flags.town_spot)
     }
 
     pub(super) fn gathering(&self, player: i32) -> Option<(Option<bool>, Option<HandleId>)> {
@@ -497,6 +503,14 @@ impl Registry {
         true
     }
 
+    pub(super) fn set_town_spot(&mut self, player: i32, spot: [f32; 2]) -> bool {
+        let Some(flags) = self.players.get_mut(&player) else {
+            return false;
+        };
+        flags.town_spot = Some(spot);
+        true
+    }
+
     pub(super) fn admit_target_heroes_default(&mut self, default: bool) {
         for flags in self.players.values_mut() {
             if flags.target_heroes.is_none() {
@@ -779,6 +793,31 @@ impl ObjectHost {
         let number = self.player_settings(owner)?.number;
         Ok(self.campaign_ai.peons_repair(number))
     }
+
+    /// Records the active AI player's `ShiftTownSpot(x, y)` coordinates (`0xab7720 -> 0xac37f0`,
+    /// writing `[town+0x38/+0x40]` when `[ai_player+0x1b8] != -1`).
+    // shortcut: ai_construction_host still reads town_reference.center rather than shifted town_spot.
+    pub(crate) fn shift_ai_town_spot(&mut self, player: i32, spot: [f32; 2]) -> Result<(), Error> {
+        const NATIVE: &str = "ShiftTownSpot";
+        if !spot[0].is_finite() || !spot[1].is_finite() {
+            return Err(self
+                .inner
+                .error(NATIVE, Failure::ConfigState("coordinates must be finite")));
+        }
+        if self.player_identity(player).is_none() {
+            return Err(self
+                .inner
+                .error(NATIVE, Failure::ConfigState("player is not admitted")));
+        }
+        self.require_active_campaign_ai_player(player, NATIVE)?;
+        self.campaign_ai.set_town_spot(player, spot);
+        Ok(())
+    }
+
+    pub fn campaign_town_spot(&self, owner: HandleId) -> Result<Option<[f32; 2]>, Error> {
+        let number = self.player_settings(owner)?.number;
+        Ok(self.campaign_ai.town_spot(number))
+    }
 }
 
 #[cfg(test)]
@@ -916,5 +955,21 @@ mod tests {
         registry.deactivate(3);
         assert_eq!(registry.peons_repair(3), None);
         assert_eq!(registry.peons_repair(4), Some(false));
+    }
+
+    #[test]
+    fn town_spot_is_per_player_and_clears_on_deactivate() {
+        let mut registry = Registry::default();
+        assert!(!registry.set_town_spot(5, [10.0, 20.0]));
+        assert!(registry.activate(5, None, None));
+        assert!(registry.activate(6, None, None));
+        assert_eq!(registry.town_spot(5), None);
+        assert!(registry.set_town_spot(5, [128.0, -256.0]));
+        assert!(registry.set_town_spot(6, [64.0, 32.0]));
+        assert_eq!(registry.town_spot(5), Some([128.0, -256.0]));
+        assert_eq!(registry.town_spot(6), Some([64.0, 32.0]));
+        registry.deactivate(5);
+        assert_eq!(registry.town_spot(5), None);
+        assert_eq!(registry.town_spot(6), Some([64.0, 32.0]));
     }
 }
