@@ -1019,6 +1019,78 @@ impl ObjectHost {
         (motion.saw_blocked, motion.path)
     }
 
+    /// Walk forward along the remaining path to the farthest clear waypoint
+    /// (stopping before the first blocked segment or when the lookahead budget
+    /// is exhausted). Uses `activity.route_work` (matching
+    /// `probe_route_start_blocked`) so a long multi-waypoint lookahead cannot
+    /// exhaust the shared physics step budget (`step_work`).
+    fn advance_route_segment(
+        &self,
+        unit: HandleId,
+        from: [f32; 2],
+        next_motion: &mut Motion,
+        radius: f32,
+        step_work: usize,
+    ) -> Result<(), Error> {
+        if step_work == 0 {
+            return Ok(());
+        }
+        let Some(placement) = self.unit_placement.as_ref() else {
+            return Ok(());
+        };
+        let mut lookahead_work = self
+            .unit_activity
+            .as_ref()
+            .map_or(step_work, |state| state.route_work);
+        while next_motion.next + 1 < next_motion.path.len() {
+            let candidate = next_motion.path[next_motion.next + 1];
+            match placement.segment_clear_for_route(
+                unit,
+                from,
+                candidate,
+                radius,
+                true,
+                &mut lookahead_work,
+            ) {
+                Ok(true) => {
+                    next_motion.base = next_motion.path[next_motion.next];
+                    next_motion.next += 1;
+                }
+                Ok(false) => break,
+                Err(e) if e.work_exhausted() => break,
+                Err(e) => return Err(self.heading_error(e.to_string())),
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_advance_route_segment(
+        &self,
+        unit: HandleId,
+        from: [f32; 2],
+        path: Vec<[f32; 2]>,
+        radius: f32,
+        step_work: usize,
+    ) -> Result<usize, Error> {
+        let goal = *path.last().expect("non-empty path");
+        let mut motion = Motion {
+            goal,
+            reach: 0.0,
+            path,
+            budget_partial: false,
+            saw_blocked: Some(false),
+            wait_ticks: 0,
+            next: 0,
+            base: from,
+            prefix: 0.,
+            last_distance: 0.,
+            started: 0.,
+        };
+        self.advance_route_segment(unit, from, &mut motion, radius, step_work)?;
+        Ok(motion.next)
+    }
+
     pub(crate) fn begin_native_physics(
         &mut self,
         at: Point,
@@ -1231,24 +1303,11 @@ impl ObjectHost {
                         || (next_motion.saw_blocked != Some(true)
                             && next_motion.next == 0
                             && next_motion.base == from);
-                    if needs_segment_pick
-                        && next_motion.next + 1 < next_motion.path.len()
-                        && let Some(placement) = self.unit_placement.as_ref()
-                    {
+                    if needs_segment_pick && next_motion.next + 1 < next_motion.path.len() {
                         let radius = record
                             .collision_radius
                             .map_err(|e| self.heading_error(e.to_string()))?;
-                        while next_motion.next + 1 < next_motion.path.len() {
-                            let candidate = next_motion.path[next_motion.next + 1];
-                            let clear = placement
-                                .segment_clear_for_route(unit, from, candidate, radius, true, work)
-                                .map_err(|e| self.heading_error(e.to_string()))?;
-                            if !clear {
-                                break;
-                            }
-                            next_motion.base = next_motion.path[next_motion.next];
-                            next_motion.next += 1;
-                        }
+                        self.advance_route_segment(unit, from, &mut next_motion, radius, *work)?;
                     }
                     let target = next_motion.path[next_motion.next];
                     let is_last = next_motion.next + 1 == next_motion.path.len();

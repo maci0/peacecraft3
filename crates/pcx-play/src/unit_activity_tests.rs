@@ -2932,3 +2932,35 @@ fn deferred_route_start_probe_uses_route_work_not_physics_step_budget() {
         "expected multi-waypoint detour: {detour:?}"
     );
 }
+
+#[test]
+fn route_segment_lookahead_uses_route_work_and_stops_on_exhaustion() {
+    let mut h = host(4);
+    let Value::Handle(a) = position_create(&mut h, 16., 16.).unwrap() else {
+        panic!("unit");
+    };
+    let path = vec![[48., 16.], [80., 16.], [112., 16.]];
+
+    // step_work=0 leaves lookahead deferred at waypoint 0.
+    assert_eq!(
+        h.test_advance_route_segment(a, [16., 16.], path.clone(), 0.0, 0)
+            .unwrap(),
+        0
+    );
+
+    // Small step_work=1 still uses activity.route_work (4096) and skips to the last waypoint.
+    h.test_set_route_work(4096);
+    assert_eq!(
+        h.test_advance_route_segment(a, [16., 16.], path.clone(), 0.0, 1)
+            .unwrap(),
+        2
+    );
+
+    // Exhausting lookahead route_work stops cleanly at the last checked waypoint instead of erroring.
+    h.test_set_route_work(1);
+    assert_eq!(
+        h.test_advance_route_segment(a, [16., 16.], path, 0.0, 1)
+            .unwrap(),
+        0
+    );
+}
