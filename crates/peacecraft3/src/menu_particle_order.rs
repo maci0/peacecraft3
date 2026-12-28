@@ -41,7 +41,6 @@ pub struct SourceOrderView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrderFailure {
     Budget,
-    Allocation,
     DuplicateOrdinal,
     DuplicateEntity,
 }
@@ -53,7 +52,10 @@ pub enum OrderFailure {
 /// emitter (`menu_particles::sort_pieces`), and this orders the emitter batches
 /// themselves. Non-flagged items keep the explicit record order. Distances are
 /// Bevy's submitted values, not invented planes.
-pub fn order_phase(
+///
+/// One owner at a time: the reference `order_view_with_scratch` is tested against.
+#[cfg(test)]
+pub(crate) fn order_phase(
     phase: &mut SortedRenderPhase<Transparent3d>,
     owner: MainEntity,
     orders: &MainEntityHashMap<SourceOrder>,
@@ -63,9 +65,6 @@ pub fn order_phase(
         return Err(OrderFailure::Budget);
     }
     let mut selected = Vec::new();
-    selected
-        .try_reserve_exact(phase.items.len())
-        .map_err(|_| OrderFailure::Allocation)?;
     for (slot, (_, item)) in phase.items.iter().enumerate() {
         let Some(order) = orders
             .get(&item.entity.1)
@@ -100,16 +99,9 @@ pub fn order_phase(
     // `selected` already carries the recreation order: signed priority, then
     // geometry/PRE2 class and declaration order, with authored `SortFarZ`
     // batches far-to-near on their submitted distance.
-    let mut slots = Vec::new();
-    slots
-        .try_reserve_exact(selected.len())
-        .map_err(|_| OrderFailure::Allocation)?;
-    slots.extend(selected.iter().map(|(slot, _, _, _)| *slot));
+    let mut slots: Vec<_> = selected.iter().map(|(slot, _, _, _)| *slot).collect();
     slots.sort_unstable();
     let mut ranks = MainEntityHashMap::default();
-    ranks
-        .try_reserve(phase.items.len())
-        .map_err(|_| OrderFailure::Allocation)?;
     for (slot, (_, item)) in phase.items.iter().enumerate() {
         if ranks.insert(item.entity.1, slot).is_some() {
             return Err(OrderFailure::DuplicateEntity);
@@ -238,13 +230,12 @@ fn order_view_with_scratch(
         scratch.ranks.insert(item.entity.1, slot);
     }
     let mut any_reordered = false;
-    let mut any_failed = false;
     for &owner in source.owners.iter() {
         if !scratch.item_owners.contains(&owner) {
             continue;
         }
         scratch.selected.clear();
-        for (slot, (_, item)) in phase.items.iter().enumerate() {
+        for item in phase.items.values() {
             let Some(order) = source
                 .orders
                 .get(&item.entity.1)
@@ -252,6 +243,8 @@ fn order_view_with_scratch(
             else {
                 continue;
             };
+            // The slot from before any owner was refused, which `ranks` uses throughout.
+            let slot = scratch.ranks[&item.entity.1];
             scratch
                 .selected
                 .push((slot, item.entity.1, *order, item.distance));
@@ -279,7 +272,6 @@ fn order_view_with_scratch(
             }
         }
         if duplicate_ordinal {
-            any_failed = true;
             phase.items.retain(|_, item| {
                 !source
                     .orders
@@ -292,21 +284,6 @@ fn order_view_with_scratch(
                     source.source,
                     OrderFailure::DuplicateOrdinal
                 );
-            }
-            continue;
-        }
-        if any_failed {
-            // Slots shifted after `retain`; rebuild ranks for remaining owners via fallback.
-            if let Err(failure) = order_phase(phase, owner, &source.orders, source.max_phase_items)
-            {
-                phase.items.retain(|_, item| {
-                    !source.orders.get(&item.entity.1).is_some_and(|order| {
-                        order.owner == owner && order.kind == SourceKind::Particle
-                    })
-                });
-                if reported.insert(owner) {
-                    error!("{}: PRE2 submission disabled: {:?}", source.source, failure);
-                }
             }
             continue;
         }
@@ -324,7 +301,7 @@ fn order_view_with_scratch(
             scratch.ranks.insert(entity, target_slot);
         }
     }
-    if any_reordered && !any_failed {
+    if any_reordered {
         let ranks = &scratch.ranks;
         phase
             .items
@@ -440,6 +417,32 @@ mod tests {
             order_view(&mut actual, &source, &mut HashSet::new());
             assert_eq!(ids(&actual), ids(&expected), "budget {max_phase_items}");
         }
+    }
+    #[test]
+    fn a_refused_owner_leaves_the_others_ordered() {
+        let (_world, e) = entities();
+        let [first, refused, last] = [e[7], e[6], Entity::PLACEHOLDER.into()];
+        let mut phase = SortedRenderPhase::default();
+        add(&mut phase, &e[..6]);
+        let orders = MainEntityHashMap::from_iter([
+            (e[0], key(first, 1, SourceKind::Particle, 0)),
+            (e[2], key(first, 0, SourceKind::Particle, 1)),
+            // The same ordinal twice.
+            (e[1], key(refused, 0, SourceKind::Particle, 0)),
+            (e[3], key(refused, 0, SourceKind::Particle, 0)),
+            (e[4], key(last, 1, SourceKind::Particle, 0)),
+            (e[5], key(last, 0, SourceKind::Particle, 1)),
+        ]);
+        let source = SourceOrderView {
+            owners: [first, refused, last].as_slice().into(),
+            source: "test".into(),
+            orders: Arc::new(orders),
+            max_phase_items: 8,
+        };
+        let mut reported = HashSet::new();
+        order_view(&mut phase, &source, &mut reported);
+        assert_eq!(ids(&phase), vec![e[2], e[0], e[5], e[4]]);
+        assert_eq!(reported, HashSet::from([refused]));
     }
     #[test]
     fn ties_use_explicit_record_order_and_other_owners_stay_untouched() {
