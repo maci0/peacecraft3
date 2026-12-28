@@ -579,6 +579,7 @@ pub struct Placement {
     footprint_loader: Option<FootprintLoaderBox>,
     script_paths: Option<ScriptPathsLoader>,
     occupied: Vec<u32>,
+    moving_occupied: Vec<u32>,
     water_occupied: Vec<u32>,
     footprint_occupied: Vec<u32>,
     stamps: Vec<(HandleId, Prepared)>,
@@ -671,6 +672,9 @@ pub(crate) struct Prepared {
     /// rotate a standing footprint, so a reveal or relocation reuses it.
     face: f32,
     active: bool,
+    /// Native `[unit_rec+0x44]` `0x20000000` (moving, `0x8bcb6d`) or
+    /// `0x40000000` (active movement-group tick, `0x8ac327`).
+    moving: bool,
     movement: Movement,
 }
 
@@ -973,6 +977,11 @@ impl Placement {
             .try_reserve_exact(count)
             .map_err(|_| fail("occupancy allocation"))?;
         occupied.resize(count, 0);
+        let mut moving_occupied = Vec::new();
+        moving_occupied
+            .try_reserve_exact(count)
+            .map_err(|_| fail("moving occupancy allocation"))?;
+        moving_occupied.resize(count, 0);
         let mut water_occupied = Vec::new();
         water_occupied
             .try_reserve_exact(count)
@@ -992,6 +1001,7 @@ impl Placement {
             footprint_loader: None,
             script_paths: None,
             occupied,
+            moving_occupied,
             water_occupied,
             footprint_occupied,
             stamps: Vec::new(),
@@ -1854,6 +1864,16 @@ impl Placement {
     }
 
     fn blocked_class(&self, i: usize, exclude: Option<&Prepared>, movement: Movement) -> bool {
+        self.blocked_class_mode(i, exclude, movement, false)
+    }
+
+    fn blocked_class_mode(
+        &self,
+        i: usize,
+        exclude: Option<&Prepared>,
+        movement: Movement,
+        ignore_moving: bool,
+    ) -> bool {
         let cell = self.grid.pathing.cells[i];
         // The mover already covers this cell. A finished structure paints the ground
         // mask there; treating that as a new block pins the worker. Fly, float and
@@ -1879,10 +1899,25 @@ impl Placement {
                 }) && p.cells.binary_search(&i).is_ok()
             })
         };
+        let ground_blocked = if movement.ground() {
+            let own = u32::from(occupies(false));
+            let other_total = self.occupied[i].saturating_sub(own);
+            if ignore_moving {
+                // Native `[pathfinder+0xce] == 0` (`0x8bdcb5`, `0x8be025`, `0x8be3c5`)
+                // skips units flagged `0x20000000` (moving) or `0x40000000` (in group).
+                let own_moving = u32::from(occupies(false) && exclude.is_some_and(|p| p.moving));
+                let other_moving = self.moving_occupied[i].saturating_sub(own_moving);
+                other_total > other_moving
+            } else {
+                other_total > 0
+            }
+        } else {
+            false
+        };
         terrain_blocked
             || (movement != Movement::Air
                 && exclude.is_none_or(|p| p.active)
-                && ((movement.ground() && self.occupied[i] > u32::from(occupies(false)))
+                && (ground_blocked
                     || (movement.water() && self.water_occupied[i] > u32::from(occupies(true)))
                     || self.footprint_occupied[i]
                         > u32::from(
@@ -1899,6 +1934,23 @@ impl Placement {
         face: f32,
         exclude: Option<&Prepared>,
         options: Candidate,
+    ) -> Result<Option<Prepared>, Error> {
+        self.candidate_mode(request, radius, path, face, exclude, options, false)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal placement check matches candidate parameters plus pathfinder +0xce mode"
+    )]
+    fn candidate_mode(
+        &self,
+        request: [f32; 2],
+        radius: Option<f32>,
+        path: &str,
+        face: f32,
+        exclude: Option<&Prepared>,
+        options: Candidate,
+        ignore_moving: bool,
     ) -> Result<Option<Prepared>, Error> {
         let Candidate {
             creation,
@@ -1961,7 +2013,7 @@ impl Placement {
                 let cells = self.rectangle(cell, extents)?;
                 Ok(cells
                     .iter()
-                    .all(|&i| !self.blocked_class(i, exclude, movement))
+                    .all(|&i| !self.blocked_class_mode(i, exclude, movement, ignore_moving))
                     && (!matches!(movement, Movement::Ground | Movement::NoMovement)
                         || self
                             .index(i64::from(cell[0]), i64::from(cell[1]))
@@ -2126,6 +2178,7 @@ impl Placement {
             },
             face,
             active: exclude.is_none_or(|p| p.active),
+            moving: false,
             movement,
         }))
     }
@@ -2142,6 +2195,9 @@ impl Placement {
                 for &i in &stamp.cells {
                     if stamp.movement.ground() {
                         self.occupied[i] -= 1;
+                        if stamp.moving {
+                            self.moving_occupied[i] -= 1;
+                        }
                     }
                     if stamp.movement.water() {
                         self.water_occupied[i] -= 1;
@@ -2260,6 +2316,16 @@ impl Placement {
         point: [f32; 2],
         radius: f32,
     ) -> Result<Option<Prepared>, Error> {
+        self.prepare_motion_mode(unit, point, radius, false)
+    }
+
+    fn prepare_motion_mode(
+        &self,
+        unit: HandleId,
+        point: [f32; 2],
+        radius: f32,
+        ignore_moving: bool,
+    ) -> Result<Option<Prepared>, Error> {
         let stamp = self
             .stamps
             .iter()
@@ -2269,7 +2335,7 @@ impl Placement {
         if !stamp.footprint.is_empty() {
             return Err(fail("moving pathing textures are not admitted"));
         }
-        self.candidate(
+        self.candidate_mode(
             point,
             Some(radius),
             "_",
@@ -2280,9 +2346,11 @@ impl Placement {
                 create_unit: false,
                 movement: stamp.movement,
             },
+            ignore_moving,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn segment_clear(
         &self,
         unit: HandleId,
@@ -2291,7 +2359,19 @@ impl Placement {
         radius: f32,
         work: &mut usize,
     ) -> Result<bool, Error> {
-        Ok(self.clear_fraction(unit, from, to, radius, work)? == 1.0)
+        Ok(self.clear_fraction_checked(unit, from, to, radius, work, true, false)? == 1.0)
+    }
+
+    pub(crate) fn segment_clear_for_route(
+        &self,
+        unit: HandleId,
+        from: [f32; 2],
+        to: [f32; 2],
+        radius: f32,
+        ignore_moving: bool,
+        work: &mut usize,
+    ) -> Result<bool, Error> {
+        Ok(self.clear_fraction_checked(unit, from, to, radius, work, true, ignore_moving)? == 1.0)
     }
 
     /// Fraction of `from..to` that is clear, sampled every half cell with corner
@@ -2307,7 +2387,7 @@ impl Placement {
         radius: f32,
         work: &mut usize,
     ) -> Result<f64, Error> {
-        self.clear_fraction_checked(unit, from, to, radius, work, true)
+        self.clear_fraction_checked(unit, from, to, radius, work, true, false)
     }
 
     fn segment_clear_streaming(
@@ -2316,11 +2396,16 @@ impl Placement {
         from: [f32; 2],
         to: [f32; 2],
         radius: f32,
+        ignore_moving: bool,
         work: &mut usize,
     ) -> Result<bool, Error> {
-        Ok(self.clear_fraction_checked(unit, from, to, radius, work, false)? == 1.0)
+        Ok(self.clear_fraction_checked(unit, from, to, radius, work, false, ignore_moving)? == 1.0)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal segment check matches existing parameters plus budget and pathfinder +0xce mode"
+    )]
     fn clear_fraction_checked(
         &self,
         unit: HandleId,
@@ -2329,6 +2414,7 @@ impl Placement {
         radius: f32,
         work: &mut usize,
         complete_budget: bool,
+        ignore_moving: bool,
     ) -> Result<f64, Error> {
         let delta = [
             f64::from(to[0]) - f64::from(from[0]),
@@ -2360,7 +2446,10 @@ impl Placement {
                 (f64::from(from[1]) + delta[1] * n as f64 / steps as f64) as f32,
             ];
             let before = (n - 1) as f64 / steps as f64;
-            if self.prepare_motion(unit, point, radius)?.is_none() {
+            if self
+                .prepare_motion_mode(unit, point, radius, ignore_moving)?
+                .is_none()
+            {
                 return Ok(before);
             }
             let cell = self.cell(point)?;
@@ -2369,7 +2458,10 @@ impl Placement {
                     *work = work
                         .checked_sub(1)
                         .ok_or_else(|| work_exhausted("movement segment work exhausted"))?;
-                    if self.prepare_motion(unit, centre(p), radius)?.is_none() {
+                    if self
+                        .prepare_motion_mode(unit, centre(p), radius, ignore_moving)?
+                        .is_none()
+                    {
                         return Ok(before);
                     }
                 }
@@ -2384,12 +2476,25 @@ impl Placement {
     /// qualify native path choice, local avoidance and steering before parity claims.
     /// A closed component cannot be approached from another component. Reserve half
     /// the remaining route work for forward search; an unfinished proof changes no target.
+    #[cfg(test)]
     fn isolated_route_component(
         &self,
         unit: HandleId,
         first: [i32; 2],
         start: [i32; 2],
         radius: f32,
+        work: &mut usize,
+    ) -> Result<Option<BTreeSet<[i32; 2]>>, Error> {
+        self.isolated_route_component_mode(unit, first, start, radius, false, work)
+    }
+
+    fn isolated_route_component_mode(
+        &self,
+        unit: HandleId,
+        first: [i32; 2],
+        start: [i32; 2],
+        radius: f32,
+        ignore_moving: bool,
         work: &mut usize,
     ) -> Result<Option<BTreeSet<[i32; 2]>>, Error> {
         use std::{cmp::Reverse, collections::BinaryHeap};
@@ -2416,7 +2521,9 @@ impl Placement {
                     return Ok(None);
                 }
                 left -= 1;
-                let value = self.prepare_motion(unit, centre(point), radius)?.is_some();
+                let value = self
+                    .prepare_motion_mode(unit, centre(point), radius, ignore_moving)?
+                    .is_some();
                 inspected.insert(point, value);
                 Ok(Some(value))
             };
@@ -2542,8 +2649,9 @@ impl Placement {
             (point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2) <= reach_sq
         };
         let approach = approach_point(start, target, reach);
+        let ignore_moving = costs.is_some();
         if (reach == 0.0 || in_range(approach))
-            && self.segment_clear(unit, start, approach, radius, work)?
+            && self.segment_clear_for_route(unit, start, approach, radius, ignore_moving, work)?
         {
             let mut path = Vec::new();
             path.try_reserve_exact(1)
@@ -2579,8 +2687,9 @@ impl Placement {
             (point[0] - target[0]).powi(2) + (point[1] - target[1]).powi(2) <= reach_sq
         };
         let approach = approach_point(start, target, reach);
+        let ignore_moving = costs.is_some();
         if (reach == 0.0 || in_range(approach))
-            && self.segment_clear_streaming(unit, start, approach, radius, work)?
+            && self.segment_clear_streaming(unit, start, approach, radius, ignore_moving, work)?
         {
             let mut path = Vec::new();
             path.try_reserve_exact(1)
@@ -2679,8 +2788,14 @@ impl Placement {
         if !charge(work) {
             return Err(work_exhausted("movement route work exhausted"));
         }
+        // Native `[pathfinder+0xce] == 0` during movement A* skips units flagged
+        // `0x20000000` (moving) or `0x40000000` (active movement group).
+        let ignore_moving = costs.is_some();
         let mut saw_blocked = false;
-        let target_clear = reach == 0.0 && self.prepare_motion(unit, target, radius)?.is_some();
+        let target_clear = reach == 0.0
+            && self
+                .prepare_motion_mode(unit, target, radius, ignore_moving)?
+                .is_some();
         if reach == 0.0 && !target_clear {
             saw_blocked = true;
         }
@@ -2753,11 +2868,18 @@ impl Placement {
                 }
                 let point = xy(open.cell);
                 if !isolated.contains(&point)
-                    && self.prepare_motion(unit, centre(point), radius)?.is_some()
+                    && self
+                        .prepare_motion_mode(unit, centre(point), radius, ignore_moving)?
+                        .is_some()
                 {
-                    if let Some(component) =
-                        self.isolated_route_component(unit, point, start_cell, radius, work)?
-                    {
+                    if let Some(component) = self.isolated_route_component_mode(
+                        unit,
+                        point,
+                        start_cell,
+                        radius,
+                        ignore_moving,
+                        work,
+                    )? {
                         isolated.extend(component);
                     } else {
                         nearest = open.cost;
@@ -2817,7 +2939,7 @@ impl Placement {
             if (reach > 0.0
                 && in_range(centre(xy(open.cell)))
                 && self
-                    .prepare_motion(unit, centre(xy(open.cell)), radius)?
+                    .prepare_motion_mode(unit, centre(xy(open.cell)), radius, ignore_moving)?
                     .is_some())
                 || (Some(open.cell) == end && target_clear)
             {
@@ -2852,7 +2974,10 @@ impl Placement {
                         exhausted = true;
                         break 'search;
                     }
-                    if self.prepare_motion(unit, centre(p), radius)?.is_none() {
+                    if self
+                        .prepare_motion_mode(unit, centre(p), radius, ignore_moving)?
+                        .is_none()
+                    {
                         saw_blocked = true;
                         continue;
                     }
@@ -2862,7 +2987,12 @@ impl Placement {
                             break 'search;
                         }
                         if self
-                            .prepare_motion(unit, centre([p[0], point[1]]), radius)?
+                            .prepare_motion_mode(
+                                unit,
+                                centre([p[0], point[1]]),
+                                radius,
+                                ignore_moving,
+                            )?
                             .is_none()
                         {
                             saw_blocked = true;
@@ -2873,7 +3003,12 @@ impl Placement {
                             break 'search;
                         }
                         if self
-                            .prepare_motion(unit, centre([point[0], p[1]]), radius)?
+                            .prepare_motion_mode(
+                                unit,
+                                centre([point[0], p[1]]),
+                                radius,
+                                ignore_moving,
+                            )?
                             .is_none()
                         {
                             saw_blocked = true;
@@ -2926,14 +3061,35 @@ impl Placement {
         Ok((outcome, saw_blocked))
     }
 
-    pub(crate) fn commit(&mut self, unit: HandleId, prepared: Prepared) {
+    pub(crate) fn set_unit_moving(&mut self, unit: HandleId, moving: bool) {
+        if let Some((_, stamp)) = self.stamps.iter_mut().find(|(id, _)| *id == unit)
+            && stamp.moving != moving
+        {
+            if stamp.active && stamp.movement != Movement::Air && stamp.movement.ground() {
+                for &i in &stamp.cells {
+                    if moving {
+                        self.moving_occupied[i] += 1;
+                    } else {
+                        self.moving_occupied[i] -= 1;
+                    }
+                }
+            }
+            stamp.moving = moving;
+        }
+    }
+
+    pub(crate) fn commit(&mut self, unit: HandleId, mut prepared: Prepared) {
         let old = self.stamps.iter().position(|(id, _)| *id == unit);
+        let old_moving = old.is_some_and(|at| self.stamps[at].1.moving);
         if let Some(at) = old {
             let stamp = &self.stamps[at].1;
             if stamp.active && stamp.movement != Movement::Air {
                 for &i in &stamp.cells {
                     if stamp.movement.ground() {
                         self.occupied[i] -= 1;
+                        if stamp.moving {
+                            self.moving_occupied[i] -= 1;
+                        }
                     }
                     if stamp.movement.water() {
                         self.water_occupied[i] -= 1;
@@ -2944,10 +3100,14 @@ impl Placement {
                 }
             }
         }
+        prepared.moving = old_moving;
         if prepared.active && prepared.movement != Movement::Air {
             for &i in &prepared.cells {
                 if prepared.movement.ground() {
                     self.occupied[i] += 1;
+                    if prepared.moving {
+                        self.moving_occupied[i] += 1;
+                    }
                 }
                 if prepared.movement.water() {
                     self.water_occupied[i] += 1;

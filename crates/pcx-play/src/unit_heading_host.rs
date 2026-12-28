@@ -1043,6 +1043,37 @@ impl ObjectHost {
             let mut updates = Vec::new();
             let mut walk_updates = Vec::new();
             let walking_active = self.native_walking_active();
+            // Native `0x8ac327..0x8ac378` sets `0x40000000` on every active unit in
+            // the movement group before running `0x8aa740`, and `0x8bcb6d` sets
+            // `0x20000000` while speed > 0; `[pathfinder+0xce] == 0` skips both.
+            let mut group_units = Vec::new();
+            if walking_active && self.unit_placement.is_some() {
+                for (unit, record) in self.executed_units() {
+                    let Some(activity) = record.activity.as_ref() else {
+                        continue;
+                    };
+                    let Some(heading) = activity.heading else {
+                        continue;
+                    };
+                    let in_group = heading.target.is_none()
+                        && record.paused_since.is_none()
+                        && !activity.held
+                        && activity.motion.is_some()
+                        && activity.speed().is_some_and(|s| s > 0.0);
+                    let moving = in_group || heading.velocity != [0.0, 0.0];
+                    if moving {
+                        group_units
+                            .try_reserve(1)
+                            .map_err(|_| self.heading_error("physics group storage"))?;
+                        group_units.push(unit);
+                    }
+                }
+                if let Some(placement) = self.unit_placement.as_mut() {
+                    for &unit in &group_units {
+                        placement.set_unit_moving(unit, true);
+                    }
+                }
+            }
             for (unit, record) in self.executed_units() {
                 *work = work
                     .checked_sub(1)
@@ -1228,7 +1259,7 @@ impl ObjectHost {
                         while next_motion.next + 1 < next_motion.path.len() {
                             let candidate = next_motion.path[next_motion.next + 1];
                             let clear = placement
-                                .segment_clear(unit, from, candidate, radius, work)
+                                .segment_clear_for_route(unit, from, candidate, radius, true, work)
                                 .map_err(|e| self.heading_error(e.to_string()))?;
                             if !clear {
                                 break;
@@ -1589,6 +1620,28 @@ impl ObjectHost {
             for (unit, _, arrived) in updates {
                 if arrived {
                     self.resume_slow_heading(unit, now)?;
+                }
+            }
+            // Clear group flag `0x40000000` (`0x8ac378`) while keeping `0x20000000`
+            // (`0x8bcb6d`/`0x8bcb15`) synchronized with nonzero velocity.
+            if !group_units.is_empty() {
+                let mut states = Vec::new();
+                for &unit in &group_units {
+                    let moving = self.executed_unit(unit).ok().is_some_and(|r| {
+                        r.activity
+                            .as_ref()
+                            .and_then(|a| a.heading)
+                            .is_some_and(|h| h.velocity != [0.0, 0.0])
+                    });
+                    states
+                        .try_reserve(1)
+                        .map_err(|_| self.heading_error("physics group sync storage"))?;
+                    states.push((unit, moving));
+                }
+                if let Some(placement) = self.unit_placement.as_mut() {
+                    for (unit, moving) in states {
+                        placement.set_unit_moving(unit, moving);
+                    }
                 }
             }
             if let Some(request) = self.unit_activity.as_mut().and_then(|s| s.physics.as_mut()) {

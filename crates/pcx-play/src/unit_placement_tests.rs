@@ -1514,6 +1514,7 @@ fn diagnostic_exclusions_restore_occupancy_after_success_and_error() {
         footprint: PreparedFootprint::Plain(Vec::new()),
         face: first.face,
         active: true,
+        moving: false,
         movement: first.movement,
     };
     p.commit(id(4), overlapping);
@@ -1745,7 +1746,7 @@ fn optional_streaming_probe_charges_near_obstruction_without_complete_segment_bu
     );
     let mut optional = 1;
     assert!(
-        !p.segment_clear_streaming(id(1), start, target, 0., &mut optional)
+        !p.segment_clear_streaming(id(1), start, target, 0., false, &mut optional)
             .unwrap()
     );
     assert_eq!(
@@ -1761,7 +1762,7 @@ fn optional_streaming_probe_charges_near_obstruction_without_complete_segment_bu
         assert_eq!(
             p.clear_fraction(id(1), start, target, 0., &mut complete)
                 .unwrap(),
-            p.clear_fraction_checked(id(1), start, target, 0., &mut streaming, false)
+            p.clear_fraction_checked(id(1), start, target, 0., &mut streaming, false, false)
                 .unwrap(),
         );
         assert_eq!(complete, streaming, "identical samples cost identical work");
@@ -2088,4 +2089,68 @@ fn wc3_astar_heuristic_and_lifo_cost_tie_break() {
     // Equal-`f` pushes follow row-major 8-neighbor order (`0x8c09c0`) and pop
     // LIFO (`0x8a30f0`), preferring the later south/east neighbor over north/west.
     assert_eq!(path.last(), Some(&target));
+}
+
+#[test]
+fn wc3_astar_ignores_moving_units_while_step_collision_still_blocks() {
+    let mut p = placement(
+        Source {
+            install: "synthetic".into(),
+            edition: "test".into(),
+            map: "moving skip".into(),
+        },
+        10000,
+    );
+    let start = [14., 30.];
+    let blocker = [22., 30.];
+    let target = [34., 30.];
+    let a = p.prepare(start, Some(0.), "_", 0.).unwrap();
+    p.commit(id(1), a);
+    let b = p.prepare(blocker, Some(0.), "_", 0.).unwrap();
+    p.commit(id(2), b);
+
+    // Stationary unit blocks both segment_clear_for_route and prepare_motion.
+    assert!(
+        !p.segment_clear_for_route(id(1), start, target, 0., true, &mut 1000)
+            .unwrap()
+    );
+    assert!(p.prepare_motion(id(1), blocker, 0.).unwrap().is_none());
+
+    // Moving flag (`0x20000000` / `0x40000000`) lets pathfinding pass through
+    // while step collision (`0x8a5f30 -> 0x8bda80`) still blocks.
+    p.set_unit_moving(id(2), true);
+    assert!(
+        p.segment_clear_for_route(id(1), start, target, 0., true, &mut 1000)
+            .unwrap()
+    );
+    assert!(
+        !p.segment_clear_for_route(id(1), start, target, 0., false, &mut 1000)
+            .unwrap()
+    );
+    assert!(p.prepare_motion(id(1), blocker, 0.).unwrap().is_none());
+    let costs = AstarCosts {
+        cardinal: 15,
+        diagonal: 21,
+        scale: 15,
+    };
+    let (RouteOutcome::Reached(_), saw_blocked) = p
+        .route_search_with_blocked(id(1), start, target, 0., 0., Some(costs), &mut 1000)
+        .unwrap()
+    else {
+        panic!("expected moving unit not to block wc3 A*");
+    };
+    assert!(!saw_blocked);
+
+    // Committing a new position preserves moving state until cleared.
+    let moved = p.prepare_motion(id(2), [26., 30.], 0.).unwrap().unwrap();
+    p.commit(id(2), moved);
+    assert!(
+        p.segment_clear_for_route(id(1), start, target, 0., true, &mut 1000)
+            .unwrap()
+    );
+    p.set_unit_moving(id(2), false);
+    assert!(
+        !p.segment_clear_for_route(id(1), start, target, 0., true, &mut 1000)
+            .unwrap()
+    );
 }

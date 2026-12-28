@@ -561,3 +561,16 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   decodes the three operands and `route_search_with_blocked` uses
   `AstarCosts`/`wc3_heuristic` with monotonic `seq` LIFO tie-breaking when
   heading rules are active.
+- Moving/group unit skip in A* and segment picking (`0x8bdca1..0x8bdcbb`,
+  `0x8be011..0x8be02b`, `0x8be3b1..0x8be3cb`, `0x8bcb6d`/`0x8bcb15`,
+  `0x8ac327`/`0x8ac378`, native-code on 1.29.2.9231): `0x8bcb6d` sets
+  `0x20000000` on `[unit_rec+0x44]` while moving (`0x8bcb15` clears it), and
+  `0x8ac327..0x8ac378` brackets active movement-group ticks with `0x40000000`.
+  During normal movement A* (`0x8a6e12`) and `0x8a7ac0` segment picking,
+  `[pathfinder+0xce] == 0` skips any unit with `([rec+0x44] & 0x60000000) != 0`.
+  Step-collision probing (`0x8a5f30 -> 0x8bda80`) and placement helpers
+  (`0x8af175`, `0x8b0487`, `0x8bf449`, `0x8bf659`) do not skip `0x60000000`.
+  `Placement` tracks `moving_occupied` via `set_unit_moving`, skips moving/group
+  units inside `route_outcome*_with_blocked`/`route_search_with_blocked` when
+  `costs.is_some()` and inside `segment_clear_for_route(..., true)` for
+  `0x8a7ac0`, and keeps `prepare_motion` checking all active units.
