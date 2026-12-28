@@ -1305,7 +1305,6 @@ fn admit_ai_natives(scripts: &MapScripts) -> Result<(), String> {
         "SetNewHeroes",
         "SetSlowChopping",
         "SetPeonsRepair",
-        "ShiftTownSpot",
         "GroupTimedLife",
     ] {
         let Some(native) = scripts.program().natives().get(name) else {
@@ -1400,6 +1399,7 @@ fn admit_ai_natives(scripts: &MapScripts) -> Result<(), String> {
         ("SetCampaignAI", &[][..]),
         ("SetReplacementCount", &["integer"][..]),
         ("SetCaptainHome", &["integer", "real", "real"][..]),
+        ("ShiftTownSpot", &["real", "real"][..]),
         ("DisplayText", &["integer", "string"][..]),
         ("DisplayTextI", &["integer", "string", "integer"][..]),
         (
@@ -3155,6 +3155,36 @@ mod tests {
             ]
         );
         assert!(world.is_some());
+    }
+
+    #[test]
+    fn shift_town_spot_accepts_real_real_and_rejects_wrong_signature() {
+        let good = program_with_ai_common(
+            "synthetic:shift.ai",
+            "function main takes nothing returns nothing\ncall ShiftTownSpot(128.0, -256.0)\nendfunction\n",
+            &format!("{AI_COMMON}native ShiftTownSpot takes real x, real y returns nothing\n"),
+        );
+        let mut runtime = Runtime::<World>::default();
+        runtime.set_loader(move |_| Ok(Arc::clone(&good)));
+        let shared = Arc::new(Mutex::new(State::default()));
+        let mut world = Some(World(Arc::clone(&shared)));
+        runtime.start(&mut world, 1, "shift.ai").unwrap();
+        assert_eq!(
+            shared.lock().unwrap().town_spots.get(&1),
+            Some(&[128.0, -256.0])
+        );
+
+        let bad = program_with_ai_common(
+            "synthetic:shift-bad.ai",
+            "function main takes nothing returns nothing\nendfunction\n",
+            &format!("{AI_COMMON}native ShiftTownSpot takes boolean state returns nothing\n"),
+        );
+        let mut runtime = Runtime::<World>::default();
+        runtime.set_loader(move |_| Ok(Arc::clone(&bad)));
+        let shared = Arc::new(Mutex::new(State::default()));
+        let mut world = Some(World(Arc::clone(&shared)));
+        let error = runtime.start(&mut world, 1, "shift-bad.ai").unwrap_err();
+        assert!(error.contains("ShiftTownSpot"), "{error}");
     }
 
     #[test]
