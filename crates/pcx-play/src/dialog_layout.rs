@@ -721,7 +721,7 @@ mod tests {
                 b.extend(ptr.to_le_bytes());
                 map.insert(va, b);
                 let mut data = s.as_bytes().to_vec();
-                data.push(0);
+                data.resize(64, 0);
                 map.insert(ptr, data);
             };
         let put_c =
