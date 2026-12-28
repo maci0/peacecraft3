@@ -98,7 +98,7 @@ export PEACECRAFT3_INSTALL="/path/to/Warcraft III (Legacy)"
 cargo run --locked --offline -p peacecraft3
 ```
 
-The PeaceCraft settings screen opens first. Choose **Main menu** to play the
+The PeaceCraft settings screen opens first. Choose **Play** (Main menu) to play the
 skippable startup cinematic and enter the game menu. The cinematic uses
 `ffmpeg` on `PATH`. If playback cannot start, the app opens the game menu directly.
 

@@ -2,7 +2,7 @@
 """Derive the shipped web brand assets from the committed logo.
 
 Source of truth: docs/branding/peacecraft3-logo.png (transparent
-2146x733 gold wordmark/emblem). Everything the pages ship is cropped
+2146x733 gold wordmark/emblem). Everything the pages and launcher ship is cropped
 or resized from it at build time by this script — no hand-picked
 colours, no separate artwork:
 
@@ -10,6 +10,7 @@ colours, no separate artwork:
   web/brand/favicon-180.png 180x180, same mark, apple-touch-icon size
   web/brand/social.png     1200x630, tight logo centred on the launcher ink
   web/brand/logo-720.png    720px wide header-logo derivative (PNG)
+  crates/peacecraft3/art/launcher-logo.png  1440px wide native launcher logo
 
 Palette constants below are the launcher's own tokens, duplicated in
 web/index.html (:root --bg) and web/demo.html — keep the three in sync.
@@ -39,8 +40,15 @@ except ImportError:  # png_bytes() and derive() refuse identically without Pillo
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs" / "branding" / "peacecraft3-logo.png"
 OUT_DIR = ROOT / "web" / "brand"
+LAUNCHER_LOGO = "launcher-logo.png"
 INK = (6, 9, 12, 255)  # launcher --bg, web/index.html :root
 EMBLEM_FRACTION = (1, 6)  # leftmost sixth of the tight bbox
+
+
+def destination(name: str) -> Path:
+    if name == LAUNCHER_LOGO:
+        return ROOT / "crates" / "peacecraft3" / "art" / name
+    return OUT_DIR / name
 
 
 def png_bytes(image) -> bytes:
@@ -108,11 +116,15 @@ def derive() -> dict[str, bytes]:
     header = logo.copy()
     header.thumbnail((720, 720), Image.LANCZOS)
 
+    launcher = logo.copy()
+    launcher.thumbnail((1440, 1440), Image.LANCZOS)
+
     return {
         "favicon-32.png": square(32),
         "favicon-180.png": square(180),
         "social.png": social_bytes,
         "logo-720.png": png_bytes(header),
+        LAUNCHER_LOGO: png_bytes(launcher),
     }
 
 
@@ -124,7 +136,7 @@ def main() -> None:
     derived = derive()
     if args.check:
         stale = [name for name, data in derived.items()
-                 if not (OUT_DIR / name).is_file() or (OUT_DIR / name).read_bytes() != data]
+                 if not destination(name).is_file() or destination(name).read_bytes() != data]
         if stale:
             parser.exit(1, f"derive-brand-assets: stale/missing derivative(s): {', '.join(stale)}\n")
         print(f"brand assets current: {', '.join(sorted(derived))}")
@@ -136,8 +148,8 @@ def main() -> None:
         # rerun killed mid-write leaves a partial PNG where a complete
         # one stood. The pid suffix keeps concurrent runs from sharing
         # a stage.
-        target = OUT_DIR / name
-        staging = OUT_DIR / f".{name}.staging-{os.getpid()}"
+        target = destination(name)
+        staging = target.parent / f".{name}.staging-{os.getpid()}"
         try:
             staging.write_bytes(data)
             os.replace(staging, target)

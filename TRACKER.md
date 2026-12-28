@@ -1840,6 +1840,16 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       checks/builds and twelve actual configuration runs at six desktop sizes
       through 4K pass; 36 new captures were reviewed. The browser runs use a
       code-only component host. See `docs/re-notes/launcher-keyboard-focus.md`.
+- [x] Launcher hero and animated backdrop (2026-12-28): the project landscape
+      fills the window behind the settings, with the project logo, edition
+      choice and Play (Main menu) action first. Edition selection crosses
+      between two project-owned moods. Browsers that request reduced motion get
+      a still picture; native windowing reports no such preference. Two older
+      defects are fixed with regressions: an idle `begin_loading` marked
+      `Chapters` changed, so chapter rows were rebuilt every frame, and stale
+      text overflow let the panel scroll past its last card. Reviewed in
+      headless software-Vulkan captures at 640×800, 1280×960 and 1920×1080.
+      Browser rendering and hardware GPU cost are unmeasured.
 - [x] Three-application comparison instrumentation (2026-10-18): one input journal drives actual original WC3/Wine, native PC3 and browser WASM PC3, with checked native process/window/build/content identities and matching native/WASM source fingerprints. Four checkpoints retain twelve unscaled 1280×960 captures and all three pairwise RGB comparisons; the run completed with differences (exit 1), not a runtime refusal. Forty-four Python checks and two browser-adapter checks pass. Evidence: `.scratch/three-target-reference-root-20261018/verification-final-4.json`.
 - [~] Exact rendered-output acceptance: every decoded RGB pixel must match across all three targets, except the bottom-right version string only. No tolerance, normalization or broad corner crop is allowed. Its precise text footprint is not qualified, so no pixels are currently excluded. All four retained checkpoints fail the strict comparison; animation clocks/RNG remain uncontrolled and native frame state is unobserved. The local source closure was corrected to include the model-derived left-panel sound dependencies; fresh native/WASM captures restore the Video housing without inventing audio. Lighting, glyphs, slider thumb, settings admission and animation alignment still differ. This does not close deterministic gameplay, audio or original/native/browser visual parity.
 

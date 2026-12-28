@@ -427,6 +427,7 @@ fn populate(
                     .spawn((
                         Button,
                         ChapterButton(index),
+                        bevy::picking::hover::Hovered::default(),
                         crate::launch_gui::LauncherControl,
                         Node {
                             padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.25)),
@@ -851,7 +852,10 @@ fn begin_loading(
         >,
     >,
 ) {
-    if let Some(request) = chapters.loading.take() {
+    // `take` alone would mark `Chapters` changed every frame, and `populate` rebuilds on change.
+    if chapters.loading.is_some()
+        && let Some(request) = chapters.loading.take()
+    {
         loading.begin(request, &requests, session.session_witness(), false);
     }
 }
@@ -2742,6 +2746,34 @@ pub(crate) mod tests {
             _ => panic!("PCX_NATIVE_CHAPTER_ADDON must explicitly select roc or tft"),
         };
         (install_dir, map, expansion)
+    }
+
+    #[test]
+    fn idle_frames_keep_the_launcher_chapter_rows() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Chapters>()
+            .init_resource::<peacecraft3::campaign_loading::CampaignLoading>()
+            .init_resource::<MapRequests>()
+            .init_resource::<peacecraft3::map_script_session::MapScriptSession<
+                pcx_play::map_startup_host::MapStartupHost,
+            >>()
+            .add_systems(Update, (populate, begin_loading).chain());
+        app.world_mut()
+            .resource_mut::<Chapters>()
+            .entries
+            .push(Chapter {
+                campaign: "Campaign".into(),
+                header: "Chapter One".into(),
+                name: "Name".into(),
+                map: "map.w3m".into(),
+            });
+        let list = app.world_mut().spawn(ChapterList).id();
+        app.update();
+        let row = app.world().get::<Children>(list).unwrap()[0];
+        app.update();
+        app.update();
+        assert_eq!(app.world().get::<Children>(list).unwrap()[0], row);
     }
 
     /// An app with the selected install's chapter index loaded and no chapter configured.

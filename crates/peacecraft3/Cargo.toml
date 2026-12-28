@@ -46,8 +46,9 @@ getrandom = { version = "0.4.4", features = ["wasm_js"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2.131"
 # `Window`, for the one capability question the browser entry point asks: is
-# there a DOM to attach a canvas to?
-web-sys = { version = "0.3.108", features = ["Window"] }
+# there a DOM to attach a canvas to? `MediaQueryList` reads the visitor's
+# reduced-motion preference for the launcher backdrop.
+web-sys = { version = "0.3.108", features = ["MediaQueryList", "Window"] }
 
 [dev-dependencies]
 pcx-play = { workspace = true, features = ["test-fixtures"] }

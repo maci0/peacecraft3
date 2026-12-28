@@ -12,7 +12,7 @@ use crate::menu_material::MenuMaterial;
 use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::widget::{ImageNode, NodeImageMode};
+use bevy::ui::widget::ImageNode;
 
 use bevy::ui::InteractionDisabled;
 // The 0.20 button: `bevy::ui::Button` is a deprecated alias for a
@@ -22,6 +22,8 @@ use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::Button;
 
 use crate::launch::{Addon, AssetMode, Behaviour, GameMode, classify, stage};
+
+mod ambience;
 
 #[derive(Resource)]
 pub struct Launcher {
@@ -133,6 +135,9 @@ struct ModeSummary;
 // below pins contrast here.
 const BG_APP: Color = Color::srgb(0.0235, 0.0353, 0.0471); // #06090c
 const BG_CARD: Color = Color::srgb(0.0667, 0.0745, 0.0824); // #111315
+// The backdrop shows faintly through a card. launcher_sky.wesl darkens the lower
+// window and the scrolled page, which keeps card text readable over it.
+const CARD_ALPHA: f32 = 0.94;
 const BG_FIELD: Color = Color::srgb(0.0627, 0.0706, 0.0784); // #101214
 const BG_PILL: Color = Color::srgb(0.0627, 0.0706, 0.0784); // #101214
 const BORDER: Color = Color::srgb(0.3961, 0.3412, 0.2196); // #655738
@@ -142,6 +147,9 @@ const TEXT_DIM: Color = Color::srgb(0.7216, 0.6588, 0.5333); // #b8a888
 const TEXT_FAINT: Color = Color::srgb(0.7216, 0.6588, 0.5333); // #b8a888
 // Warm olive-gold fill for the selected frame: the web --selection-bg.
 const ACCENT_SOFT: Color = Color::srgb(0.4745, 0.3843, 0.1451); // #796225
+// Median lit gold of the wordmark in docs/branding/peacecraft3-logo.png.
+const PLAY: Color = Color::srgb(0.7804, 0.5804, 0.2157); // #c79437
+const PLAY_HOVER: Color = BORDER_STRONG;
 const DISABLED_BG: Color = Color::srgb(0.0667, 0.0745, 0.0824); // #111315
 // #9c8f74: warm dim gold-brown on #111315 clears 4.5:1 (5.85:1) while
 // staying less emphatic than TEXT_DIM (#b8a888, 7.97:1) on the same card.
@@ -157,9 +165,6 @@ struct LauncherFont(Handle<Font>);
 #[derive(Component)]
 #[require(bevy::input_focus::tab_navigation::TabIndex)]
 pub(crate) struct LauncherControl;
-
-#[derive(Component)]
-struct LauncherArtwork;
 
 #[derive(Component)]
 struct LauncherPanel;
@@ -258,7 +263,7 @@ fn card() -> impl Bundle {
             border_radius: card_radius(),
             ..default()
         },
-        BackgroundColor(BG_CARD),
+        BackgroundColor(BG_CARD.with_alpha(CARD_ALPHA)),
         BorderColor::all(BORDER),
     )
 }
@@ -393,11 +398,12 @@ pub(crate) fn app_with_plugins(
             )
                 .chain(),
         );
+    ambience::install(&mut app);
     install_resolution_popup_input(&mut app);
     app.add_systems(
         PostUpdate,
         (
-            (crop_launcher_artwork, reveal_launcher_focus)
+            reveal_launcher_focus
                 .after(bevy::ui::UiSystems::Layout)
                 .before(bevy::ui::UiSystems::PostLayout),
             space_menu_text
@@ -754,11 +760,10 @@ fn setup(
     l: Res<Launcher>,
     mut fonts: ResMut<Assets<Font>>,
     mut images: ResMut<Assets<Image>>,
+    mut logos: ResMut<Assets<ambience::LogoMaterial>>,
 ) {
     let font = Font::from_bytes(include_bytes!("../art/DejaVuSans.ttf").to_vec());
     commands.insert_resource(LauncherFont(fonts.add(font)));
-    let artwork = launcher_artwork().expect("bundled launcher artwork must decode");
-    let artwork = images.add(artwork);
     commands.spawn((
         Camera2d,
         MenuLetterbox,
@@ -795,7 +800,6 @@ fn setup(
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
-            BackgroundColor(BG_APP),
             LauncherPanel,
             Hovered::default(),
             ScrollPosition::default(),
@@ -806,16 +810,19 @@ fn setup(
                 width: Val::Percent(100.0),
                 max_width: Val::Rem(68.0),
                 min_width: Val::ZERO,
+                // Wrapped text reports the height of its narrowest measurement as overflow,
+                // which would let the panel scroll far past its last card.
+                overflow: Overflow::clip_y(),
                 flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Rem(1.0),
                 ..default()
             })
             .with_children(|content| {
-                header(content, artwork);
-                render_card(content);
+                hero(content, ambience::logo_node(&mut images, &mut logos));
                 source_card(content, &l);
                 mode_card(content, l.mode);
+                render_card(content);
                 action_card(content);
                 log_card(content);
             });
@@ -824,43 +831,12 @@ fn setup(
     // PeaceCraft settings precede the original menu; Main menu opens it.
 }
 
-fn launcher_artwork() -> Result<Image, bevy::image::TextureError> {
-    Image::from_buffer(
-        include_bytes!("../art/launcher-landscape.png"),
-        bevy::image::ImageType::Extension("png"),
-        bevy::image::CompressedImageFormats::NONE,
-        true,
-        bevy::image::ImageSampler::linear(),
-        bevy::asset::RenderAssetUsages::default(),
-    )
-}
-
 fn launcher_typeface(
     font: Res<LauncherFont>,
     mut texts: Query<&mut TextFont, Added<LauncherText>>,
 ) {
     for mut text in &mut texts {
         text.font = bevy::text::FontSource::Handle(font.0.clone());
-    }
-}
-
-// Crop from decoded image dimensions; never stretch the landscape on resize.
-fn crop_launcher_artwork(
-    images: Res<Assets<Image>>,
-    mut art: Query<(&ComputedNode, &mut ImageNode), With<LauncherArtwork>>,
-) {
-    for (node, mut image) in &mut art {
-        if let Some(source) = images.get(&image.image)
-            && node.size().min_element() > 0.0
-        {
-            let size = source.size().as_vec2();
-            let scale = (node.size() / size).max_element();
-            let visible = node.size() / scale;
-            let rect = Rect::from_center_size(size * 0.5, visible);
-            if image.rect != Some(rect) {
-                image.rect = Some(rect);
-            }
-        }
     }
 }
 
@@ -3995,66 +3971,79 @@ fn align_h(h: crate::menu_text::JustifyH) -> AlignItems {
     }
 }
 
-fn header(root: &mut ChildSpawnerCommands, artwork: Handle<Image>) {
-    root.spawn((
-        Node {
+/// The opening view: logo, edition and the way into the game, over the backdrop.
+fn hero(root: &mut ChildSpawnerCommands, logo: impl Bundle) {
+    root.spawn(Node {
+        width: Val::Percent(100.0),
+        // Leaves the first settings card in view as the cue to scroll.
+        min_height: Val::Vh(68.0),
+        flex_shrink: 0.0,
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_children(|hero| {
+        hero.spawn(Node {
             width: Val::Percent(100.0),
-            height: Val::Rem(9.0),
-            flex_shrink: 0.0,
-            border_radius: card_radius(),
-            overflow: Overflow::clip(),
-            ..default()
-        },
-        ImageNode {
-            color: Color::srgb(0.58, 0.58, 0.58),
-            image_mode: NodeImageMode::Stretch,
-            ..ImageNode::new(artwork)
-        },
-        LauncherArtwork,
-    ))
-    .with_children(|r| {
-        r.spawn(Node {
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            padding: UiRect::all(Val::Rem(1.25)),
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            flex_wrap: FlexWrap::Wrap,
-            column_gap: Val::Rem(1.0),
-            row_gap: Val::Rem(0.5),
+            max_width: Val::Rem(38.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Rem(1.25),
             ..default()
         })
-        .with_children(|row| {
-            row.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Rem(0.25),
-                ..default()
-            })
-            .with_children(|c| {
-                c.spawn(tint("PeaceCraft III", 30.0, TEXT));
-                c.spawn(tint("Game configuration", 15.0, TEXT));
-            });
-            row.spawn((
-                Button,
-                Hovered::default(),
-                LauncherControl,
-                Pick::Menu,
-                Node {
-                    min_height: Val::Rem(2.75),
-                    padding: UiRect::axes(Val::Rem(1.0), Val::Rem(0.5)),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: pill_radius(),
+        .with_children(|column| {
+            column.spawn(logo);
+            column
+                .spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Rem(0.5),
+                    row_gap: Val::Rem(0.5),
                     ..default()
-                },
-                BackgroundColor(BG_PILL),
-                BorderColor::all(BORDER),
-            ))
-            .with_children(|b| {
-                b.spawn(tint("Main menu", 15.0, TEXT));
-            });
+                })
+                .with_children(|editions| {
+                    choice(
+                        editions,
+                        Pick::Addon(Addon::Roc),
+                        "Reign of Chaos",
+                        "The base game.",
+                    );
+                    choice(
+                        editions,
+                        Pick::Addon(Addon::Tft),
+                        "The Frozen Throne",
+                        "The expansion.",
+                    );
+                });
+            column
+                .spawn((
+                    Button,
+                    Hovered::default(),
+                    LauncherControl,
+                    Pick::Menu,
+                    Node {
+                        width: Val::Percent(100.0),
+                        min_height: Val::Rem(4.5),
+                        padding: UiRect::axes(Val::Rem(1.5), Val::Rem(0.625)),
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: pill_radius(),
+                        ..default()
+                    },
+                    BackgroundColor(PLAY),
+                    BorderColor::all(PLAY),
+                    // The cream focus border is lost against gold, so focus rings it instead.
+                    Outline {
+                        width: Val::Px(2.0),
+                        offset: Val::Px(3.0),
+                        color: Color::NONE,
+                    },
+                ))
+                .with_children(|button| {
+                    button.spawn(tint("Play", 30.0, BG_APP));
+                    button.spawn(tint("Main menu", 14.0, BG_APP));
+                });
         });
     });
 }
@@ -4188,22 +4177,6 @@ fn mode_card(root: &mut ChildSpawnerCommands, mode: GameMode) {
                 "",
             ),
             (
-                "Edition",
-                vec![
-                    (
-                        Pick::Addon(Addon::Roc),
-                        "Reign of Chaos".into(),
-                        "The base game.".into(),
-                    ),
-                    (
-                        Pick::Addon(Addon::Tft),
-                        "The Frozen Throne".into(),
-                        "The expansion. Selected by default.".into(),
-                    ),
-                ],
-                "",
-            ),
-            (
                 "Assets",
                 vec![
                     (
@@ -4313,41 +4286,42 @@ fn row_axis(
         })
         .with_children(|pills| {
             for (p, name, what) in options {
-                pills
-                    .spawn((
-                        Button,
-                        Hovered::default(),
-                        LauncherControl,
-                        Node {
-                            padding: UiRect {
-                                left: Val::Rem(0.75),
-                                right: Val::Rem(0.75),
-                                top: Val::Rem(0.625),
-                                bottom: Val::Rem(0.625),
-                            },
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Start,
-                            row_gap: Val::Rem(0.125),
-                            border: UiRect::all(Val::Rem(0.0625)),
-                            border_radius: pill_radius(),
-                            flex_basis: Val::Rem(10.0),
-                            flex_grow: 1.0,
-                            min_width: Val::ZERO,
-                            max_width: Val::Percent(100.0),
-                            min_height: Val::Rem(2.75),
-                            ..default()
-                        },
-                        BackgroundColor(BG_PILL),
-                        BorderColor::all(BORDER),
-                        p,
-                    ))
-                    .with_children(|b| {
-                        b.spawn(tint(name, 15.0, TEXT));
-                        b.spawn(tint(what, 13.0, TEXT_DIM));
-                    });
+                choice(pills, p, &name, &what);
             }
         });
     });
+}
+
+/// One option of an axis: its name above a line saying what it does.
+fn choice(parent: &mut ChildSpawnerCommands, pick: Pick, name: &str, what: &str) {
+    parent
+        .spawn((
+            Button,
+            Hovered::default(),
+            LauncherControl,
+            Node {
+                padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.625)),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Start,
+                row_gap: Val::Rem(0.125),
+                border: UiRect::all(Val::Rem(0.0625)),
+                border_radius: pill_radius(),
+                flex_basis: Val::Rem(10.0),
+                flex_grow: 1.0,
+                min_width: Val::ZERO,
+                max_width: Val::Percent(100.0),
+                min_height: Val::Rem(2.75),
+                ..default()
+            },
+            BackgroundColor(BG_PILL),
+            BorderColor::all(BORDER),
+            pick,
+        ))
+        .with_children(|b| {
+            b.spawn(tint(name, 15.0, TEXT));
+            // TEXT_DIM drops below 3:1 on the selected fill.
+            b.spawn(tint(what, 13.0, TEXT));
+        });
 }
 
 fn action_card(root: &mut ChildSpawnerCommands) {
@@ -4431,34 +4405,28 @@ impl Launcher {
 }
 
 fn log_card(root: &mut ChildSpawnerCommands) {
-    root.spawn((Node {
-        width: Val::Percent(100.0),
-        flex_direction: FlexDirection::Column,
-        row_gap: Val::Rem(0.5),
-        ..default()
-    },))
-        .with_children(|c| {
-            section(c, "Log", None);
-            c.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    min_height: Val::Rem(3.0),
-                    flex_grow: 1.0,
-                    flex_direction: FlexDirection::Column,
-                    padding: UiRect::all(Val::Rem(0.8125)),
-                    row_gap: Val::Rem(0.1875),
-                    border: UiRect::all(Val::Rem(0.0625)),
-                    border_radius: field_radius(),
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-                BackgroundColor(BG_FIELD),
-                BorderColor::all(BORDER),
-            ))
-            .with_children(|area| {
-                area.spawn((tint("Ready.", 13.0, TEXT_DIM), LogBody));
-            });
+    root.spawn(card()).with_children(|c| {
+        section(c, "Log", None);
+        c.spawn((
+            Node {
+                width: Val::Percent(100.0),
+                min_height: Val::Rem(3.0),
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Rem(0.8125)),
+                row_gap: Val::Rem(0.1875),
+                border: UiRect::all(Val::Rem(0.0625)),
+                border_radius: field_radius(),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+            BackgroundColor(BG_FIELD),
+            BorderColor::all(BORDER),
+        ))
+        .with_children(|area| {
+            area.spawn((tint("Ready.", 13.0, TEXT_DIM), LogBody));
         });
+    });
 }
 
 // ------------------------------------------------------------------ systems
@@ -4471,6 +4439,7 @@ type PickPaintData = (
     &'static mut BorderColor,
     Option<&'static InteractionDisabled>,
     Option<&'static Hovered>,
+    Option<&'static mut Outline>,
 );
 
 fn colour_picks(
@@ -4480,7 +4449,7 @@ fn colour_picks(
     visible: Res<bevy::input_focus::InputFocusVisible>,
     mut q: Query<PickPaintData, With<LauncherControl>>,
 ) {
-    for (entity, pick, mut bg, mut border, disabled, hovered) in &mut q {
+    for (entity, pick, mut bg, mut border, disabled, hovered, outline) in &mut q {
         let active = match pick {
             Some(Pick::Build(v)) => *v == l.mode.build,
             Some(Pick::Addon(a)) => *a == l.mode.addon,
@@ -4492,6 +4461,26 @@ fn colour_picks(
         };
         let disabled = disabled.is_some() || pick == Some(&Pick::Download);
         let focused = visible.0 && focus.get() == Some(entity);
+        if pick == Some(&Pick::Menu) {
+            // Its label is ink, so even the disabled fill stays light.
+            let fill = if disabled {
+                DISABLED_FG
+            } else if hovered.is_some_and(Hovered::get) {
+                PLAY_HOVER
+            } else {
+                PLAY
+            };
+            *bg = fill.into();
+            *border = BorderColor::all(fill);
+            if let Some(mut outline) = outline {
+                outline.color = if focused && !disabled {
+                    TEXT
+                } else {
+                    Color::NONE
+                };
+            }
+            continue;
+        }
         *bg = if disabled {
             DISABLED_BG
         } else if active || hovered.is_some_and(Hovered::get) {
@@ -4529,7 +4518,7 @@ fn reveal_launcher_focus(
         return;
     };
     for (panel, origin, mut scroll) in &mut panels {
-        // Main menu belongs to the header; reveal the title along with its button.
+        // Main menu belongs to the hero; reveal the logo along with its button.
         if matches!(pick, Some(Pick::Menu)) {
             scroll.0.y = 0.0;
             continue;
@@ -5112,6 +5101,7 @@ mod tests {
         world.init_resource::<Launcher>();
         world.init_resource::<Assets<Font>>();
         world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<ambience::LogoMaterial>>();
         world.run_system_once(setup).unwrap();
         world.run_system_once(launcher_typeface).unwrap();
         let font = world.resource::<LauncherFont>().0.clone();
@@ -5129,8 +5119,57 @@ mod tests {
             );
             assert!(world.get::<ImageNode>(entity).is_none());
         }
-        let artwork = launcher_artwork().unwrap();
-        assert!(artwork.width() > artwork.height());
+        for artwork in [ambience::landscape(), ambience::logo()] {
+            let artwork = artwork.unwrap();
+            assert!(artwork.width() > artwork.height());
+        }
+    }
+
+    #[test]
+    fn the_launcher_scrolls_no_further_than_its_last_card() {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(bevy::render::RenderPlugin {
+                    render_creation: bevy::render::settings::WgpuSettings {
+                        backends: None,
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                })
+                .set(window_plugin(None))
+                .disable::<bevy::log::LogPlugin>()
+                .disable::<bevy::audio::AudioPlugin>()
+                .disable::<bevy::winit::WinitPlugin>(),
+        )
+        .init_resource::<Launcher>()
+        .init_resource::<Assets<ambience::LogoMaterial>>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, launcher_typeface);
+        app.finish();
+        app.cleanup();
+        for _ in 0..4 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let (panel, children) = world
+            .query_filtered::<(&ComputedNode, &Children), With<LauncherPanel>>()
+            .single(world)
+            .unwrap();
+        let (panel, column) = (*panel, children[0]);
+        let column = world.get::<ComputedNode>(column).unwrap();
+        assert!(
+            column.size().y > panel.size().y,
+            "the settings must overflow the window for this check to mean anything"
+        );
+        let padding = panel.size().y * 0.1;
+        assert!(
+            panel.content_size().y <= column.size().y + padding,
+            "content {} exceeds the laid-out settings {}",
+            panel.content_size().y,
+            column.size().y
+        );
     }
 
     #[test]
@@ -5273,6 +5312,16 @@ mod tests {
             ("warn on a recessed field", WARN, BG_FIELD),
             ("stage button label on frame", TEXT, BG_PILL),
         ];
+        // The backdrop behind a card is darkened to at most this linear grey.
+        let backdrop = LinearRgba::gray(0.35);
+        let card = Color::from(backdrop * (1.0 - CARD_ALPHA) + BG_CARD.to_linear() * CARD_ALPHA);
+        let pairs = pairs.into_iter().chain([
+            ("body text on a card over the backdrop", TEXT, card),
+            ("dim label on a card over the backdrop", TEXT_DIM, card),
+            ("play label", BG_APP, PLAY),
+            ("hovered play label", BG_APP, PLAY_HOVER),
+            ("disabled play label", BG_APP, DISABLED_FG),
+        ]);
         for (what, fg, bg) in pairs {
             let r = contrast(fg, bg);
             assert!(
