@@ -110,6 +110,18 @@ fn unsupported_exact_candidate_refuses_before_publishing_an_alternate() {
 }
 
 #[test]
+fn attached_visual_effect_does_not_exclude_defender_recruitment() {
+    // Native AddDefenders (0xabaeb0) never inspects attached visual special effects;
+    // Undead04 attaches starfallcaster.mdl to Sylvanas (Hvwd) before recruiting her.
+    let (mut vm, _alternate, exact) = alias_fixture();
+    let h = &mut vm.host().inner;
+    h.test_record_effect_history(exact, true, None);
+    let kind = i32::from_be_bytes(*b"z007");
+    assert!(h.add_ai_defenders(4, 1, kind).unwrap());
+    assert_eq!(h.fixture_captain_members(4, false), &[exact]);
+}
+
+#[test]
 fn equal_priority_recruitment_walks_candidates_lifo() {
     let (mut vm, first, exact) = alias_fixture();
     let h = &mut vm.host().inner;

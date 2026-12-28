@@ -294,7 +294,6 @@ impl ObjectHost {
                         || record.summoned
                         || record.paused_since.is_some()
                         || record.admitted_order.is_some_and(|(_, active)| active)
-                        || self.unit_has_effect_history(unit)
                         || self.harvest_owns_unit(unit)
                         || self.summon_current_order(unit).is_some()
                     {
