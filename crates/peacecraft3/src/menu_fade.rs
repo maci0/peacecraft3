@@ -196,6 +196,13 @@ impl Prepared {
             (FadeEntity, RenderLayers::layer(LAYER), NoFrustumCulling),
         )
         .map_err(|e| e.to_string())?;
+        // Use the same padded orthographic depth range as menu panels so fade
+        // geometry authored directly on `minimum_extent[2]` / `maximum_extent[2]`
+        // stays strictly inside the clip volume instead of resting on NDC 0/1.
+        let (near, far) = crate::menu_sprites::panel_depth_range(
+            self.model.minimum_extent[2],
+            self.model.maximum_extent[2],
+        );
         commands.spawn((
             Camera3d::default(),
             crate::menu_composition::MenuColourCamera,
@@ -204,8 +211,8 @@ impl Prepared {
                     width: crate::mainmenu::FRAME_W,
                     height: crate::mainmenu::FRAME_H,
                 },
-                near: -self.model.maximum_extent[2],
-                far: -self.model.minimum_extent[2],
+                near,
+                far,
                 ..OrthographicProjection::default_3d()
             }),
             Transform::from_xyz(
