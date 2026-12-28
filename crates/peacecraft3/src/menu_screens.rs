@@ -256,6 +256,14 @@ impl Navigation {
                 | (Screen::SinglePlayer | Screen::Options(_), Screen::Main)
                 | (Screen::SinglePlayer, Screen::Campaign)
                 | (Screen::Campaign, Screen::SinglePlayer)
+                | (
+                    Screen::SinglePlayer,
+                    Screen::Skirmish | Screen::LoadSaved | Screen::Replay
+                )
+                | (
+                    Screen::Skirmish | Screen::LoadSaved | Screen::Replay,
+                    Screen::SinglePlayer
+                )
         ) {
             if matches!(screen, Screen::Options(_)) {
                 self.restore_draft();
@@ -863,6 +871,24 @@ Frame "FRAME" "A" {
         assert_eq!(n.screen, Screen::Main);
         assert!(!n.transition_active);
         assert!(n.requested.is_none());
+    }
+    #[test]
+    fn single_player_submenus_request_panel_transitions_and_return_to_single_player() {
+        for (button, target) in [
+            ("SkirmishButton", Screen::Skirmish),
+            ("LoadSavedButton", Screen::LoadSaved),
+            ("ViewReplayButton", Screen::Replay),
+        ] {
+            let mut n = Navigation::default();
+            n.commit_panel_owner(Screen::SinglePlayer);
+            assert!(n.action(button));
+            assert_eq!(n.screen, Screen::SinglePlayer);
+            assert_eq!(n.requested.take(), Some(target));
+            n.commit_panel_owner(target);
+            assert!(n.action("BackButton"));
+            assert_eq!(n.screen, target);
+            assert_eq!(n.requested.take(), Some(Screen::SinglePlayer));
+        }
     }
     #[test]
     fn cancel_discards_draft_settings() {

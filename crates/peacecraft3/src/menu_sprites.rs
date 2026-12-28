@@ -112,6 +112,8 @@ pub struct PanelSource {
     navigation: Result<(Vec<Clip>, LoadedSounds), String>,
     options: Result<(Vec<Clip>, LoadedSounds), String>,
     category: Result<(Vec<Clip>, LoadedSounds), String>,
+    skirmish: Result<(Vec<Clip>, LoadedSounds), String>,
+    custom_create: Result<(Vec<Clip>, LoadedSounds), String>,
 }
 
 /// `MainMenu Birth` once, then `MainMenu Stand`, in model frames (milliseconds).
@@ -416,9 +418,14 @@ pub enum SoundScope {
     MainSingle,
     MainOptions,
     Category,
+    Skirmish,
+    CustomCreate,
 }
 
 impl SoundScope {
+    const SKIRMISH: [Phase; 3] = Owner::Skirmish.phases();
+    const CUSTOM_CREATE: [Phase; 3] = Owner::CustomCreate.phases();
+
     fn phases(self) -> &'static [Phase] {
         match self {
             Self::Startup => &Phase::ALL[..2],
@@ -436,6 +443,8 @@ impl SoundScope {
                 Phase::OptionsStandAlternate,
                 Phase::OptionsMorphAlternate,
             ],
+            Self::Skirmish => &Self::SKIRMISH,
+            Self::CustomCreate => &Self::CUSTOM_CREATE,
         }
     }
 }
@@ -489,6 +498,8 @@ fn clips(path: &str, bytes: &[u8], scope: SoundScope) -> Result<Vec<Clip>, Panel
                     | Phase::SingleStand
                     | Phase::OptionsStand
                     | Phase::OptionsStandAlternate
+                    | Phase::SkirmishStand
+                    | Phase::CustomCreateStand
             );
             if !stand && !s.non_looping {
                 return Err(fail(format!("{owner} {animation} is looping")));
@@ -854,6 +865,8 @@ pub fn load(
             let navigation = admit(SoundScope::MainSingle).map_err(|e| e.to_string());
             let options = admit(SoundScope::MainOptions).map_err(|e| e.to_string());
             let category = admit(SoundScope::Category).map_err(|e| e.to_string());
+            let skirmish = admit(SoundScope::Skirmish).map_err(|e| e.to_string());
+            let custom_create = admit(SoundScope::CustomCreate).map_err(|e| e.to_string());
             Ok(PanelSource {
                 layer,
                 path,
@@ -866,6 +879,8 @@ pub fn load(
                 navigation,
                 options,
                 category,
+                skirmish,
+                custom_create,
             })
         })
         .collect()
@@ -999,6 +1014,8 @@ struct Panel {
     navigation_error: Option<String>,
     options: Result<(Vec<ClipPlan>, LoadedSounds), String>,
     category: Result<(Vec<ClipPlan>, LoadedSounds), String>,
+    skirmish: Result<(Vec<ClipPlan>, LoadedSounds), String>,
+    custom_create: Result<(Vec<ClipPlan>, LoadedSounds), String>,
     sounds: Vec<EventSound>,
     unavailable_sounds: Vec<UnavailableSound>,
 }
@@ -1012,12 +1029,21 @@ impl Panel {
     }
 
     fn plan(&self, phase: Phase) -> Option<&ClipPlan> {
-        Self::plan_for(&self.phases, &self.options, &self.category, phase)
+        Self::plan_for(
+            &self.phases,
+            &self.options,
+            &self.category,
+            &self.skirmish,
+            &self.custom_create,
+            phase,
+        )
     }
     fn plan_for<'a>(
         phases: &'a [ClipPlan],
         options: &'a Result<(Vec<ClipPlan>, LoadedSounds), String>,
         category: &'a Result<(Vec<ClipPlan>, LoadedSounds), String>,
+        skirmish: &'a Result<(Vec<ClipPlan>, LoadedSounds), String>,
+        custom_create: &'a Result<(Vec<ClipPlan>, LoadedSounds), String>,
         phase: Phase,
     ) -> Option<&'a ClipPlan> {
         if let Some(plan) = phases.get(phase as usize) {
@@ -1030,16 +1056,40 @@ impl Panel {
         {
             return options.as_ref().ok()?.0.get(index);
         }
-        let index = SoundScope::Category
+        if let Some(index) = SoundScope::Category
+            .phases()
+            .iter()
+            .position(|candidate| *candidate == phase)
+        {
+            return category.as_ref().ok()?.0.get(index);
+        }
+        if let Some(index) = SoundScope::Skirmish
+            .phases()
+            .iter()
+            .position(|candidate| *candidate == phase)
+        {
+            return skirmish.as_ref().ok()?.0.get(index);
+        }
+        let index = SoundScope::CustomCreate
             .phases()
             .iter()
             .position(|candidate| *candidate == phase)?;
-        category.as_ref().ok()?.0.get(index)
+        custom_create.as_ref().ok()?.0.get(index)
     }
 
     fn sounds(&self, phase: Phase) -> &[EventSound] {
         if SoundScope::Category.phases().contains(&phase)
             && let Ok((_, sounds)) = &self.category
+        {
+            return &sounds.sounds;
+        }
+        if phase.owner() == Owner::Skirmish
+            && let Ok((_, sounds)) = &self.skirmish
+        {
+            return &sounds.sounds;
+        }
+        if phase.owner() == Owner::CustomCreate
+            && let Ok((_, sounds)) = &self.custom_create
         {
             return &sounds.sounds;
         }
@@ -1085,6 +1135,10 @@ impl MenuPanels {
             crate::menu_screens::Screen::Main => Owner::Main,
             crate::menu_screens::Screen::SinglePlayer => Owner::Single,
             crate::menu_screens::Screen::Options(_) => Owner::Options,
+            crate::menu_screens::Screen::Skirmish => Owner::Skirmish,
+            crate::menu_screens::Screen::LoadSaved | crate::menu_screens::Screen::Replay => {
+                Owner::CustomCreate
+            }
             _ => return true,
         };
         self.panels.is_empty()
@@ -1109,6 +1163,8 @@ impl MenuPanels {
                     | Phase::SingleStand
                     | Phase::OptionsStand
                     | Phase::OptionsStandAlternate
+                    | Phase::SkirmishStand
+                    | Phase::CustomCreateStand
             )
     }
 
@@ -1149,14 +1205,25 @@ impl MenuPanels {
             crate::menu_screens::Screen::Main => Ok(Owner::Main),
             crate::menu_screens::Screen::SinglePlayer => Ok(Owner::Single),
             crate::menu_screens::Screen::Options(_) => Ok(Owner::Options),
+            crate::menu_screens::Screen::Skirmish => Ok(Owner::Skirmish),
+            crate::menu_screens::Screen::LoadSaved | crate::menu_screens::Screen::Replay => {
+                Ok(Owner::CustomCreate)
+            }
             _ => Err("unsupported panel owner"),
         };
         let (from, target) = (owner(from)?, owner(to)?);
         for p in &self.panels {
+            let owner_error = |owner| match owner {
+                Owner::Main => None,
+                Owner::Single => p.navigation_error.as_ref(),
+                Owner::Options => p.options.as_ref().err(),
+                Owner::Skirmish => p.skirmish.as_ref().err(),
+                Owner::CustomCreate => p.custom_create.as_ref().err(),
+            };
             let error = if from == Owner::Options || target == Owner::Options {
                 p.options.as_ref().err()
             } else {
-                p.navigation_error.as_ref()
+                owner_error(from).or_else(|| owner_error(target))
             };
             if let Some(error) = error {
                 return Ok(Transition::Unavailable(format!("{}: {error}", p.path)));
@@ -1283,6 +1350,8 @@ pub fn spawn(
         navigation_error: Option<String>,
         options: Result<(Vec<ClipPlan>, LoadedSounds), String>,
         category: Result<(Vec<ClipPlan>, LoadedSounds), String>,
+        skirmish: Result<(Vec<ClipPlan>, LoadedSounds), String>,
+        custom_create: Result<(Vec<ClipPlan>, LoadedSounds), String>,
     }
     let selection = sources
         .first()
@@ -1319,6 +1388,8 @@ pub fn spawn(
             navigation,
             options,
             category,
+            skirmish,
+            custom_create,
             install: _,
             edition: _,
         } = source;
@@ -1387,6 +1458,26 @@ pub fn spawn(
                 .map_err(|error| error.to_string())?;
             Ok((plans, sounds))
         });
+        let skirmish = skirmish.and_then(|(clips, sounds)| {
+            let plans = clips
+                .into_iter()
+                .map(|clip| ClipPlan::checked(&runtime, clip, &path))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            preflight_plans(&path, &bytes, &m, &model, &runtime, &textures, &plans)
+                .map_err(|error| error.to_string())?;
+            Ok((plans, sounds))
+        });
+        let custom_create = custom_create.and_then(|(clips, sounds)| {
+            let plans = clips
+                .into_iter()
+                .map(|clip| ClipPlan::checked(&runtime, clip, &path))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            preflight_plans(&path, &bytes, &m, &model, &runtime, &textures, &plans)
+                .map_err(|error| error.to_string())?;
+            Ok((plans, sounds))
+        });
         prepared.push(Prepared {
             layer,
             path,
@@ -1401,6 +1492,8 @@ pub fn spawn(
             navigation_error,
             options,
             category,
+            skirmish,
+            custom_create,
         });
     }
     if prepared.is_empty() {
@@ -1412,15 +1505,25 @@ pub fn spawn(
     let clock = Clock::incoming(match initial {
         crate::menu_screens::Screen::SinglePlayer => Owner::Single,
         crate::menu_screens::Screen::Options(_) => Owner::Options,
+        crate::menu_screens::Screen::Skirmish => Owner::Skirmish,
+        crate::menu_screens::Screen::LoadSaved | crate::menu_screens::Screen::Replay => {
+            Owner::CustomCreate
+        }
         _ => Owner::Main,
     });
     fn incoming_plan(p: &Prepared, phase: Phase) -> Result<(&ClipPlan, u32), PanelError> {
         let required = |phase| {
-            Panel::plan_for(&p.plans, &p.options, &p.category, phase).ok_or_else(|| {
-                PanelError::Decode {
-                    path: p.path.clone(),
-                    reason: format!("missing incoming phase {phase:?}"),
-                }
+            Panel::plan_for(
+                &p.plans,
+                &p.options,
+                &p.category,
+                &p.skirmish,
+                &p.custom_create,
+                phase,
+            )
+            .ok_or_else(|| PanelError::Decode {
+                path: p.path.clone(),
+                reason: format!("missing incoming phase {phase:?}"),
             })
         };
         let birth = required(phase)?.clip.duration();
@@ -1530,6 +1633,8 @@ pub fn spawn(
             navigation_error: p.navigation_error,
             options: p.options,
             category: p.category,
+            skirmish: p.skirmish,
+            custom_create: p.custom_create,
             sounds: p.sounds,
             unavailable_sounds: p.unavailable_sounds,
         });
@@ -1551,6 +1656,22 @@ pub fn spawn(
             .chain(
                 panel
                     .category
+                    .as_ref()
+                    .ok()
+                    .into_iter()
+                    .flat_map(|(_, sounds)| &sounds.unavailable),
+            )
+            .chain(
+                panel
+                    .skirmish
+                    .as_ref()
+                    .ok()
+                    .into_iter()
+                    .flat_map(|(_, sounds)| &sounds.unavailable),
+            )
+            .chain(
+                panel
+                    .custom_create
                     .as_ref()
                     .ok()
                     .into_iter()
@@ -1863,8 +1984,14 @@ pub fn advance(
             options_entry
         };
         let (phase, local) = phases::layer_sample(phase, local, birth, entry);
-        let Some(plan) = Panel::plan_for(&panel.phases, &panel.options, &panel.category, phase)
-        else {
+        let Some(plan) = Panel::plan_for(
+            &panel.phases,
+            &panel.options,
+            &panel.category,
+            &panel.skirmish,
+            &panel.custom_create,
+            phase,
+        ) else {
             navigation.notice = format!("{}: missing admitted panel phase {:?}", panel.path, phase);
             return;
         };
@@ -1951,6 +2078,17 @@ pub fn advance(
                 Some(screen @ crate::menu_screens::Screen::Options(_)) => screen,
                 _ => {
                     navigation.notice = "Missing admitted Options destination".into();
+                    return;
+                }
+            },
+            Owner::Skirmish => crate::menu_screens::Screen::Skirmish,
+            Owner::CustomCreate => match state.destination {
+                Some(
+                    screen @ (crate::menu_screens::Screen::LoadSaved
+                    | crate::menu_screens::Screen::Replay),
+                ) => screen,
+                _ => {
+                    navigation.notice = "Missing admitted LoadSaved/Replay destination".into();
                     return;
                 }
             },
@@ -2140,6 +2278,8 @@ mod tests {
                         navigation_error: None,
                         options: Ok((plans(&options_specs), sounds(&options_rows))),
                         category: Ok((plans(&category_specs), sounds(&category_rows))),
+                        skirmish: Err("unused synthetic skirmish scope".into()),
+                        custom_create: Err("unused synthetic custom_create scope".into()),
                         sounds: Vec::new(),
                         unavailable_sounds: Vec::new(),
                     })
@@ -2466,6 +2606,21 @@ mod tests {
     }
 
     #[test]
+    fn skirmish_and_custom_create_sequences_admit_independently() {
+        let skirmish = event_model(SoundScope::Skirmish);
+        let admitted = clips("skirmish only", &skirmish, SoundScope::Skirmish).unwrap();
+        assert_eq!(admitted.len(), 3);
+        assert!(clips("skirmish only", &skirmish, SoundScope::CustomCreate).is_err());
+        assert!(clips("skirmish only", &skirmish, SoundScope::MainSingle).is_err());
+
+        let custom = event_model(SoundScope::CustomCreate);
+        let admitted = clips("custom only", &custom, SoundScope::CustomCreate).unwrap();
+        assert_eq!(admitted.len(), 3);
+        assert!(clips("custom only", &custom, SoundScope::Skirmish).is_err());
+        assert!(clips("custom only", &custom, SoundScope::MainOptions).is_err());
+    }
+
+    #[test]
     fn category_plate_sequences_admit_apart_from_the_options_triplet() {
         let category = event_model(SoundScope::Category);
         let admitted = clips("category only", &category, SoundScope::Category).unwrap();
@@ -2741,6 +2896,8 @@ mod tests {
                 SoundScope::MainSingle,
                 SoundScope::MainOptions,
                 SoundScope::Category,
+                SoundScope::Skirmish,
+                SoundScope::CustomCreate,
             ] {
                 preflight_source(&panel.path, &panel.bytes, &textures, scope).unwrap();
             }
@@ -2761,6 +2918,18 @@ mod tests {
                 "{}: {:?}",
                 panel.path,
                 panel.navigation.as_ref().err()
+            );
+            assert!(
+                panel.skirmish.is_ok(),
+                "{}: {:?}",
+                panel.path,
+                panel.skirmish.as_ref().err()
+            );
+            assert!(
+                panel.custom_create.is_ok(),
+                "{}: {:?}",
+                panel.path,
+                panel.custom_create.as_ref().err()
             );
         }
         let mut world = World::new();

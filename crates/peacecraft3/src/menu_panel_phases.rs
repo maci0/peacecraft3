@@ -6,6 +6,8 @@ pub enum Owner {
     Main,
     Single,
     Options,
+    Skirmish,
+    CustomCreate,
 }
 
 impl Owner {
@@ -19,6 +21,16 @@ impl Owner {
                 Phase::OptionsStand,
                 Phase::OptionsDeath,
             ],
+            Self::Skirmish => [
+                Phase::SkirmishBirth,
+                Phase::SkirmishStand,
+                Phase::SkirmishDeath,
+            ],
+            Self::CustomCreate => [
+                Phase::CustomCreateBirth,
+                Phase::CustomCreateStand,
+                Phase::CustomCreateDeath,
+            ],
         }
     }
 
@@ -29,6 +41,10 @@ impl Owner {
                 | (Self::Single, Self::Main)
                 | (Self::Main, Self::Options)
                 | (Self::Options, Self::Main)
+                | (Self::Single, Self::Skirmish)
+                | (Self::Skirmish, Self::Single)
+                | (Self::Single, Self::CustomCreate)
+                | (Self::CustomCreate, Self::Single)
         )
     }
 }
@@ -48,6 +64,12 @@ pub enum Phase {
     OptionsMorph,
     OptionsStandAlternate,
     OptionsMorphAlternate,
+    SkirmishBirth,
+    SkirmishStand,
+    SkirmishDeath,
+    CustomCreateBirth,
+    CustomCreateStand,
+    CustomCreateDeath,
 }
 
 impl Phase {
@@ -60,6 +82,10 @@ impl Phase {
                 | Self::SingleDeath
                 | Self::OptionsBirth
                 | Self::OptionsDeath
+                | Self::SkirmishBirth
+                | Self::SkirmishDeath
+                | Self::CustomCreateBirth
+                | Self::CustomCreateDeath
         )
     }
 
@@ -86,6 +112,10 @@ impl Phase {
             | Self::OptionsMorph
             | Self::OptionsStandAlternate
             | Self::OptionsMorphAlternate => Owner::Options,
+            Self::SkirmishBirth | Self::SkirmishStand | Self::SkirmishDeath => Owner::Skirmish,
+            Self::CustomCreateBirth | Self::CustomCreateStand | Self::CustomCreateDeath => {
+                Owner::CustomCreate
+            }
         }
     }
 
@@ -103,6 +133,12 @@ impl Phase {
             Self::OptionsMorph => ("Options", "Morph"),
             Self::OptionsStandAlternate => ("Options", "Stand Alternate"),
             Self::OptionsMorphAlternate => ("Options", "Morph Alternate"),
+            Self::SkirmishBirth => ("SinglePlayerSkirmish", "Birth"),
+            Self::SkirmishStand => ("SinglePlayerSkirmish", "Stand"),
+            Self::SkirmishDeath => ("SinglePlayerSkirmish", "Death"),
+            Self::CustomCreateBirth => ("BattlenetCustomCreate", "Birth"),
+            Self::CustomCreateStand => ("BattlenetCustomCreate", "Stand"),
+            Self::CustomCreateDeath => ("BattlenetCustomCreate", "Death"),
         }
     }
 
@@ -116,6 +152,12 @@ impl Phase {
             Self::OptionsMorph | Self::OptionsStandAlternate => {
                 Some((Self::OptionsMorph, Self::OptionsStandAlternate))
             }
+            Self::SkirmishBirth | Self::SkirmishStand => {
+                Some((Self::SkirmishBirth, Self::SkirmishStand))
+            }
+            Self::CustomCreateBirth | Self::CustomCreateStand => {
+                Some((Self::CustomCreateBirth, Self::CustomCreateStand))
+            }
             _ => None,
         }
     }
@@ -125,13 +167,19 @@ impl Phase {
             Self::MainBirth => Ok(Some(Self::MainStand)),
             Self::SingleBirth => Ok(Some(Self::SingleStand)),
             Self::OptionsBirth => Ok(Some(Self::OptionsStand)),
+            Self::SkirmishBirth => Ok(Some(Self::SkirmishStand)),
+            Self::CustomCreateBirth => Ok(Some(Self::CustomCreateStand)),
             Self::OptionsMorph => Ok(Some(Self::OptionsStandAlternate)),
             Self::OptionsMorphAlternate => Ok(Some(if target.is_some() {
                 Self::OptionsDeath
             } else {
                 Self::OptionsStand
             })),
-            Self::MainDeath | Self::SingleDeath | Self::OptionsDeath => {
+            Self::MainDeath
+            | Self::SingleDeath
+            | Self::OptionsDeath
+            | Self::SkirmishDeath
+            | Self::CustomCreateDeath => {
                 let target = target
                     .filter(|&to| self.owner().can_transition(to))
                     .ok_or("panel death has no supported target owner")?;
@@ -140,7 +188,9 @@ impl Phase {
             Self::MainStand
             | Self::SingleStand
             | Self::OptionsStand
-            | Self::OptionsStandAlternate => Ok(None),
+            | Self::OptionsStandAlternate
+            | Self::SkirmishStand
+            | Self::CustomCreateStand => Ok(None),
         }
     }
 }
@@ -355,6 +405,8 @@ impl Clock {
                     | Phase::OptionsBirth
                     | Phase::OptionsMorph
                     | Phase::OptionsMorphAlternate
+                    | Phase::SkirmishBirth
+                    | Phase::CustomCreateBirth
             )
     }
 
@@ -485,7 +537,11 @@ impl Clock {
             self.first = true;
             if matches!(
                 previous,
-                Phase::MainDeath | Phase::SingleDeath | Phase::OptionsDeath
+                Phase::MainDeath
+                    | Phase::SingleDeath
+                    | Phase::OptionsDeath
+                    | Phase::SkirmishDeath
+                    | Phase::CustomCreateDeath
             ) {
                 entered = self.target;
             } else if previous != Phase::OptionsMorphAlternate && self.target.is_some() {
@@ -756,6 +812,56 @@ mod tests {
         assert!(!clock.phase.controls_visible());
         clock.advance(ms(3), |_| ms(3)).unwrap();
         assert!(clock.phase.controls_visible());
+    }
+
+    #[test]
+    fn single_player_submenus_transition_through_skirmish_and_custom_create_triplets() {
+        for (owner, tag, base) in [
+            (Owner::Skirmish, "SinglePlayerSkirmish", 12),
+            (Owner::CustomCreate, "BattlenetCustomCreate", 15),
+        ] {
+            let [birth, stand, death] = owner.phases();
+            assert_eq!(
+                [birth, stand, death].map(|p| p as usize),
+                [base, base + 1, base + 2]
+            );
+            assert_eq!(birth.selector(), (tag, "Birth"));
+            assert_eq!(stand.selector(), (tag, "Stand"));
+            assert_eq!(death.selector(), (tag, "Death"));
+            assert!(!birth.controls_visible());
+            assert!(stand.controls_visible());
+            assert!(!death.controls_visible());
+            assert_eq!(birth.owner(), owner);
+            assert_eq!(stand.owner(), owner);
+            assert_eq!(death.owner(), owner);
+
+            let duration = |_| ms(5);
+            let mut clock = Clock::incoming(Owner::Single);
+            clock.advance(ms(5), duration).unwrap();
+            assert_eq!(clock.phase, Phase::SingleStand);
+            assert!(clock.begin(Owner::Single, owner).is_ok());
+            assert_eq!(clock.phase, Phase::SingleDeath);
+            let (segs, entered) = clock.advance(ms(11), duration).unwrap();
+            assert_eq!(
+                segs.iter().map(|s| s.phase).collect::<Vec<_>>(),
+                [Phase::SingleDeath, birth, stand]
+            );
+            assert_eq!(entered, Some(owner));
+            assert_eq!(clock.phase, stand);
+            assert!(!clock.transition_active());
+
+            assert!(clock.begin(owner, Owner::Single).is_ok());
+            let (segs, entered) = clock.advance(ms(11), duration).unwrap();
+            assert_eq!(
+                segs.iter().map(|s| s.phase).collect::<Vec<_>>(),
+                [death, Phase::SingleBirth, Phase::SingleStand]
+            );
+            assert_eq!(entered, Some(Owner::Single));
+            assert_eq!(clock.phase, Phase::SingleStand);
+        }
+        assert!(!Owner::Main.can_transition(Owner::Skirmish));
+        assert!(!Owner::Main.can_transition(Owner::CustomCreate));
+        assert!(!Owner::Skirmish.can_transition(Owner::CustomCreate));
     }
 
     #[test]

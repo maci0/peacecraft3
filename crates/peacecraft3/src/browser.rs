@@ -1202,6 +1202,8 @@ fn hydrate(set: &mut [pcx_mpq::MpqArchive]) -> Result<HydratedMenuAssets, String
                 SoundScope::MainSingle,
                 SoundScope::MainOptions,
                 SoundScope::Category,
+                SoundScope::Skirmish,
+                SoundScope::CustomCreate,
             ] {
                 let mut unavailable_codecs = Vec::new();
                 let candidate = (|| -> Result<_, String> {
@@ -1285,6 +1287,8 @@ fn hydrate(set: &mut [pcx_mpq::MpqArchive]) -> Result<HydratedMenuAssets, String
                         let code = match scope {
                             SoundScope::MainOptions => "PANEL_OPTIONS_DISABLED",
                             SoundScope::Category => "PANEL_CATEGORY_DISABLED",
+                            SoundScope::Skirmish => "PANEL_SKIRMISH_DISABLED",
+                            SoundScope::CustomCreate => "PANEL_CUSTOM_CREATE_DISABLED",
                             _ => "PANEL_NAVIGATION_DISABLED",
                         };
                         notes.push(format!("{code}: edition={edition}; {error}"));
