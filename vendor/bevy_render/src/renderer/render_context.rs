@@ -75,16 +75,34 @@ impl PendingCommandBuffers {
         #[cfg(feature = "trace")]
         let _finish_command_buffers_span = info_span!("finish_command_buffers").entered();
 
+        let encoder_count = self
+            .0
+            .commands
+            .iter()
+            .filter(|cmd| matches!(cmd, PendingCommandBuffer::Encoder { .. }))
+            .count();
         let commands = self.0.commands.drain(..);
 
         #[cfg(target_arch = "wasm32")]
         {
-            finish_sequential(commands)
+            let _ = encoder_count;
+            finish_sequential(commands).collect::<Vec<_>>().into_iter()
         }
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            finish_parallel(commands)
+            if encoder_count <= 1 {
+                let mut out = Vec::with_capacity(commands.size_hint().0);
+                for command in commands {
+                    out.push(match command {
+                        PendingCommandBuffer::Buffer(buf) => buf,
+                        PendingCommandBuffer::Encoder { encoder, .. } => encoder.finish(),
+                    });
+                }
+                out.into_iter()
+            } else {
+                finish_parallel(commands)
+            }
         }
     }
 
@@ -116,7 +134,7 @@ fn finish_sequential(
 #[cfg(not(target_arch = "wasm32"))]
 fn finish_parallel(
     commands: impl Iterator<Item = PendingCommandBuffer>,
-) -> impl Iterator<Item = CommandBuffer> {
+) -> std::vec::IntoIter<CommandBuffer> {
     let mut command_buffers = Vec::with_capacity(commands.size_hint().0);
     let mut finished_encoders = ComputeTaskPool::get().scope(|scope| {
         for (index, command) in commands.into_iter().enumerate() {
@@ -145,6 +163,8 @@ fn finish_parallel(
     command_buffers
         .into_iter()
         .map(|(_, command_buffer)| command_buffer)
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 #[derive(Default)]

@@ -52,6 +52,15 @@ The patch adds one call to each of 15 existing functions (`render_phase/draw_sta
 (`docs/performance/render-cpu.md`) reads them. Bind groups made through `wgpu` handles directly
 and buffer writes through `RenderQueue` are not counted.
 
+## Command encoder fast paths
+
+`bevy_render` also skips creating, finishing, and submitting an empty
+screenshot/readback `CommandEncoder` in `renderer/mod.rs` when neither
+`RenderScreenshotTargets` nor `GpuReadbacks` has pending work, and finishes
+pending command buffers directly without spawning a `ComputeTaskPool::scope`
+when at most one `CommandEncoder` is queued (`renderer/render_context.rs`).
+Rendering output and command ordering are unchanged.
+
 ## UI text alpha test
 
 `bevy_ui_render` also starts from published 0.20.1, with its MIT/Apache notices
