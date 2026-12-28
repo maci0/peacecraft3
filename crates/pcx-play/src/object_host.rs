@@ -1200,6 +1200,9 @@ impl ObjectHost {
         if let Some(result) = self.summoning_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.shadowmeld_native(name, args) {
+            return result.map_err(|e| e.to_string());
+        }
         if let Some(result) = self.unit_timed_life_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
@@ -1867,6 +1870,9 @@ pub(crate) mod unit_buff;
 
 #[path = "divine_shield_host.rs"]
 pub(crate) mod divine_shield;
+
+#[path = "shadowmeld_host.rs"]
+mod shadowmeld;
 
 #[path = "camera_view_host.rs"]
 mod camera_view;

@@ -23,6 +23,8 @@ mod experience_kills;
 mod mirror_image;
 #[path = "unit_morph_host_tests.rs"]
 mod morph;
+#[path = "unit_shadowmeld_tests.rs"]
+mod shadowmeld;
 #[path = "standard_command_host_tests.rs"]
 mod standard_commands;
 #[path = "unit_summon_tests.rs"]
@@ -2713,14 +2715,23 @@ fn holy_tables_with(edits: &[(&str, &str)]) -> DefaultTables {
 }
 
 fn holy_tables_scout() -> DefaultTables {
-    holy_tables_full(&[], false, true)
+    holy_tables_full(&[], false, true, false)
+}
+
+fn holy_tables_shadowmeld() -> DefaultTables {
+    holy_tables_full(&[], false, false, true)
 }
 
 fn holy_tables_profile(edits: &[(&str, &str)], mirror: bool) -> DefaultTables {
-    holy_tables_full(edits, mirror, false)
+    holy_tables_full(edits, mirror, false, false)
 }
 
-fn holy_tables_full(edits: &[(&str, &str)], mirror: bool, scout: bool) -> DefaultTables {
+fn holy_tables_full(
+    edits: &[(&str, &str)],
+    mirror: bool,
+    scout: bool,
+    shadowmeld: bool,
+) -> DefaultTables {
     let mut headers = vec![
         "alias",
         "code",
@@ -2793,6 +2804,12 @@ fn holy_tables_full(edits: &[(&str, &str)], mirror: bool, scout: bool) -> Defaul
             "AEst", "AEst", "3", "1", "0", "1", "1", "1", "1", "11", "13", "15", "4.0", "6.0",
             "8.0", "_", "_", "_", "_", "_", "_", "5.0", "7.0", "9.0", "u001", "u002", "u003", "12",
             "12", "12",
+        ]);
+    }
+    if shadowmeld {
+        rows.push(vec![
+            "Sshm", "Ashm", "1", "0", "0", "0", "0.1", "_", "_", "0", "_", "_", "0", "_", "_", "_",
+            "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_",
         ]);
     }
     for &(column, value) in edits {
