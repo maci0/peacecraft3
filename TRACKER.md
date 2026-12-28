@@ -1852,6 +1852,18 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       panel scroll past its content. Reviewed in headless software-Vulkan
       captures from 640×800 to 1920×1080 with pointer and keyboard input.
       Browser rendering and hardware GPU cost are unmeasured.
+- [x] Launcher shield and defect fixes (2026-12-29): the plate and Play are now
+      one shield on chains, with Play as its lower point. Pressing Play hoists
+      the shield before the game starts; reduced motion starts at once. The
+      Frozen Throne grows snow and icicles on it, Reign of Chaos thaws them. The
+      launcher scales with the window, keeps one width across pages, and has a
+      scrollbar. Three defects are fixed with regressions: Play could be pressed
+      again behind the cinematic and opened a second menu; an install without
+      the selected edition's archives, or with Reforged art selected, reported
+      "Ready to play" (Play is now disabled and says why); and the disabled
+      Download and Build controls, which did nothing, are gone. Reviewed in
+      headless software-Vulkan captures from 640×800 to 1920×1080. Browser
+      rendering and hardware GPU cost remain unmeasured.
 - [x] Three-application comparison instrumentation (2026-10-18): one input journal drives actual original WC3/Wine, native PC3 and browser WASM PC3, with checked native process/window/build/content identities and matching native/WASM source fingerprints. Four checkpoints retain twelve unscaled 1280×960 captures and all three pairwise RGB comparisons; the run completed with differences (exit 1), not a runtime refusal. Forty-four Python checks and two browser-adapter checks pass. Evidence: `.scratch/three-target-reference-root-20261018/verification-final-4.json`.
 - [~] Exact rendered-output acceptance: every decoded RGB pixel must match across all three targets, except the bottom-right version string only. No tolerance, normalization or broad corner crop is allowed. Its precise text footprint is not qualified, so no pixels are currently excluded. All four retained checkpoints fail the strict comparison; animation clocks/RNG remain uncontrolled and native frame state is unobserved. The local source closure was corrected to include the model-derived left-panel sound dependencies; fresh native/WASM captures restore the Video housing without inventing audio. Lighting, glyphs, slider thumb, settings admission and animation alignment still differ. This does not close deterministic gameplay, audio or original/native/browser visual parity.
 

@@ -1,22 +1,29 @@
 // Every launcher surface, drawn in the material of the project logo's shield:
 // bevelled gold, pitted dark stone, diamond studs and oak-green enamel.
-import bevy_render::globals::Globals;
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 
-@group(0) @binding(1) var<uniform> globals: Globals;
 // x: surface kind, y: pixels in one rem, z: motion, w: disabled.
 @group(1) @binding(0) var<uniform> surface: vec4<f32>;
 // x: hover, y: selected, z: pressed, w: keyboard focus. Each eases between 0 and 1.
+// GOLD and FROST have no selected state; y is their mood, 0 ember to 1 frozen.
 @group(1) @binding(1) var<uniform> state: vec4<f32>;
 
 // Order of `Kind` in plate.rs.
 const PLATE: i32 = 0;
 const BAR: i32 = 1;
 const GOLD: i32 = 2;
-const STONE: i32 = 3;
-const WELL: i32 = 4;
-const TAB: i32 = 5;
-const CHAIN: i32 = 6;
+const POINT: i32 = 3;
+const STONE: i32 = 4;
+const WELL: i32 = 5;
+const TAB: i32 = 6;
+const CHAIN: i32 = 7;
+const RULE: i32 = 8;
+const FROST: i32 = 9;
+const ROW: i32 = 10;
+
+// The shield's lower outline: how far the point drops, and the cut shoulders above it.
+const DROP: f32 = 2.4;
+const SHOULDER: f32 = 1.4;
 
 const LIGHT: vec2<f32> = vec2<f32>(-0.45, -0.89);
 const FOCUS: vec3<f32> = vec3<f32>(1.0, 0.93, 0.72);
@@ -44,7 +51,7 @@ fn fbm(p: vec2<f32>) -> f32 {
 
 // `light` runs from -1, turned away, to 1, facing the light.
 fn gold(light: f32, p: vec2<f32>) -> vec3<f32> {
-    let grain = (fbm(p * 5.0) - 0.5) * 0.7;
+    let grain = (noise(p * 5.0) - 0.5) * 0.12;
     let l = clamp(light + grain, -1.0, 1.0);
     let shadowed = mix(vec3<f32>(0.040, 0.015, 0.003), vec3<f32>(0.50, 0.25, 0.034), smoothstep(-1.0, 0.1, l));
     return mix(shadowed, vec3<f32>(1.0, 0.78, 0.33), smoothstep(0.1, 1.0, l));
@@ -52,9 +59,9 @@ fn gold(light: f32, p: vec2<f32>) -> vec3<f32> {
 
 fn stone(p: vec2<f32>) -> vec3<f32> {
     let broad = fbm(p * 0.55);
-    let pits = smoothstep(0.62, 0.8, noise(p * 6.5)) * 0.45;
+    let pits = smoothstep(0.62, 0.8, noise(p * 6.5)) * 0.22;
     let grain = noise(p * 19.0);
-    return vec3<f32>(0.0125, 0.0135, 0.0150) * (0.35 + broad * 1.1 + grain * 0.25 - pits);
+    return vec3<f32>(0.0125, 0.0135, 0.0150) * (0.48 + broad * 0.88 + grain * 0.16 - pits);
 }
 
 struct Edge {
@@ -98,8 +105,10 @@ fn stud(p: vec2<f32>, centre: vec2<f32>, radius: f32, pixel: f32) -> vec4<f32> {
     return vec4<f32>(colour, clamp((radius - reach) / pixel, 0.0, 1.0));
 }
 
+// The upper part of the shield. Its lower edge is the seam with the point below.
 fn plate(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
-    let e = edge(p, size, 1.5);
+    let open = vec2<f32>(size.x, size.y + 9.0);
+    let e = edge(p, open, 1.5);
     let outline = 0.1;
     let width = 0.62;
     let inner = e.depth - outline - width;
@@ -107,15 +116,56 @@ fn plate(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
     // The frame throws a shadow onto the stone, deeper under its top edge.
     let sunk = min(inner, (p.y - outline - width) * 0.55);
     colour *= mix(0.25, 1.0, smoothstep(0.0, 1.1, sunk));
-    let frame = gold(moulding(e.depth - outline, e.lit, width), p);
-    colour = mix(frame, colour, smoothstep(0.0, pixel, inner));
-    colour *= mix(0.1, 1.0, smoothstep(0.0, pixel, e.depth - outline));
+    // A fine gold wire follows the frame on the stone. Clip the corners more
+    // deeply here, leaving a triangular socket behind each diamond.
+    let wire = abs(min(edge(p, open, 2.65).depth, size.y - p.y + 0.42) - 1.06);
+    colour = mix(colour, vec3<f32>(0.26, 0.13, 0.032), 1.0 - smoothstep(0.018, 0.018 + pixel, wire));
+    if inner < pixel {
+        let frame = gold(moulding(e.depth - outline, e.lit, width), p);
+        colour = mix(frame, colour, smoothstep(0.0, pixel, inner));
+        colour *= mix(0.1, 1.0, smoothstep(0.0, pixel, e.depth - outline));
+    }
     var alpha = clamp(e.depth / pixel + 0.5, 0.0, 1.0);
-    let corner = select(size - 1.02, vec2<f32>(1.02), p < size * 0.5);
-    let diamond = stud(p, corner, 1.0, pixel);
-    colour = mix(colour, diamond.rgb, diamond.a);
-    alpha = max(alpha, diamond.a);
+    let side = min(p.x, size.x - p.x);
+    let mirrored = vec2<f32>(side, p.y);
+    let lower = p.y > size.y * 0.5;
+    if side < 2.1 || abs(side - 4.75) < 0.8 {
+        // Diamonds hold the corners and the seam; bolts carry the chains.
+        let corner = stud(p, vec2<f32>(select(size.x - 1.02, 1.02, p.x < size.x * 0.5), select(1.02, size.y, lower)), 1.0, pixel);
+        colour = mix(colour, corner.rgb, corner.a);
+        let bolt = stud(mirrored, vec2<f32>(4.75, 0.42), 0.72, pixel);
+        colour = mix(colour, bolt.rgb, bolt.a);
+        alpha = max(alpha, max(corner.a, bolt.a));
+    }
     return vec4<f32>(colour, alpha);
+}
+
+// The lower outline of the shield at `x`, for a part that ends at size.y.
+fn lower_edge(x: f32, size: vec2<f32>) -> f32 {
+    let near = min(x, size.x - x);
+    return size.y - DROP + min(near * DROP / (size.x * 0.5), near - SHOULDER);
+}
+
+// Straight sides, cut shoulders and a shallow point; the top edge is the seam.
+fn point_edge(p: vec2<f32>, size: vec2<f32>) -> Edge {
+    let near = min(p.x, size.x - p.x);
+    let side = select(1.0, -1.0, p.x < size.x * 0.5);
+    let slope = DROP / (size.x * 0.5);
+    let long = 1.0 / sqrt(1.0 + slope * slope);
+    let slant = (size.y - DROP + slope * near - p.y) * long;
+    let shoulder = (near - SHOULDER + size.y - DROP - p.y) * 0.7071;
+    var out: Edge;
+    out.depth = near;
+    out.lit = side * LIGHT.x;
+    if shoulder < out.depth {
+        out.depth = shoulder;
+        out.lit = dot(vec2<f32>(side, 1.0) * 0.7071, LIGHT);
+    }
+    if slant < out.depth {
+        out.depth = slant;
+        out.lit = dot(vec2<f32>(side * slope, 1.0) * long, LIGHT);
+    }
+    return out;
 }
 
 fn bar(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
@@ -126,28 +176,73 @@ fn bar(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
     return vec4<f32>(colour, 1.0);
 }
 
-fn golden(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
-    let e = edge(p, size, 0.8);
+// One half of the sprig pressed into the brass. Each leaf is the intersection
+// of two arcs, split along its vein into a light and a dark enamel facet.
+fn sprig(p: vec2<f32>, brass: vec3<f32>, pixel: f32) -> vec3<f32> {
+    let q = vec2<f32>(p.x, abs(p.y));
+    let index = clamp(floor((q.x - 0.4) / 1.35), 0.0, 2.0);
+    let leaf = q - vec2<f32>(1.1 + index * 1.35, 0.72);
+    let along = dot(leaf, vec2<f32>(0.6, 0.8));
+    let across = dot(leaf, vec2<f32>(-0.8, 0.6));
+    let arc = length(vec2<f32>(along, abs(across) + 0.93)) - 1.23;
+    let stem = max(abs(q.x - 2.38) - 2.38, q.y - 0.055);
+    let point = abs(q.x - 4.82) * 0.36 + q.y - 0.31;
+    let groove = min(min(arc, stem), point);
+    let shade = mix(vec3<f32>(0.028, 0.052, 0.016), vec3<f32>(0.124, 0.224, 0.062), step(0.0, across));
+    let inlay = mix(shade, vec3<f32>(0.11, 0.044, 0.006), smoothstep(-0.07, 0.0, groove));
+    return mix(inlay, brass, smoothstep(0.0, pixel, groove));
+}
+
+// The point of the shield. `control` is 1 for the Play control and 0 for trim.
+fn golden(p: vec2<f32>, size: vec2<f32>, pixel: f32, control: f32) -> vec4<f32> {
+    let outer = point_edge(p, size);
     let outline = 0.12;
-    let bevel = 0.42;
+    let bevel = 0.46;
     let press = 1.0 - 2.0 * state.z;
+    var e = outer;
+    if p.y < e.depth {
+        e.depth = p.y;
+        e.lit = -LIGHT.y;
+    }
     let depth = e.depth - outline;
     let dome = 0.42 - 0.62 * p.y / size.y;
-    let hammered = (fbm(p * 1.3) - 0.5) * 0.45;
-    var light = mix(e.lit * press, dome * press + hammered + 0.12, smoothstep(bevel, bevel + pixel, depth));
-    light += state.x * 0.22;
+    // Brushed along the shield, over broad uneven hammering.
+    let hammered = (noise(p * 0.7) - 0.5) * 0.16 + (noise(p * vec2<f32>(0.9, 11.0)) - 0.5) * 0.12;
+    let face = max(0.08, dome * press + hammered + 0.21);
+    var light = mix(e.lit * press, face, smoothstep(bevel, bevel + pixel, depth));
+    light += state.x * (1.0 - state.z) * 0.16;
     var colour = gold(light, p);
     // An engraved line follows the bevel.
-    let groove = abs(depth - bevel - 0.24);
+    let groove = abs(depth - bevel - 0.26);
     colour *= mix(0.42, 1.0, smoothstep(0.03, 0.03 + pixel, groove));
-    // While hovered, light runs across the metal.
-    let sweep = fract(globals.time / 2.2) * (size.x + 14.0) - 7.0;
-    let shine = (p.x + p.y * 0.5 - sweep) / 1.6;
-    colour *= 1.0 + exp(-shine * shine) * state.x * surface.z * 1.1;
-    colour = mix(colour, vec3<f32>(dot(colour, vec3<f32>(0.3, 0.6, 0.1))) * vec3<f32>(0.75, 0.68, 0.55), surface.w);
+    let side = min(p.x, size.x - p.x);
+    let middle = (size.y - DROP * 0.8) * 0.5;
+    // Leave the centre free for lettering, dropping the ornament on small screens.
+    if control > 0.0 && size.x >= 30.0 && side < 9.0 && abs(p.y - middle) < 1.8 {
+        let local = vec2<f32>(side - 3.0, p.y - middle);
+        colour = sprig(local, colour, pixel);
+        let pin = stud(local, vec2<f32>(0.0), 0.72, pixel);
+        colour = mix(colour, pin.rgb, pin.a);
+    }
+    if surface.z * control > 0.0 {
+        // One glint travels inward from both sprigs as the pointer enters.
+        let shine = (side - mix(-3.0, size.x * 0.5 + 3.0, state.x)) / 1.35;
+        colour *= 1.0 + exp(-shine * shine) * (1.0 - state.z) * 0.65;
+    }
+    // The seam heats up under the pointer, or fills with cold light.
+    let seam = mix(vec3<f32>(1.0, 0.30, 0.03), vec3<f32>(0.16, 0.52, 1.0), state.y);
+    colour += seam * state.x * control * (exp(-max(p.y, 0.0) * 1.5) * 0.75 + exp(-max(p.y, 0.0) * 9.0));
+    colour = mix(colour, vec3<f32>(dot(colour, vec3<f32>(0.3, 0.6, 0.1))) * vec3<f32>(0.62, 0.58, 0.50), surface.w);
     let border = mix(vec3<f32>(0.004, 0.003, 0.002), FOCUS, state.w);
     colour = mix(border, colour, smoothstep(0.0, pixel, depth));
-    return vec4<f32>(colour, clamp(e.depth / pixel + 0.5, 0.0, 1.0));
+    var alpha = clamp(outer.depth / pixel + 0.5, 0.0, 1.0);
+    // The lower halves of the diamonds on the seam, and one that ends the point.
+    let corner = stud(vec2<f32>(side, p.y), vec2<f32>(1.02, 0.0), 1.0, pixel);
+    colour = mix(colour, corner.rgb, corner.a);
+    let tip = stud(p, vec2<f32>(size.x * 0.5, size.y - 1.02), 0.78, pixel);
+    colour = mix(colour, tip.rgb, tip.a);
+    alpha = max(alpha, max(corner.a, tip.a));
+    return vec4<f32>(colour, alpha);
 }
 
 fn tablet(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
@@ -157,19 +252,25 @@ fn tablet(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
     let depth = e.depth - outline;
     let inner = depth - width;
     let centre = (p - size * 0.5) / size;
-    let press = 1.0 - state.z * 0.35;
-    var colour = stone(p + 40.0) * 2.1 * press;
+    var colour = stone(p + 40.0) * 1.85;
     // Enamel pools darker at its rim, as on the leaves of the logo.
-    let glaze = smoothstep(0.9, 0.0, length(centre) * 1.5);
-    let enamel = mix(vec3<f32>(0.006, 0.040, 0.014), vec3<f32>(0.022, 0.125, 0.040), glaze)
-        * (0.75 + fbm(p * 1.4) * 0.5);
-    colour = mix(colour, enamel, state.y);
+    if state.y > 0.0 {
+        let glaze = 1.0 - smoothstep(0.0, 0.9, length(centre) * 1.5);
+        let enamel = mix(vec3<f32>(0.006, 0.040, 0.014), vec3<f32>(0.022, 0.115, 0.040), glaze)
+            * (0.85 + noise(p * 1.4) * 0.3);
+        colour = mix(colour, enamel, state.y);
+    }
     colour *= mix(0.45, 1.0, smoothstep(0.0, 0.45, min(inner, p.y - outline - width)));
-    let glow = exp(-max(inner, 0.0) * 2.2) * state.x * (1.0 - surface.w);
-    colour += vec3<f32>(0.34, 0.15, 0.02) * glow * 0.55;
+    let glow = exp(-max(inner, 0.0) * 3.0) * state.x * (1.0 - surface.w);
+    colour += vec3<f32>(0.13, 0.055, 0.01) * glow;
+    colour *= 1.0 - 0.42 * state.z;
     let strength = mix(mix(0.34, 0.8, state.x), 1.0, state.y) * mix(1.0, 0.45, surface.w);
-    let rim = mix(gold(moulding(depth, e.lit, width), p) * strength, FOCUS, state.w);
+    let raised = e.lit * (1.0 - 2.0 * state.z);
+    let rim = mix(gold(moulding(depth, raised, width), p) * strength, FOCUS, state.w);
     colour = mix(rim, colour, smoothstep(0.0, pixel, inner));
+    // A gold tooth in the lower bevel marks selection even without colour.
+    let tooth = abs(p.x - size.x * 0.5) * 0.5 + size.y - p.y;
+    colour = mix(colour, vec3<f32>(1.0, 0.72, 0.26), state.y * (1.0 - smoothstep(0.50, 0.50 + pixel, tooth)));
     colour *= smoothstep(0.0, pixel, depth);
     return vec4<f32>(colour, clamp(e.depth / pixel + 0.5, 0.0, 1.0));
 }
@@ -183,11 +284,15 @@ fn well(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
 }
 
 fn tab(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
-    // The selected tab lights up from a stud set into the bar's moulding.
+    // An enamel pennant ends in the same diamond as the plate corners.
     let base = vec2<f32>(size.x * 0.5, size.y - 0.62);
-    let from_base = (p - vec2<f32>(size.x * 0.5, size.y)) / vec2<f32>(size.x * 0.55, size.y);
-    let glow = exp(-from_base.x * from_base.x * 5.0 - from_base.y * from_base.y * 2.6) * (0.42 * state.y + 0.25 * state.x);
-    var out = vec4<f32>(vec3<f32>(0.9, 0.46, 0.08), glow);
+    let x = abs(p.x - base.x) / base.x;
+    let inset = min(base.x - abs(p.x - base.x) - 0.14, base.y - p.y - 0.52 * x);
+    let enamel = mix(vec3<f32>(0.008, 0.042, 0.021), vec3<f32>(0.03, 0.13, 0.055), p.y / size.y);
+    let trim = mix(gold(0.35, p), enamel, smoothstep(0.07, 0.07 + pixel, inset));
+    let face_colour = mix(vec3<f32>(0.20, 0.105, 0.023), trim, state.y);
+    let opacity = max(state.y, state.x * 0.36);
+    var out = vec4<f32>(face_colour * (1.0 - 0.5 * state.z), opacity * smoothstep(0.0, pixel, inset));
     let marker = stud(p, base, 0.6, pixel);
     out = mix(out, vec4<f32>(marker.rgb, 1.0), marker.a * state.y);
     let e = edge(p, size, 0.4);
@@ -215,6 +320,96 @@ fn chain(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
     return best;
 }
 
+// One line of a list: bare until the pointer or the keyboard reaches it.
+fn row(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
+    let across = p.x / size.x;
+    let wash = max(state.x, state.w) * (1.0 - across * 0.85) * (1.0 - surface.w);
+    var out = vec4<f32>(vec3<f32>(0.020, 0.105, 0.038) * (1.0 - 0.5 * state.z), wash * 0.95);
+    let line = (1.0 - smoothstep(0.03, 0.03 + pixel, size.y - p.y)) * 0.55 * (1.0 - across * 0.7);
+    out = vec4<f32>(mix(out.rgb, vec3<f32>(0.42, 0.21, 0.045), line), max(out.a, line));
+    let marker = stud(p, vec2<f32>(0.72, size.y * 0.5), mix(0.2, 0.4, state.x), pixel);
+    out = mix(out, vec4<f32>(marker.rgb * mix(0.55, 1.0, state.x), 1.0), marker.a);
+    let e = edge(p, size, 0.4);
+    let ring = (1.0 - smoothstep(0.12, 0.12 + pixel, e.depth)) * step(0.0, e.depth) * state.w;
+    return mix(out, vec4<f32>(FOCUS, 1.0), ring);
+}
+
+// A gold line that ends in a diamond, or the thumb of the scrollbar when upright.
+fn rule(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
+    if size.y > size.x {
+        let e = edge(p, size, size.x * 0.5);
+        return vec4<f32>(gold(moulding(e.depth, e.lit, size.x * 0.5), p), clamp(e.depth / pixel + 0.5, 0.0, 1.0));
+    }
+    let line = abs(p.y - size.y * 0.5) - 0.045;
+    let bar = vec4<f32>(gold(0.0, p), (1.0 - smoothstep(0.0, pixel, line)) * smoothstep(0.0, size.x * 0.3, p.x));
+    let end = stud(p, vec2<f32>(size.x - 0.42, size.y * 0.5), 0.38, pixel);
+    return mix(bar, vec4<f32>(end.rgb, 1.0), end.a);
+}
+
+// Snow on the top edge, rime creeping in from the outline and icicles under the
+// point. All of it grows with the mood, so choosing an edition freezes or thaws it.
+fn frost(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
+    let growth = state.y;
+    if growth <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    // The margins of FROST_REM in plate.rs, from the top left of the shield.
+    let q = p - vec2<f32>(0.5, 1.0);
+    let s = size - vec2<f32>(1.0, 4.5);
+    var out = vec4<f32>(0.0);
+
+    let depth = min(edge(q, vec2<f32>(s.x, s.y + 9.0), 1.5).depth, lower_edge(q.x, s) - q.y);
+    if depth > 0.0 && depth < 3.2 {
+        let patches = noise(q * 0.42 + 3.0);
+        let feather = noise(vec2<f32>(dot(q, vec2<f32>(0.8, 0.6)) * 7.0, dot(q, vec2<f32>(-0.6, 0.8)) * 1.7));
+        let corner = exp(-length(vec2<f32>(min(q.x, s.x - q.x), q.y)) * 0.5);
+        let reach = growth * (0.12 + 1.5 * patches * patches + 1.5 * corner);
+        let rime = (1.0 - smoothstep(reach * 0.3, reach, depth + feather * 0.45)) * smoothstep(0.25, 0.6, reach);
+        let colour = mix(vec3<f32>(0.13, 0.27, 0.44), vec3<f32>(0.66, 0.84, 1.0), rime * (0.35 + 0.65 * feather));
+        out = vec4<f32>(colour, rime * 0.86);
+    }
+
+    let near = min(q.x, s.x - q.x);
+    if q.y < 0.7 && near > 1.0 {
+        let ends = smoothstep(1.0, 2.6, near);
+        let height = growth * ends * (0.16 + 0.62 * noise(vec2<f32>(q.x * 0.5, 2.0)) + 0.1 * noise(vec2<f32>(q.x * 2.4, 9.0)));
+        let lip = growth * ends * (0.12 + 0.42 * noise(vec2<f32>(q.x * 1.5, 31.0)));
+        let cover = min(q.y + height, lip - q.y);
+        let shade = clamp((q.y + height) / max(height + lip, 0.05), 0.0, 1.0);
+        let snow = mix(vec3<f32>(0.86, 0.94, 1.0), vec3<f32>(0.24, 0.40, 0.62), shade * shade);
+        out = mix(out, vec4<f32>(snow, 1.0), clamp(cover / pixel + 0.5, 0.0, 1.0));
+    }
+
+    if q.y > s.y - DROP - SHOULDER - 0.6 {
+        for (var layer = 0; layer < 2; layer++) {
+            let pitch = select(1.45, 0.82, layer == 0);
+            let cell = floor(q.x / pitch);
+            let size_seed = hash(vec2<f32>(cell + 3.0, f32(layer) * 17.0 + 5.0));
+            let place_seed = hash(vec2<f32>(cell + 41.0, f32(layer) * 29.0 + 11.0));
+            let centre = (cell + 0.5 + (place_seed - 0.5) * 0.4) * pitch;
+            if centre < 1.2 || centre > s.x - 1.2 {
+                continue;
+            }
+            let longest = select(3.3, 1.3, layer == 0);
+            let grown = clamp(growth * 1.6 - place_seed * 0.6, 0.0, 1.0);
+            let length = (0.3 + longest * size_seed * size_seed) * grown;
+            let root = lower_edge(centre, s) - 0.35;
+            let along = (q.y - root) / max(length, 0.01);
+            if along < 0.0 || along > 1.0 {
+                continue;
+            }
+            let ripple = 1.0 + 0.13 * sin(q.y * 8.0 + size_seed * 40.0);
+            let half_width = (0.09 + 0.15 * size_seed) * pow(1.0 - along, 0.7) * ripple * (0.4 + 0.6 * grown);
+            let offset = (q.x - centre) / max(half_width, 0.001);
+            let cover = clamp((half_width - abs(q.x - centre)) / pixel + 0.5, 0.0, 1.0);
+            let gleam = exp(-(offset + 0.35) * (offset + 0.35) * 7.0);
+            let ice = mix(vec3<f32>(0.10, 0.25, 0.44), vec3<f32>(0.74, 0.91, 1.0), gleam * 0.85 + along * 0.15);
+            out = mix(out, vec4<f32>(ice, 1.0), cover * mix(0.95, 0.72, along));
+        }
+    }
+    return out;
+}
+
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     // Work in rem, so the metal keeps its proportions at every display scale.
@@ -225,11 +420,15 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     switch i32(surface.x) {
         case PLATE: { return plate(p, size, pixel); }
         case BAR: { return bar(p, size, pixel); }
-        case GOLD: { return golden(p, size, pixel); }
+        case GOLD: { return golden(p, size, pixel, 1.0); }
+        case POINT: { return golden(p, size, pixel, 0.0); }
         case STONE: { return tablet(p, size, pixel); }
         case WELL: { return well(p, size, pixel); }
         case TAB: { return tab(p, size, pixel); }
         case CHAIN: { return chain(p, size, pixel); }
+        case ROW: { return row(p, size, pixel); }
+        case RULE: { return rule(p, size, pixel); }
+        case FROST: { return frost(p, size, pixel); }
         default: { return vec4<f32>(0.0); }
     }
 }

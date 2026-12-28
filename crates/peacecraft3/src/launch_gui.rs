@@ -96,15 +96,12 @@ impl Launcher {
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Pick {
-    Build(pcx_mpq::Version),
     Addon(Addon),
     Assets(AssetMode),
     Behaviour(Behaviour),
     RenderScale(u32),
     Page(Page),
     Stage,
-    /// Present but disabled: fetching a release is not wired up.
-    Download,
     Menu,
 }
 
@@ -139,12 +136,11 @@ const BG_APP: Color = Color::srgb(0.0235, 0.0353, 0.0471); // #06090c
 const INK: Color = Color::srgb(0.07, 0.035, 0.01);
 pub(crate) const TEXT: Color = Color::srgb(0.9098, 0.8627, 0.7333); // #e8dcbb
 const TEXT_DIM: Color = Color::srgb(0.7216, 0.6588, 0.5333); // #b8a888
-const DISABLED_FG: Color = Color::srgb(0.6118, 0.5610, 0.4549); // #9c8f74
 pub(crate) const WARN: Color = Color::srgb(1.0, 0.6980, 0.4784); // #ffb27a
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Face {
-    /// Titles, tabs and control names.
+    /// Page titles and Play.
     Display,
     Text,
     /// Paths and log lines.
@@ -244,7 +240,7 @@ fn styled(
         Text(s.into()),
         TextFont {
             // Share the viewport-scaled root font size with layout dimensions.
-            font_size: bevy::text::FontSize::Rem(size / 16.0),
+            font_size: bevy::text::FontSize::Rem(size / plate::BASE_REM),
             weight,
             ..default()
         },
@@ -303,8 +299,9 @@ pub(crate) fn app_with_plugins(
         .add_plugins(crate::mainmenu_scene::ParticleMaterialPlugin)
         .add_plugins(bevy::pbr::MaterialPlugin::<MenuMaterial>::default())
         .add_plugins(bevy::input_focus::tab_navigation::TabNavigationPlugin)
-        .insert_resource(bevy::text::RemSize(16.0))
+        .insert_resource(bevy::text::RemSize(plate::BASE_REM))
         .insert_resource(Launcher::default())
+        .init_resource::<Readiness>()
         .init_resource::<MenuArtCache>()
         .init_resource::<MenuFontPolicy>()
         .init_resource::<SceneLoad>()
@@ -319,10 +316,11 @@ pub(crate) fn app_with_plugins(
             (
                 (
                     launcher_typeface,
-                    render_status,
-                    colour_picks,
                     apply_clicks.in_set(LauncherInput),
                     apply_render_scale.in_set(LauncherInput),
+                    look_for_game.run_if(launcher_is_shown),
+                    render_status,
+                    colour_picks,
                     finish_intro,
                     poll_asset_revision,
                     invalidate_on_asset_revision,
@@ -443,7 +441,8 @@ pub(crate) fn app_with_plugins(
         Update,
         LauncherInput
             .after(peacecraft3::campaign_presentation::CampaignPresentationSet)
-            .run_if(campaign_is_hidden),
+            .run_if(campaign_is_hidden)
+            .run_if(launcher_is_shown),
     );
     app.configure_sets(
         Update,
@@ -493,7 +492,7 @@ pub(crate) fn app_with_plugins(
     #[cfg(target_arch = "wasm32")]
     {
         app.init_resource::<MenuActionSnapshot>()
-            .add_systems(Update, synchronize_local_demo.before(colour_picks));
+            .add_systems(Update, synchronize_local_demo.before(LauncherInput));
         app.add_systems(
             PostUpdate,
             publish_menu_snapshot
@@ -2320,11 +2319,41 @@ pub(crate) fn frame_viewport(full: UVec2) -> Option<bevy::camera::Viewport> {
     })
 }
 
+/// The launcher's panel and the keyboard focus on its controls.
+#[derive(bevy::ecs::system::SystemParam)]
+struct LauncherView<'w, 's> {
+    panels: Query<'w, 's, &'static mut Visibility, With<LauncherPanel>>,
+    focus: Option<ResMut<'w, bevy::input_focus::InputFocus>>,
+    controls: Query<'w, 's, (), With<LauncherControl>>,
+}
+
+impl LauncherView<'_, '_> {
+    fn show(&mut self, shown: bool) {
+        for mut visibility in &mut self.panels {
+            visibility.set_if_neq(if shown {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            });
+        }
+        // Key presses go to the focused control even while it is hidden, so a
+        // hidden launcher must not keep the focus.
+        if !shown
+            && let Some(focus) = &mut self.focus
+            && focus
+                .get()
+                .is_some_and(|entity| self.controls.contains(entity))
+        {
+            focus.clear();
+        }
+    }
+}
+
 fn show_menu_or_launcher(
     intro: Res<crate::intro::Intro>,
     windows: Query<&Window>,
     menu: Query<Entity, With<MenuLayer>>,
-    mut launcher: Query<&mut Visibility, With<LauncherPanel>>,
+    mut launcher: LauncherView,
     mut cameras: Query<&mut Camera, With<crate::mainmenu_scene::MainMenuSceneCamera>>,
     ui: MenuUiCameraState,
     mut letterboxes: Query<&mut Camera, LetterboxCameraFilter>,
@@ -2367,16 +2396,7 @@ fn show_menu_or_launcher(
     } else {
         None
     };
-    for mut visibility in &mut launcher {
-        let desired = if menu.is_empty() && !intro.playing() && !playing {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-        if *visibility != desired {
-            *visibility = desired;
-        }
-    }
+    launcher.show(menu.is_empty() && !intro.playing() && !playing);
     for mut camera in &mut cameras {
         // Original runtime widescreen captures are a centered 4:3 picture with black
         // side bars, and that content box matches `viewport` above. The scene
@@ -3942,7 +3962,7 @@ fn align_h(h: crate::menu_text::JustifyH) -> AlignItems {
     }
 }
 
-const RENDER_SCALE_NOTE: &str = "Higher scales render the world larger, then downsample it to your display. They use more GPU memory and processing power. Original menus and HUD stay unchanged; retained for this session.";
+const RENDER_SCALE_NOTE: &str = "Higher scales use more GPU power and memory to render a finer image. Menus and HUD stay at native resolution. This setting lasts for this session.";
 
 #[derive(Component)]
 struct RenderStatus;
@@ -3983,6 +4003,7 @@ type PickPaintData = (
     Entity,
     Option<&'static Pick>,
     &'static mut Skin,
+    &'static mut bevy::input_focus::tab_navigation::TabIndex,
     Has<InteractionDisabled>,
     Has<bevy::ui::Pressed>,
     Option<&'static Hovered>,
@@ -3996,17 +4017,20 @@ fn colour_picks(
     visible: Res<bevy::input_focus::InputFocusVisible>,
     mut q: Query<PickPaintData, With<LauncherControl>>,
 ) {
-    for (entity, pick, mut skin, disabled, pressed, hovered) in &mut q {
+    for (entity, pick, mut skin, mut tab, disabled, pressed, hovered) in &mut q {
         let selected = match pick {
-            Some(Pick::Build(v)) => *v == l.mode.build,
             Some(Pick::Addon(a)) => *a == l.mode.addon,
             Some(Pick::Assets(a)) => *a == l.mode.assets,
             Some(Pick::Behaviour(b)) => *b == l.mode.behaviour,
             Some(Pick::RenderScale(factor)) => *factor == scale.as_ref().map_or(1, |s| s.factor),
             Some(Pick::Page(p)) => *p == *page,
-            Some(Pick::Stage | Pick::Download | Pick::Menu) | None => false,
+            Some(Pick::Stage | Pick::Menu) | None => false,
         };
-        let disabled = disabled || pick == Some(&Pick::Download);
+        // The tab navigator uses a negative index to skip unavailable choices.
+        let index = if disabled { -1 } else { 0 };
+        if tab.0 != index {
+            tab.0 = index;
+        }
         let next = Skin {
             kind: skin.kind,
             hovered: !disabled && hovered.is_some_and(Hovered::get),
@@ -4022,6 +4046,7 @@ fn colour_picks(
 fn reveal_launcher_focus(
     focus: Res<bevy::input_focus::InputFocus>,
     visible: Res<bevy::input_focus::InputFocusVisible>,
+    bars: Query<(&ComputedNode, &UiGlobalTransform), With<plate::TabBar>>,
     controls: Query<(&ComputedNode, &UiGlobalTransform, Option<&Pick>), With<LauncherControl>>,
     mut panels: Query<
         (&ComputedNode, &UiGlobalTransform, &mut ScrollPosition),
@@ -4043,12 +4068,18 @@ fn reveal_launcher_focus(
             scroll.0.y = 0.0;
             continue;
         }
-        let top = origin.affine().translation.y - panel.size().y * 0.5;
+        let panel_top = origin.affine().translation.y - panel.size().y * 0.5;
+        let bottom = panel_top + panel.size().y;
+        // IgnoreScroll pins the tabs over the page. Measure their actual bottom
+        // edge, including any extra rows at narrow window sizes.
+        let top = bars.single().map_or(panel_top, |(bar, transform)| {
+            transform.affine().translation.y + bar.size().y * 0.5
+        });
         let control_top = position.affine().translation.y - control.size().y * 0.5;
         let delta = if control_top < top {
             control_top - top
         } else {
-            (control_top + control.size().y - top - panel.size().y).max(0.0)
+            (control_top + control.size().y - bottom).max(0.0)
         };
         let max =
             ((panel.content_size().y - panel.size().y) * panel.inverse_scale_factor()).max(0.0);
@@ -4528,11 +4559,10 @@ fn apply_clicks(
         // Disabled means disabled: the click is dropped here as well as being
         // greyed, so the control cannot be "fixed" by a stray pointer event.
         // `ui_widgets::Button` never presses a disabled button either.
-        if disabled.is_some() || *p == Pick::Download {
+        if disabled.is_some() {
             continue;
         }
         match p {
-            Pick::Build(v) => l.mode.build = *v,
             Pick::Addon(a) if l.allows_addon(*a) => l.mode.addon = *a,
             Pick::Addon(_) => {}
             Pick::Assets(a) => l.mode.assets = *a,
@@ -4542,7 +4572,6 @@ fn apply_clicks(
             }
             Pick::Stage => l.staging = true,
             Pick::RenderScale(_) => {}
-            Pick::Download => {}
             Pick::Menu => {
                 if let Some(panels) = panels.as_mut() {
                     panels.reset_to_main();
@@ -4575,6 +4604,7 @@ fn launcher_is_shown(panels: Query<&Visibility, With<LauncherPanel>>) -> bool {
 
 fn refresh(
     mut l: ResMut<Launcher>,
+    readiness: Res<Readiness>,
     scale: Option<Res<crate::internal_resolution::InternalResolution>>,
     mut readouts: Query<(&Readout, &mut Text)>,
 ) {
@@ -4582,12 +4612,10 @@ fn refresh(
         l.staging = false;
         do_stage(&mut l);
     }
-    let source = classify(&l.source);
-    let (title, status) = readiness(&l, source.as_ref().ok());
     for (readout, mut text) in &mut readouts {
         let value = match readout {
-            Readout::Title => title.into(),
-            Readout::Status => status.into(),
+            Readout::Title => readiness.title.into(),
+            Readout::Status => readiness.status.into(),
             Readout::Art => match l.mode.assets {
                 AssetMode::Vanilla => "Vanilla",
                 AssetMode::VanillaReforgedHd => "Classic + HD",
@@ -4600,13 +4628,13 @@ fn refresh(
                 Behaviour::ReforgedFixes => "Fixes",
             }
             .into(),
-            Readout::Scale => format!("{}×", scale.as_ref().map_or(1, |s| s.factor)),
+            Readout::Scale => match scale.as_ref().map_or(1, |s| s.factor) {
+                1 => "Native".into(),
+                factor => format!("{factor}×"),
+            },
             Readout::Mode => l.mode.id(),
             Readout::Source => l.source.clone(),
-            Readout::Detected => source
-                .as_ref()
-                .map_or("No local installation detected", |s| s.label())
-                .into(),
+            Readout::Detected => readiness.detected.into(),
             Readout::Log if l.log.is_empty() => "Ready.".into(),
             Readout::Log => l.log.join("\n"),
         };
@@ -4616,35 +4644,126 @@ fn refresh(
     }
 }
 
-/// The Play page's heading: whether the selected edition can start, and from what.
-fn readiness(
-    launcher: &Launcher,
-    source: Option<&crate::launch::Source>,
-) -> (&'static str, &'static str) {
-    use crate::launch::Source;
-    if cfg!(target_arch = "wasm32") {
-        return match launcher.content_editions {
-            Some(editions) if editions.preferred().is_none() => {
-                ("No game yet", "Import your game archives to begin.")
-            }
-            _ => ("Ready to play", "From the archives you imported."),
-        };
+/// Seconds between looks for an install while the selection cannot start.
+#[cfg(not(target_arch = "wasm32"))]
+const LOOK_AGAIN_SECONDS: f32 = 2.0;
+
+/// What the selected source and mode can start.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Readiness {
+    ready: bool,
+    title: &'static str,
+    status: &'static str,
+    detected: &'static str,
+}
+
+/// Looks at the install when the selection changes. Looking opens archives, so
+/// after that it repeats only while something is still missing.
+#[cfg(not(target_arch = "wasm32"))]
+fn look_for_game(
+    time: Res<Time<Real>>,
+    launcher: Res<Launcher>,
+    mut readiness: ResMut<Readiness>,
+    mut looked: Local<Option<(String, GameMode, f32)>>,
+    play: Query<(Entity, &Pick, Has<InteractionDisabled>)>,
+    mut commands: Commands,
+) {
+    let now = time.elapsed_secs();
+    let settled = looked.as_ref().is_some_and(|(source, mode, at)| {
+        *source == launcher.source
+            && *mode == launcher.mode
+            && (readiness.ready || now - at < LOOK_AGAIN_SECONDS)
+    });
+    if !settled {
+        readiness.set_if_neq(Readiness::of(&launcher));
+        *looked = Some((launcher.source.clone(), launcher.mode, now));
     }
-    match source {
+    for (entity, pick, disabled) in &play {
+        if *pick != Pick::Menu || disabled != readiness.ready {
+            continue;
+        }
+        if readiness.ready {
+            commands.entity(entity).remove::<InteractionDisabled>();
+        } else {
+            commands.entity(entity).insert(InteractionDisabled);
+        }
+    }
+}
+
+/// The page around the browser build knows its archives and disables Play itself.
+#[cfg(target_arch = "wasm32")]
+fn look_for_game(launcher: Res<Launcher>, mut readiness: ResMut<Readiness>) {
+    let (ready, title, status) = match launcher.content_editions {
         None => (
-            "No game found",
-            "Set PEACECRAFT3_INSTALL to your installed game.",
+            true,
+            "Bring your game",
+            "Load its files from this page, then play.",
         ),
-        Some(Source::Iso(_)) => (
-            "Not installed",
-            "A disc image was found. Play needs an installed game.",
-        ),
-        Some(_) if selected_install(launcher).is_none() => (
-            "Edition not found",
-            "The Battle.net folder has no install for this selection.",
-        ),
-        Some(Source::BattleNet(_)) => ("Ready to play", "Found in your Battle.net folder."),
-        Some(Source::Directory(_)) => ("Ready to play", "Found in your game folder."),
+        Some(editions) if editions.preferred().is_none() => {
+            (false, "No game yet", "Import your game archives to begin.")
+        }
+        Some(_) => (true, "Ready to play", "From the archives you imported."),
+    };
+    readiness.set_if_neq(Readiness {
+        ready,
+        title,
+        status,
+        detected: "Files from this page",
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Readiness {
+    fn of(launcher: &Launcher) -> Self {
+        use crate::launch::{Source, holds_edition};
+        let source = classify(&launcher.source).ok();
+        let detected = source
+            .as_ref()
+            .map_or("No local installation detected", Source::label);
+        let not_ready = |title, status| Self {
+            ready: false,
+            title,
+            status,
+            detected,
+        };
+        let found = match &source {
+            None => {
+                return not_ready(
+                    "No game found",
+                    "Set PEACECRAFT3_INSTALL to your installed game.",
+                );
+            }
+            Some(Source::Iso(_)) => {
+                return not_ready(
+                    "Not installed",
+                    "A disc image was found. Play needs an installed game.",
+                );
+            }
+            Some(Source::BattleNet(_)) => "Found in your Battle.net folder.",
+            Some(Source::Directory(_)) => "Found in your game folder.",
+        };
+        if launcher.mode.assets == AssetMode::Reforged {
+            return not_ready(
+                "Not supported yet",
+                "Reforged art cannot be read yet. Pick other art in Settings.",
+            );
+        }
+        let addon = launcher.mode.addon;
+        if !selected_install(launcher).is_some_and(|dir| holds_edition(&dir, addon)) {
+            return not_ready(
+                "Edition not found",
+                match addon {
+                    Addon::Roc => "This install has no readable Reign of Chaos archives.",
+                    Addon::Tft => "This install has no readable Frozen Throne archives.",
+                },
+            );
+        }
+        Self {
+            ready: true,
+            title: "Ready to play",
+            status: found,
+            detected,
+        }
     }
 }
 
@@ -4723,7 +4842,8 @@ mod tests {
             assert_eq!(text_font.font, bevy::text::FontSource::Handle(font));
         }
         let mut controls = world.query_filtered::<Entity, With<Button>>();
-        assert_eq!(controls.iter(&world).count(), 21);
+        // Tabs, editions, Play, art and behaviour choices, scales, map and stage.
+        assert_eq!(controls.iter(&world).count(), 4 + 2 + 1 + 6 + 4 + 2);
         for entity in controls.iter(&world) {
             assert!(world.get::<LauncherControl>(entity).is_some());
             assert!(
@@ -4741,6 +4861,7 @@ mod tests {
 
     #[test]
     fn the_launcher_scrolls_no_further_than_its_plate() {
+        use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -4764,17 +4885,30 @@ mod tests {
         .add_systems(Update, (launcher_typeface, plate::turn_page));
         app.finish();
         app.cleanup();
+        // Shorter than the page, so there is something to scroll.
+        let world = app.world_mut();
+        world
+            .query::<&mut Window>()
+            .single_mut(world)
+            .unwrap()
+            .resolution
+            .set(640.0, 480.0);
         for _ in 0..4 {
             app.update();
         }
         let world = app.world_mut();
-        let (panel, children) = world
-            .query_filtered::<(&ComputedNode, &Children), With<LauncherPanel>>()
+        let panel = world
+            .query_filtered::<Entity, With<LauncherPanel>>()
             .single(world)
             .unwrap();
-        let (content, children) = (panel.content_size().y, children.to_vec());
+        let node = world.get::<ComputedNode>(panel).unwrap();
+        let (content, height) = (node.content_size().y, node.size().y);
+        let children = world.get::<Children>(panel).unwrap().to_vec();
         let laid_out: f32 = children
             .iter()
+            .filter(|child| {
+                world.get::<Node>(**child).unwrap().position_type == PositionType::Relative
+            })
             .map(|child| world.get::<ComputedNode>(*child).unwrap().size().y)
             .sum();
         assert!(laid_out > 500.0, "the settings page must be laid out");
@@ -4782,6 +4916,107 @@ mod tests {
             content <= laid_out + 1.0,
             "content {content} exceeds the laid-out launcher {laid_out}"
         );
+        for (notches, expected) in [(-1000.0, content - height), (1000.0, 0.0)] {
+            app.world_mut()
+                .write_message(bevy::input::mouse::MouseWheel {
+                    unit: bevy::input::mouse::MouseScrollUnit::Line,
+                    x: 0.0,
+                    y: notches,
+                    window: Entity::PLACEHOLDER,
+                    phase: bevy::input::touch::TouchPhase::Moved,
+                });
+            // Run directly: a frame would clear the hover, having no pointer.
+            app.world_mut().entity_mut(panel).insert(Hovered(true));
+            app.world_mut().run_system_once(scroll_launcher).unwrap();
+            let scroll = app.world().get::<ScrollPosition>(panel).unwrap().0.y;
+            assert!(
+                (scroll - expected).abs() <= 1.0,
+                "scrolled to {scroll}, expected {expected}"
+            );
+        }
+    }
+
+    /// The smallest archive that opens: a header and one empty hash slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn empty_archive() -> Vec<u8> {
+        let mut raw = b"MPQ\x1a".to_vec();
+        raw.extend(32u32.to_le_bytes()); // header size
+        raw.extend(48u32.to_le_bytes()); // archive size
+        raw.extend(0u16.to_le_bytes()); // format version
+        raw.extend([3, 0]); // sector size shift
+        raw.extend(32u32.to_le_bytes()); // hash table position
+        raw.extend(48u32.to_le_bytes()); // block table position
+        raw.extend(1u32.to_le_bytes()); // hash entries
+        raw.extend(0u32.to_le_bytes()); // block entries
+        raw.extend([0xff; 16]);
+        raw
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_needs_the_selected_editions_archives() {
+        let root = std::env::temp_dir().join(format!("pc3-readiness-{}", std::process::id()));
+        let product = root.join("Warcraft III (Legacy)");
+        std::fs::create_dir_all(&product).unwrap();
+        let status = |expansion, assets| {
+            let mut launcher = Launcher::test_source(root.display().to_string(), expansion);
+            launcher.mode.assets = assets;
+            Readiness::of(&launcher)
+        };
+        let vanilla = AssetMode::Vanilla;
+        // A product folder is not a game until it holds one.
+        assert!(!status(false, vanilla).ready);
+        std::fs::write(product.join("War3.mpq"), b"not an archive").unwrap();
+        assert!(!status(false, vanilla).ready);
+        std::fs::write(product.join("War3.mpq"), empty_archive()).unwrap();
+        assert!(status(false, vanilla).ready);
+        assert_eq!(status(true, vanilla).title, "Edition not found");
+        std::fs::write(product.join("War3x.mpq"), empty_archive()).unwrap();
+        assert!(status(true, vanilla).ready);
+        assert!(!status(true, AssetMode::Reforged).ready);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(status(true, vanilla).title, "No game found");
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_is_disabled_while_there_is_nothing_to_start() {
+        let mut app = App::new();
+        app.insert_resource(Time::<Real>::default())
+            .insert_resource(Launcher::test_source("/nonexistent".into(), true))
+            .init_resource::<Readiness>()
+            .add_systems(Update, look_for_game);
+        let play = app.world_mut().spawn(Pick::Menu).id();
+        let stage = app.world_mut().spawn(Pick::Stage).id();
+        app.update();
+        assert!(app.world().get::<InteractionDisabled>(play).is_some());
+        assert!(app.world().get::<InteractionDisabled>(stage).is_none());
+    }
+
+    #[test]
+    fn a_hidden_launcher_gives_up_keyboard_focus() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::input_focus::{FocusCause, InputFocus};
+        let mut world = World::new();
+        world.init_resource::<crate::intro::Intro>();
+        world.init_resource::<InputFocus>();
+        world.spawn((LauncherPanel, Visibility::Visible));
+        let play = world.spawn(LauncherControl).id();
+        let other = world.spawn_empty().id();
+        let focus = |world: &mut World, entity| {
+            world
+                .resource_mut::<InputFocus>()
+                .set(entity, FocusCause::Navigated);
+            world.run_system_once(show_menu_or_launcher).unwrap();
+            world.resource::<InputFocus>().get()
+        };
+        assert_eq!(focus(&mut world, play), Some(play));
+        // Enter would press Play again behind the cinematic.
+        world
+            .resource_mut::<crate::intro::Intro>()
+            .request_with_install(true, None);
+        assert_eq!(focus(&mut world, play), None);
+        assert_eq!(focus(&mut world, other), Some(other));
     }
 
     #[test]
@@ -4815,6 +5050,19 @@ mod tests {
             .set(entity, bevy::input_focus::FocusCause::Navigated);
         world.run_system_once(colour_picks).unwrap();
         assert!(world.get::<Skin>(entity).unwrap().focused);
+        for disabled in [true, false] {
+            if disabled {
+                world.entity_mut(entity).insert(InteractionDisabled);
+            } else {
+                world.entity_mut(entity).remove::<InteractionDisabled>();
+            }
+            world.run_system_once(colour_picks).unwrap();
+            let tab = world
+                .get::<bevy::input_focus::tab_navigation::TabIndex>(entity)
+                .unwrap();
+            assert_eq!(tab.0 < 0, disabled);
+            assert_eq!(world.get::<Skin>(entity).unwrap().focused, !disabled);
+        }
         assert_eq!(*world.get::<Node>(entity).unwrap(), node);
     }
 
@@ -4871,6 +5119,26 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_focus_clears_the_fixed_tabs_at_any_scale() {
+        for scale in [1.0, 2.0] {
+            for height in [20.0, 40.0] {
+                let (mut app, panel, _) = launcher_focus_fixture(scale, None, 15.0);
+                app.world_mut().spawn((
+                    plate::TabBar,
+                    ComputedNode {
+                        size: Vec2::new(100.0, height) * scale,
+                        ..default()
+                    },
+                    UiGlobalTransform::from_translation(Vec2::new(50.0, height * 0.5) * scale),
+                ));
+                app.update();
+                let scroll = app.world().get::<ScrollPosition>(panel).unwrap();
+                assert_eq!(scroll.0.y, 50.0 + 10.0 - height);
+            }
+        }
+    }
+
+    #[test]
     fn other_launcher_controls_keep_nearest_edge_scrolling() {
         for pick in [None, Some(Pick::Menu), Some(Pick::Stage)] {
             for scale in [1.0, 2.0] {
@@ -4922,11 +5190,6 @@ mod tests {
             ("text on stone", TEXT, stone),
             ("dim label on stone", TEXT_DIM, stone),
             ("warning on stone", WARN, stone),
-            (
-                "disabled label on stone",
-                DISABLED_FG,
-                Color::srgb(0.12, 0.12, 0.12),
-            ),
             ("selected label on enamel", TEXT, enamel),
             ("play label on gold", INK, gold),
         ] {
@@ -4936,14 +5199,6 @@ mod tests {
                 "{what}: contrast {r:.2} is too low to read (minimum 4.5)"
             );
         }
-    }
-
-    #[test]
-    fn the_download_control_is_disabled_not_merely_dim() {
-        // It is inert both visually (greyed) and functionally (the click
-        // handler drops it), so a stray pointer event cannot fire it.
-        let l = Launcher::default();
-        assert!(l.log.is_empty(), "a fresh launcher has nothing logged");
     }
 
     #[test]

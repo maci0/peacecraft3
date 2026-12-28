@@ -1,10 +1,15 @@
-//! The launcher's controls: a forged plate on chains, with one page for each tab.
+//! The launcher's controls: a forged shield on chains, with one page for each tab.
+//!
+//! Its point is the Play control. Choosing The Frozen Throne freezes it over,
+//! and Play hauls it up out of the way before the game starts.
 
 use super::*;
+use crate::button_actions::ButtonActions;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use bevy::text::FontWeight;
 use bevy::ui::{IgnoreScroll, UiTransform, Val2};
+use bevy::ui_widgets::{ControlOrientation, Scrollbar, ScrollbarThumb};
 
 /// Seconds for a control to ease into a new state.
 const EASE_SECONDS: f32 = 0.14;
@@ -13,17 +18,46 @@ const DROP_REM: f32 = 34.0;
 const PAGE_DROP_REM: f32 = 5.0;
 /// After this long the plate's swing is below a pixel and stops.
 const DROP_SECONDS: f32 = 1.6;
+/// How far and how long the chains haul the plate up when Play is pressed.
+const HOIST_REM: f32 = 62.0;
+const HOIST_SECONDS: f32 = 0.55;
+/// Baseline logical pixels per rem for the app outside the launcher.
+pub(super) const BASE_REM: f32 = 16.0;
+/// Smallest rem that keeps the launcher's text readable in a short window.
+const SMALLEST_REM: f32 = 13.0;
+/// The Play page needs this many rem of height, and the landscape beside it
+/// this many of width.
+const FULL_REM: Vec2 = Vec2::new(84.0, 47.0);
+/// Every page is this wide, so changing tabs does not resize the plate.
+const PAGE_REM: f32 = 33.0;
+/// Room around the plate for the snow on top and the icicles below;
+/// launcher_forge.wesl measures from the same margins.
+const FROST_REM: UiRect = UiRect {
+    left: Val::Rem(-0.5),
+    right: Val::Rem(-0.5),
+    top: Val::Rem(1.0),
+    bottom: Val::Rem(-3.5),
+};
 
 /// A surface drawn by launcher_forge.wesl; the order is shared with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Plate,
     Bar,
+    /// The point of the shield, as the Play control and as plain trim.
     Gold,
+    Point,
     Stone,
     Well,
     Tab,
     Chain,
+    /// The line beside a heading, and the scrollbar's thumb.
+    Rule,
+    /// Snow, rime and icicles over the whole plate.
+    Frost,
+    /// One line of a list. Last, since the browser build has no lists.
+    #[cfg(not(target_arch = "wasm32"))]
+    Row,
 }
 
 /// What a surface shows. `dress` eases its material towards this.
@@ -49,10 +83,13 @@ impl Skin {
         }
     }
 
-    fn state(self) -> Vec4 {
+    fn state(self, mood: f32) -> Vec4 {
         Vec4::new(
             f32::from(u8::from(self.hovered)),
-            f32::from(u8::from(self.selected)),
+            match self.kind {
+                Kind::Gold | Kind::Frost => mood,
+                _ => f32::from(u8::from(self.selected)),
+            },
             f32::from(u8::from(self.pressed)),
             f32::from(u8::from(self.focused)),
         )
@@ -103,14 +140,37 @@ impl Page {
     }
 }
 
-#[derive(Component)]
-pub(super) struct PageBody(Page);
+/// Shown on one page, or on every page but it.
+#[derive(Component, Clone, Copy)]
+pub(super) enum PageBody {
+    On(Page),
+    Off(Page),
+}
 
-/// The hanging part, and the seconds since it was let go.
+impl PageBody {
+    fn shown(self, page: Page) -> bool {
+        match self {
+            Self::On(own) => own == page,
+            Self::Off(other) => other != page,
+        }
+    }
+}
+
 #[derive(Component)]
-pub(super) struct Hanging {
-    from: f32,
-    age: f32,
+pub(super) struct TabBar;
+
+/// How the plate hangs, and the seconds since it started to.
+#[derive(Component, Debug, PartialEq)]
+pub(super) enum Hanging {
+    Falling {
+        from: f32,
+        age: f32,
+    },
+    /// On its way up; `play` is the control to act on once it is gone.
+    Rising {
+        play: Entity,
+        age: f32,
+    },
 }
 
 pub(super) fn install(app: &mut App) {
@@ -119,12 +179,45 @@ pub(super) fn install(app: &mut App) {
         .init_resource::<Page>()
         .add_systems(
             Update,
-            (turn_page, swing, dress)
-                .chain()
-                .after(super::colour_picks)
-                .after(super::apply_clicks)
-                .run_if(super::launcher_is_shown),
+            (
+                hoist.run_if(super::launcher_is_shown).before(LauncherInput),
+                (
+                    fit,
+                    (turn_page, swing, dress, show_scrollbar)
+                        .chain()
+                        .run_if(super::launcher_is_shown),
+                )
+                    .chain()
+                    .after(super::show_menu_or_launcher),
+            ),
         );
+}
+
+/// Pixels in one rem for a window of this logical size, so the whole Play page
+/// stays in view and the plate keeps its share of a large screen.
+fn plate_rem(width: f32, height: f32) -> f32 {
+    (width / FULL_REM.x)
+        .max(BASE_REM)
+        .min(height / FULL_REM.y)
+        .round()
+        .clamp(SMALLEST_REM, BASE_REM * 3.0)
+}
+
+fn fit(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    panels: Query<&Visibility, With<LauncherPanel>>,
+    mut rem: ResMut<bevy::text::RemSize>,
+) {
+    // RemSize is shared. Restore it before layout on the very frame that
+    // hands the screen to the intro, original menu or campaign.
+    let size = if super::launcher_is_shown(panels)
+        && let Ok(window) = windows.single()
+    {
+        plate_rem(window.width(), window.height())
+    } else {
+        BASE_REM
+    };
+    rem.set_if_neq(bevy::text::RemSize(size));
 }
 
 /// Vertical offset, in rem, of a plate that fell `from` rem and swings to rest.
@@ -133,6 +226,53 @@ fn hang(from: f32, age: f32) -> f32 {
         return 0.0;
     }
     -from * (-5.2 * age).exp() * (6.5 * age).cos()
+}
+
+/// Vertical offset, in rem, of a plate being hauled up: the chains give once,
+/// then take it away.
+fn lift(age: f32) -> f32 {
+    let t = (age / HOIST_SECONDS).clamp(0.0, 1.0);
+    0.9 * (std::f32::consts::TAU * t).sin() * (1.0 - t) - HOIST_REM * t * t * t
+}
+
+/// Holds a press of Play back until the plate has left the screen.
+fn hoist(
+    time: Res<Time<Real>>,
+    motion: Res<ambience::Motion>,
+    picks: Query<&Pick>,
+    mut plates: Query<&mut Hanging>,
+    mut actions: ResMut<ButtonActions>,
+) {
+    let Ok(mut hanging) = plates.single_mut() else {
+        return;
+    };
+    match &mut *hanging {
+        Hanging::Falling { .. } => {
+            let play = actions
+                .entities
+                .iter()
+                .copied()
+                .find(|entity| picks.get(*entity).is_ok_and(|pick| *pick == Pick::Menu));
+            if motion.0
+                && let Some(play) = play
+            {
+                actions.entities.clear();
+                *hanging = Hanging::Rising { play, age: 0.0 };
+            }
+        }
+        Hanging::Rising { play, age } => {
+            *age += time.delta_secs().min(0.05);
+            actions.entities.clear();
+            if *age >= HOIST_SECONDS {
+                actions.entities.push(*play);
+                // Ready to fall back in if the launcher stays or returns.
+                *hanging = Hanging::Falling {
+                    from: DROP_REM,
+                    age: 0.0,
+                };
+            }
+        }
+    }
 }
 
 pub(super) fn turn_page(
@@ -145,7 +285,7 @@ pub(super) fn turn_page(
         return;
     }
     for (body, mut node, mut visibility) in &mut bodies {
-        let shown = body.0 == *page;
+        let shown = body.shown(*page);
         node.display = if shown { Display::Flex } else { Display::None };
         // Tab navigation skips invisible controls, not undisplayed ones.
         visibility.set_if_neq(if shown {
@@ -158,7 +298,7 @@ pub(super) fn turn_page(
         return;
     }
     for mut hanging in &mut hanging {
-        *hanging = Hanging {
+        *hanging = Hanging::Falling {
             from: PAGE_DROP_REM,
             age: 0.0,
         };
@@ -174,12 +314,14 @@ fn swing(
     mut hanging: Query<(&mut Hanging, &mut UiTransform)>,
 ) {
     for (mut hanging, mut transform) in &mut hanging {
-        let offset = if motion.0 {
+        let offset = match &mut *hanging {
             // A long first frame must not skip the fall.
-            hanging.age += time.delta_secs().min(0.05);
-            hang(hanging.from, hanging.age)
-        } else {
-            0.0
+            Hanging::Falling { from, age } if motion.0 => {
+                *age += time.delta_secs().min(0.05);
+                hang(*from, *age)
+            }
+            Hanging::Falling { .. } => 0.0,
+            Hanging::Rising { age, .. } => lift(*age),
         };
         let translation = Val2::new(Val::ZERO, Val::Rem(offset));
         if transform.translation != translation {
@@ -193,17 +335,35 @@ type DressData = (
     &'static Skin,
     &'static ComputedNode,
     Option<&'static MaterialNode<ForgeMaterial>>,
+    Option<&'static mut UiTransform>,
 );
+
+/// Shows the scroll position only while a page is longer than the window.
+fn show_scrollbar(
+    panels: Query<&ComputedNode, With<LauncherPanel>>,
+    mut bars: Query<(&Scrollbar, &mut Visibility)>,
+) {
+    for (bar, mut visibility) in &mut bars {
+        if let Ok(panel) = panels.get(bar.target) {
+            visibility.set_if_neq(if panel.content_size().y > panel.size().y + 1.0 {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+    }
+}
 
 fn dress(
     mut commands: Commands,
     time: Res<Time<Real>>,
-    motion: Res<ambience::Motion>,
+    look: (Res<ambience::Motion>, Res<ambience::Mood>),
     rem: Res<bevy::text::RemSize>,
-    skins: Query<DressData>,
+    mut skins: Query<DressData>,
     mut materials: ResMut<Assets<ForgeMaterial>>,
 ) {
-    for (entity, skin, node, material) in &skins {
+    let (motion, mood) = look;
+    for (entity, skin, node, material, transform) in &mut skins {
         let scale = node.inverse_scale_factor();
         if scale <= 0.0 {
             continue;
@@ -214,7 +374,7 @@ fn dress(
             f32::from(u8::from(motion.0)),
             f32::from(u8::from(skin.disabled)),
         );
-        let target = skin.state();
+        let target = skin.state(mood.0);
         let Some(material) = material else {
             commands
                 .entity(entity)
@@ -233,6 +393,15 @@ fn dress(
             1.0
         });
         let state = current.state + (target - current.state).clamp(-limit, limit);
+        // Play is a moving part: it slides up into the plate while held.
+        if skin.kind == Kind::Gold
+            && let Some(mut transform) = transform
+        {
+            transform.set_if_neq(UiTransform::from_translation(Val2::new(
+                Val::ZERO,
+                Val::Rem(-0.22 * state.z),
+            )));
+        }
         // Writing a material uploads it again, so leave settled ones alone.
         if (current.surface, current.state) != (surface, state)
             && let Some(mut material) = materials.get_mut(&material.0)
@@ -247,6 +416,11 @@ fn dress(
 
 fn display(text: impl Into<String>, size: f32, colour: Color) -> impl Bundle {
     styled(text, size, colour, Face::Display, FontWeight(600))
+}
+
+/// The name of a control.
+fn name(text: impl Into<String>, size: f32, colour: Color) -> impl Bundle {
+    styled(text, size, colour, Face::Text, FontWeight(600))
 }
 
 /// A strong line of running text.
@@ -288,6 +462,7 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
             ..default()
         },
         Skin::new(Kind::Bar),
+        TabBar,
         // Stays in place, above the chains, while the plate scrolls.
         IgnoreScroll(BVec2::TRUE),
         ZIndex(5),
@@ -301,7 +476,7 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
                 Pick::Page(*page),
                 Skin::new(Kind::Tab),
                 Node {
-                    min_width: Val::Rem(6.5),
+                    min_width: Val::Rem(7.0),
                     height: Val::Rem(4.0),
                     padding: UiRect::new(Val::Rem(1.0), Val::Rem(1.0), Val::ZERO, Val::Rem(0.75)),
                     justify_content: JustifyContent::Center,
@@ -310,9 +485,28 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
                 },
             ))
             .with_children(|tab| {
-                tab.spawn(display(page.name(), 25.0, TEXT));
+                tab.spawn(name(page.name(), 22.0, TEXT));
             });
         }
+    });
+    let panel = root.target_entity();
+    root.spawn((
+        Scrollbar::new(panel, ControlOrientation::Vertical, 48.0),
+        IgnoreScroll(BVec2::TRUE),
+        Skin::new(Kind::Well),
+        Visibility::Hidden,
+        ZIndex(4),
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Rem(0.4),
+            top: Val::Rem(4.6),
+            bottom: Val::Rem(0.6),
+            width: Val::Rem(0.75),
+            ..default()
+        },
+    ))
+    .with_children(|bar| {
+        bar.spawn((ScrollbarThumb::default(), Skin::new(Kind::Rule)));
     });
     root.spawn(Node {
         width: Val::Percent(100.0),
@@ -321,7 +515,7 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
             Val::Percent(4.0),
             Val::Percent(4.0),
             Val::ZERO,
-            Val::Rem(1.5),
+            Val::Rem(4.0),
         ),
         // Wrapped text reports the height of its narrowest measurement as overflow,
         // which would let the panel scroll far past the plate.
@@ -331,26 +525,44 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
     .with_children(|stage| {
         stage
             .spawn((
-                Hanging {
+                Hanging::Falling {
                     from: DROP_REM,
                     age: 0.0,
                 },
                 UiTransform::default(),
                 Node {
                     max_width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
                     padding: UiRect::top(Val::Rem(2.0)),
                     ..default()
                 },
             ))
             .with_children(|hanging| {
-                for side in [UiRect::left(Val::Rem(4.0)), UiRect::right(Val::Rem(4.0))] {
-                    let left = side.left != Val::ZERO;
+                hanging.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Rem(0.5),
+                        right: Val::Rem(0.5),
+                        top: Val::Rem(3.0),
+                        bottom: Val::Rem(2.0),
+                        ..default()
+                    },
+                    BoxShadow::new(
+                        Color::BLACK.with_alpha(0.8),
+                        Val::ZERO,
+                        Val::Rem(1.0),
+                        Val::Rem(0.2),
+                        Val::Rem(2.0),
+                    ),
+                ));
+                for left in [true, false] {
+                    let edge = |on: bool| if on { Val::Rem(4.0) } else { Val::Auto };
                     hanging.spawn((
                         Skin::new(Kind::Chain),
                         Node {
                             position_type: PositionType::Absolute,
-                            left: if left { side.left } else { Val::Auto },
-                            right: if left { Val::Auto } else { side.right },
+                            left: edge(left),
+                            right: edge(!left),
                             // Reaches above the bar, so no end shows while the plate swings.
                             top: Val::Rem(-6.0),
                             width: Val::Rem(1.5),
@@ -364,34 +576,104 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
                         Skin::new(Kind::Plate),
                         Node {
                             max_width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Rem(2.25), Val::Rem(1.9)),
+                            padding: UiRect::new(
+                                Val::Rem(2.25),
+                                Val::Rem(2.25),
+                                Val::Rem(1.9),
+                                Val::Rem(1.6),
+                            ),
                             ..default()
                         },
                     ))
                     .with_children(|plate| {
-                        body(plate, Page::Play, 29.0, |c| play(c, logo));
+                        body(plate, Page::Play, |c| play(c, logo));
                         #[cfg(not(target_arch = "wasm32"))]
-                        body(plate, Page::Campaign, 42.0, campaign);
-                        body(plate, Page::Settings, 42.0, |c| settings(c, launcher));
-                        body(plate, Page::Files, 42.0, |c| files(c, launcher));
+                        body(plate, Page::Campaign, campaign);
+                        body(plate, Page::Settings, |c| settings(c, launcher));
+                        body(plate, Page::Files, |c| files(c, launcher));
                     });
+                point(hanging);
+                hanging.spawn((
+                    Skin::new(Kind::Frost),
+                    Pickable::IGNORE,
+                    ZIndex(2),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: FROST_REM.left,
+                        right: FROST_REM.right,
+                        top: FROST_REM.top,
+                        bottom: FROST_REM.bottom,
+                        ..default()
+                    },
+                ));
             });
     });
+}
+
+/// The point of the shield: the Play control on its page, plain trim on the others.
+fn point(hanging: &mut ChildSpawnerCommands) {
+    hanging
+        .spawn((
+            Button,
+            Hovered::default(),
+            LauncherControl,
+            Pick::Menu,
+            PageBody::On(Page::Play),
+            Visibility::Hidden,
+            Skin::new(Kind::Gold),
+            UiTransform::default(),
+            Node {
+                display: Display::None,
+                width: Val::Percent(100.0),
+                height: Val::Rem(10.0),
+                flex_shrink: 0.0,
+                // Centres the word above the point rather than in the rectangle.
+                padding: UiRect::bottom(Val::Rem(2.0)),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|button| {
+            button.spawn((
+                styled("Play", 84.0, INK, Face::Display, FontWeight(800)),
+                // The face reserves far more height than its letters use.
+                bevy::text::LineHeight::RelativeToFont(0.95),
+                // The lit lower lip of letters struck into the metal.
+                TextShadow {
+                    offset: Vec2::new(0.0, 1.5),
+                    color: Color::srgba(1.0, 0.9, 0.62, 0.6),
+                },
+            ));
+            button.spawn(label("Main menu", INK));
+        });
+    hanging.spawn((
+        PageBody::Off(Page::Play),
+        Visibility::Hidden,
+        Skin::new(Kind::Point),
+        Node {
+            display: Display::None,
+            width: Val::Percent(100.0),
+            height: Val::Rem(3.6),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    ));
 }
 
 fn body(
     plate: &mut ChildSpawnerCommands,
     page: Page,
-    width: f32,
     fill: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     plate
         .spawn((
-            PageBody(page),
+            PageBody::On(page),
             Visibility::Hidden,
             Node {
                 display: Display::None,
-                width: Val::Rem(width),
+                width: Val::Rem(PAGE_REM),
                 max_width: Val::Percent(100.0),
                 flex_shrink: 1.0,
                 ..column(1.1)
@@ -407,18 +689,18 @@ fn play(c: &mut ChildSpawnerCommands, logo: impl Bundle) {
         c.spawn((tint("", 17.0, TEXT_DIM), Readout::Status));
     });
     c.spawn(row(0.6)).with_children(|c| {
-        for (addon, name) in [
+        for (addon, title) in [
             (Addon::Roc, "Reign of Chaos"),
             (Addon::Tft, "The Frozen Throne"),
         ] {
-            choice(c, Pick::Addon(addon), name, None, 12.0);
+            choice(c, Pick::Addon(addon), title, None, 12.0);
         }
     });
     c.spawn(row(1.0)).with_children(|c| {
-        for (name, readout) in [
+        for (what, readout) in [
             ("Art", Readout::Art),
-            ("Behaviour", Readout::Behaviour),
-            ("Resolution scale", Readout::Scale),
+            ("Rules", Readout::Behaviour),
+            ("Resolution", Readout::Scale),
         ] {
             c.spawn(Node {
                 flex_direction: FlexDirection::Column,
@@ -427,54 +709,29 @@ fn play(c: &mut ChildSpawnerCommands, logo: impl Bundle) {
                 ..default()
             })
             .with_children(|c| {
-                c.spawn(tint(name, 15.0, TEXT_DIM));
-                c.spawn((display("", 22.0, TEXT), readout));
+                c.spawn(tint(what, 16.0, TEXT_DIM));
+                c.spawn((name("", 22.0, TEXT), readout));
             });
         }
-    });
-    c.spawn((
-        Button,
-        Hovered::default(),
-        LauncherControl,
-        Pick::Menu,
-        Skin::new(Kind::Gold),
-        Node {
-            width: Val::Percent(100.0),
-            min_height: Val::Rem(8.0),
-            flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column,
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-    ))
-    .with_children(|button| {
-        button.spawn((
-            styled("Play", 80.0, INK, Face::Display, FontWeight(800)),
-            // The face reserves far more height than its letters use.
-            bevy::text::LineHeight::RelativeToFont(0.95),
-        ));
-        button.spawn(label("Main menu", INK));
     });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn campaign(c: &mut ChildSpawnerCommands) {
     c.spawn(display("Choose a chapter", 34.0, TEXT));
-    c.spawn((column(0.45), crate::native_campaign::ChapterList));
+    c.spawn((column(0.0), crate::native_campaign::ChapterList));
 }
 
 fn settings(c: &mut ChildSpawnerCommands, launcher: &Launcher) {
-    c.spawn(display("Game settings", 34.0, TEXT));
-    axis(
-        c,
-        "Build",
-        &[(
-            Pick::Build(pcx_mpq::Version::V1_29),
-            "1.29b",
-            "The classic target release.",
-        )],
-    );
+    c.spawn(Node {
+        justify_content: JustifyContent::SpaceBetween,
+        align_items: AlignItems::Center,
+        ..row(0.5)
+    })
+    .with_children(|c| {
+        c.spawn(display("Game settings", 34.0, TEXT));
+        c.spawn(label(format!("Build {}", launcher.mode.build), TEXT_DIM));
+    });
     axis(
         c,
         "Art",
@@ -482,54 +739,74 @@ fn settings(c: &mut ChildSpawnerCommands, launcher: &Launcher) {
             (
                 Pick::Assets(AssetMode::Vanilla),
                 "Vanilla",
-                "Classic art exactly as shipped.",
+                "Original models and textures.",
             ),
             (
                 Pick::Assets(AssetMode::VanillaReforgedHd),
                 "Classic + HD",
-                "Classic models, Reforged HD textures where they exist.",
+                "Classic models with HD textures where available.",
             ),
             (
                 Pick::Assets(AssetMode::Reforged),
                 "Reforged",
-                "Reforged art throughout. Needs CASC staging, unimplemented.",
+                "Not supported yet. Play needs one of the others.",
             ),
         ],
     );
     axis(
         c,
-        "Behaviour",
+        "Rules",
         &[
             (
                 Pick::Behaviour(Behaviour::Vanilla),
                 "Vanilla",
-                "The classic game's behaviour, bugs included. The baseline.",
+                "Classic rules, bugs included.",
             ),
             (
                 Pick::Behaviour(Behaviour::Reforged),
                 "Reforged",
-                "Reforged's changed behaviour wholesale. An opt-in difference.",
+                "Use Reforged behaviour throughout.",
             ),
             (
                 Pick::Behaviour(Behaviour::ReforgedFixes),
                 "Fixes",
-                "Selective Reforged fixes. No fix is adopted yet, so nothing changes.",
+                "Same as Vanilla until fixes are added.",
             ),
         ],
     );
-    axis(
-        c,
-        "Resolution scale",
-        &[
-            (Pick::RenderScale(1), "1×", "Native rendering"),
-            (Pick::RenderScale(2), "2×", "4× as many pixels"),
-            (Pick::RenderScale(3), "3×", "9× as many pixels"),
-            (Pick::RenderScale(4), "4×", "16× as many pixels"),
-        ],
-    );
-    c.spawn((tint(RENDER_SCALE_NOTE, 16.0, TEXT_DIM), RenderStatus));
+    c.spawn(column(0.35)).with_children(|c| {
+        c.spawn(label("Resolution", TEXT));
+        c.spawn(row(0.5)).with_children(|c| {
+            // Wrap in pairs before falling back to a single column.
+            for pair in [[1, 2], [3, 4]] {
+                c.spawn(Node {
+                    flex_basis: Val::Rem(18.0),
+                    flex_grow: 1.0,
+                    max_width: Val::Percent(100.0),
+                    ..row(0.5)
+                })
+                .with_children(|c| {
+                    for factor in pair {
+                        let detail = if factor == 1 {
+                            "Native".to_owned()
+                        } else {
+                            format!("{}× the pixels", factor * factor)
+                        };
+                        choice(
+                            c,
+                            Pick::RenderScale(factor),
+                            &format!("{factor}×"),
+                            Some(&detail),
+                            7.0,
+                        );
+                    }
+                });
+            }
+        });
+        c.spawn((tint(RENDER_SCALE_NOTE, 16.0, TEXT_DIM), RenderStatus));
+    });
     c.spawn(row(0.5)).with_children(|c| {
-        c.spawn(tint("Selected build", 16.0, TEXT_DIM));
+        c.spawn(tint("Configuration", 16.0, TEXT_DIM));
         c.spawn((tint(launcher.mode.id(), 16.0, TEXT), Readout::Mode));
     });
 }
@@ -542,6 +819,12 @@ fn files(c: &mut ChildSpawnerCommands, launcher: &Launcher) {
             TEXT,
         ));
         well(c, launcher.source.clone(), Readout::Source);
+        #[cfg(not(target_arch = "wasm32"))]
+        c.spawn(tint(
+            "Set PEACECRAFT3_INSTALL before starting to use another one.",
+            16.0,
+            TEXT_DIM,
+        ));
         c.spawn(row(0.4)).with_children(|c| {
             c.spawn(tint("Detected as", 16.0, TEXT_DIM));
             c.spawn((tint("", 16.0, WARN), Readout::Detected));
@@ -563,14 +846,14 @@ fn files(c: &mut ChildSpawnerCommands, launcher: &Launcher) {
                 Skin::new(Kind::Stone),
             ))
             .with_children(|button| {
-                button.spawn(display("Load selected map data", 20.0, TEXT));
+                button.spawn(name("Load selected map data", 20.0, TEXT));
             });
         });
     });
     c.spawn(column(0.5)).with_children(|c| {
         c.spawn(label("Stage", TEXT));
         c.spawn(tint(
-            "Prepare and verify your selected game assets. Update checks are not available yet.",
+            "Prepare and verify your selected game assets.",
             16.0,
             TEXT_DIM,
         ));
@@ -584,18 +867,7 @@ fn files(c: &mut ChildSpawnerCommands, launcher: &Launcher) {
                 Skin::new(Kind::Stone),
             ))
             .with_children(|button| {
-                button.spawn(display("Stage assets", 20.0, TEXT));
-            });
-            c.spawn((
-                action_node(),
-                Button,
-                InteractionDisabled,
-                LauncherControl,
-                Pick::Download,
-                Skin::new(Kind::Stone),
-            ))
-            .with_children(|button| {
-                button.spawn(display("No update check", 20.0, DISABLED_FG));
+                button.spawn(name("Stage assets", 20.0, TEXT));
             });
         });
     });
@@ -644,14 +916,14 @@ fn axis(c: &mut ChildSpawnerCommands, title: &str, options: &[(Pick, &str, &str)
     c.spawn(column(0.35)).with_children(|c| {
         c.spawn(label(title, TEXT));
         c.spawn(row(0.5)).with_children(|c| {
-            for (pick, name, what) in options {
-                choice(c, *pick, name, Some(what), 7.0);
+            for (pick, title, what) in options {
+                choice(c, *pick, title, Some(what), 10.0);
             }
         });
     });
 }
 
-fn choice(c: &mut ChildSpawnerCommands, pick: Pick, name: &str, what: Option<&str>, basis: f32) {
+fn choice(c: &mut ChildSpawnerCommands, pick: Pick, title: &str, what: Option<&str>, basis: f32) {
     c.spawn((
         Button,
         Hovered::default(),
@@ -680,22 +952,22 @@ fn choice(c: &mut ChildSpawnerCommands, pick: Pick, name: &str, what: Option<&st
         },
     ))
     .with_children(|c| {
-        c.spawn(display(name, 22.0, TEXT));
+        c.spawn(name(title, 22.0, TEXT));
         if let Some(what) = what {
-            c.spawn(tint(what, 15.0, TEXT));
+            c.spawn(tint(what, 16.0, TEXT));
         }
     });
 }
 
 /// One chapter: its number or title above its name.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn chapter_row(header: &str, name: &str) -> (impl Bundle, impl Bundle, impl Bundle) {
+pub(crate) fn chapter_row(header: &str, title: &str) -> (impl Bundle, impl Bundle, impl Bundle) {
     (
         (
             Button,
             Hovered::default(),
             LauncherControl,
-            Skin::new(Kind::Stone),
+            Skin::new(Kind::Row),
             Node {
                 width: Val::Percent(100.0),
                 min_height: Val::Rem(2.75),
@@ -703,7 +975,7 @@ pub(crate) fn chapter_row(header: &str, name: &str) -> (impl Bundle, impl Bundle
                 flex_wrap: FlexWrap::Wrap,
                 align_items: AlignItems::Center,
                 column_gap: Val::Rem(0.75),
-                padding: UiRect::axes(Val::Rem(1.0), Val::Rem(0.35)),
+                padding: UiRect::new(Val::Rem(1.6), Val::Rem(1.0), Val::Rem(0.35), Val::Rem(0.35)),
                 ..default()
             },
         ),
@@ -714,25 +986,75 @@ pub(crate) fn chapter_row(header: &str, name: &str) -> (impl Bundle, impl Bundle
                 ..default()
             },
         ),
-        display(name, 20.0, TEXT),
+        name(title, 20.0, TEXT),
     )
 }
 
 /// The heading above the chapters of one campaign.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn campaign_heading(name: &str) -> impl Bundle {
+pub(crate) fn campaign_heading(title: &str) -> impl Bundle {
     (
-        display(name, 25.0, TEXT),
         Node {
-            margin: UiRect::top(Val::Rem(0.6)),
-            ..default()
+            align_items: AlignItems::Center,
+            margin: UiRect::top(Val::Rem(0.8)),
+            ..row(0.9)
         },
+        children![
+            display(title, 26.0, TEXT),
+            (
+                Skin::new(Kind::Rule),
+                Node {
+                    flex_grow: 1.0,
+                    flex_basis: Val::Rem(4.0),
+                    height: Val::Rem(0.8),
+                    ..default()
+                },
+            ),
+        ],
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plate_scales_with_both_logical_window_dimensions() {
+        assert_eq!(plate_rem(640.0, 800.0), BASE_REM);
+        assert_eq!(plate_rem(880.0, 860.0), BASE_REM);
+        assert_eq!(plate_rem(1280.0, 1600.0), BASE_REM);
+        assert_eq!(plate_rem(1920.0, 1080.0), 23.0);
+        assert_eq!(plate_rem(3840.0, 2160.0), 46.0);
+        // A short window shrinks the launcher instead of cutting off Play.
+        assert_eq!(plate_rem(1152.0, 648.0), 14.0);
+        assert_eq!(plate_rem(1920.0, 300.0), SMALLEST_REM);
+    }
+
+    #[test]
+    fn the_launcher_restores_the_root_size_when_hidden() {
+        use bevy::text::RemSize;
+        use bevy::window::{PrimaryWindow, WindowResolution};
+
+        let mut app = App::new();
+        app.insert_resource(RemSize(BASE_REM))
+            .add_systems(Update, fit);
+        app.world_mut().spawn((
+            PrimaryWindow,
+            Window {
+                resolution: WindowResolution::new(3840, 2160).with_scale_factor_override(2.0),
+                ..default()
+            },
+        ));
+        let panel = app
+            .world_mut()
+            .spawn((LauncherPanel, Visibility::Visible))
+            .id();
+        app.update();
+        assert_eq!(app.world().resource::<RemSize>().0, 23.0);
+        app.world_mut().entity_mut(panel).insert(Visibility::Hidden);
+        app.update();
+        assert_eq!(app.world().resource::<RemSize>().0, BASE_REM);
+    }
 
     #[test]
     fn the_plate_falls_from_above_and_comes_to_rest() {
@@ -744,14 +1066,83 @@ mod tests {
     }
 
     #[test]
+    fn play_starts_the_game_once_after_the_plate_has_left() {
+        let mut app = App::new();
+        app.insert_resource(ambience::Motion(true))
+            .insert_resource(Time::<Real>::default())
+            .init_resource::<ButtonActions>()
+            .add_systems(Update, hoist);
+        let play = app.world_mut().spawn(Pick::Menu).id();
+        let plate = app
+            .world_mut()
+            .spawn(Hanging::Falling {
+                from: DROP_REM,
+                age: DROP_SECONDS,
+            })
+            .id();
+        let mut started = 0;
+        let frames = (HOIST_SECONDS / 0.05).ceil() as usize + 4;
+        for frame in 0..frames {
+            // An impatient second press while it rises must not count.
+            if frame < 4 {
+                app.world_mut().resource_mut::<ButtonActions>().entities = vec![play];
+            }
+            app.world_mut()
+                .resource_mut::<Time<Real>>()
+                .advance_by(std::time::Duration::from_millis(50));
+            app.update();
+            let mut actions = app.world_mut().resource_mut::<ButtonActions>();
+            let passed = std::mem::take(&mut actions.entities);
+            if !passed.is_empty() {
+                assert_eq!(passed, [play]);
+                started += 1;
+                // Whatever keeps the launcher on screen gets its plate back.
+                assert_eq!(
+                    app.world().get::<Hanging>(plate),
+                    Some(&Hanging::Falling {
+                        from: DROP_REM,
+                        age: 0.0
+                    })
+                );
+            }
+        }
+        assert_eq!(started, 1);
+        assert_eq!(lift(0.0), 0.0);
+        assert!(lift(HOIST_SECONDS * 0.15) > 0.0, "the chains give first");
+        assert!(lift(HOIST_SECONDS) <= -FULL_REM.y, "it clears the window");
+    }
+
+    #[test]
+    fn reduced_motion_starts_the_game_at_once() {
+        let mut app = App::new();
+        app.insert_resource(ambience::Motion(false))
+            .insert_resource(Time::<Real>::default())
+            .init_resource::<ButtonActions>()
+            .add_systems(Update, hoist);
+        let play = app.world_mut().spawn(Pick::Menu).id();
+        app.world_mut().spawn(Hanging::Falling {
+            from: DROP_REM,
+            age: 0.0,
+        });
+        app.world_mut().resource_mut::<ButtonActions>().entities = vec![play];
+        app.update();
+        assert_eq!(app.world().resource::<ButtonActions>().entities, [play]);
+    }
+
+    #[test]
     fn a_tab_shows_only_its_page() {
         let mut app = App::new();
         app.insert_resource(Page::Play)
             .add_systems(Update, turn_page);
         for page in Page::ALL {
             app.world_mut()
-                .spawn((PageBody(*page), Node::default(), Visibility::Hidden));
+                .spawn((PageBody::On(*page), Node::default(), Visibility::Hidden));
         }
+        app.world_mut().spawn((
+            PageBody::Off(Page::Play),
+            Node::default(),
+            Visibility::Hidden,
+        ));
         for page in Page::ALL {
             *app.world_mut().resource_mut::<Page>() = *page;
             app.update();
@@ -759,8 +1150,12 @@ mod tests {
             for (body, node, visibility) in
                 world.query::<(&PageBody, &Node, &Visibility)>().iter(world)
             {
-                assert_eq!(node.display == Display::Flex, body.0 == *page);
-                assert_eq!(*visibility == Visibility::Inherited, body.0 == *page);
+                let shown = match body {
+                    PageBody::On(own) => own == page,
+                    PageBody::Off(_) => *page != Page::Play,
+                };
+                assert_eq!(node.display == Display::Flex, shown);
+                assert_eq!(*visibility == Visibility::Inherited, shown);
             }
         }
     }

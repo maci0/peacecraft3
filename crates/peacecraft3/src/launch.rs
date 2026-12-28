@@ -404,6 +404,29 @@ pub(crate) fn pick_product(root: &Path, mode: &GameMode) -> Result<PathBuf, Erro
         .ok_or_else(|| Error::Stage("no matching Warcraft III product".into()))
 }
 
+/// Whether `dir` holds readable archives for `addon`.
+///
+/// The expansion layers its own archive over the base game's, so it needs both.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn holds_edition(dir: &Path, addon: Addon) -> bool {
+    let needed: &[&str] = match addon {
+        Addon::Roc => &["war3.mpq"],
+        Addon::Tft => &["war3.mpq", "war3x.mpq"],
+    };
+    let Ok(listing) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    // `MpqSet::open_named` would answer a missing name with another archive.
+    let files: Vec<PathBuf> = listing.flatten().map(|entry| entry.path()).collect();
+    needed.iter().all(|name| {
+        files.iter().any(|path| {
+            path.file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case(name))
+                && pcx_mpq::MpqArchive::open(path).is_ok()
+        })
+    })
+}
+
 /// Extracts a retail installer with `innoextract`, into a fresh subdirectory.
 ///
 /// **Not working for the sources on this machine**, and the reason is worth

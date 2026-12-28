@@ -7,15 +7,17 @@ uses the `MIT OR Apache-2.0` license declared in the
 
 The launcher animates the landscape at runtime with the project shader
 `../src/launch_gui/launcher_sky.wesl`: warm light and embers for Reign of Chaos,
-cold light, snow and an aurora for The Frozen Throne. These moods are launcher
-decoration, not claims about the original game's appearance.
+cold light, snow and an aurora for The Frozen Throne. The shader also draws the
+keep on the right-hand hill, and the picture shifts with the pointer. These
+moods are launcher decoration, not claims about the original game's appearance.
 
 `launcher-logo.png` is derived from
 [the project logo](../../../docs/branding/peacecraft3-logo.png) by
 `tools/derive-brand-assets.py`.
 
-`../src/launch_gui/launcher_forge.wesl` draws the plate, buttons and chains
-procedurally; they have no image files.
+`../src/launch_gui/launcher_forge.wesl` draws the shield, its controls, the
+chains, and the snow and ice of The Frozen Throne procedurally; they have no
+image files.
 
 `GrenzeGotisch.ttf` sets launcher titles and control names, and `Grenze.ttf` its
 running text. Both are unmodified variable fonts from
