@@ -353,18 +353,8 @@ fn show(
     let Some(animation) = state.sky.state.as_ref().map(|sky| sky.animation.clone()) else {
         return;
     };
-    let sun = match sun(
-        state.sky.state.as_ref().expect("loaded sky"),
-        input.day_fraction,
-    ) {
-        Ok(sun) => Some(sun),
-        Err(error) => {
-            state.last_error = Some(format!("sky {script}: {error}"));
-            None
-        }
-    };
     let visual = Visual::Sky(&animation, eye);
-    if state
+    let spawned = if state
         .sky
         .state
         .as_ref()
@@ -389,27 +379,57 @@ fn show(
         );
         match result {
             Ok((actor, bytes, vertices)) => {
-                info!(
-                    script,
-                    geosets = actor.geosets.bound.len(),
-                    vertices,
-                    image_bytes = bytes,
-                    day_fraction = ?input.day_fraction,
-                    has_sun = sun.is_some(),
-                    ?eye,
-                    "Campaign sky dome spawned"
-                );
+                let geosets = actor.geosets.bound.len();
+                let has_lit = actor.lit.iter().any(|&lit| lit);
                 state.image_bytes += bytes;
                 state.vertices += vertices;
                 if let Some(sky) = state.sky.state.as_mut() {
                     sky.actor = Some(actor);
                 }
+                Some((geosets, vertices, bytes, has_lit))
             }
             Err(error) => {
                 fail(commands, state, script, error);
                 return;
             }
         }
+    } else {
+        None
+    };
+    let has_lit = state
+        .sky
+        .state
+        .as_ref()
+        .and_then(|sky| sky.actor.as_ref())
+        .is_some_and(|actor| actor.lit.iter().any(|&lit| lit));
+    // Authored unshaded skies (e.g. `BlizzardSky.mdx`, `sflags = 0xd1`) have no
+    // `LITE` chunk and do not consume a sky sun.
+    let sun = if has_lit {
+        match sun(
+            state.sky.state.as_ref().expect("loaded sky"),
+            input.day_fraction,
+        ) {
+            Ok(sun) => Some(sun),
+            Err(error) => {
+                state.last_error = Some(format!("sky {script}: {error}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some((geosets, vertices, image_bytes, has_lit)) = spawned {
+        info!(
+            script,
+            geosets,
+            vertices,
+            image_bytes,
+            day_fraction = ?input.day_fraction,
+            has_lit,
+            has_sun = sun.is_some(),
+            ?eye,
+            "Campaign sky dome spawned"
+        );
     }
     if let Some(actor) = state.sky.state.as_mut().and_then(|sky| sky.actor.as_mut())
         && let Err(error) = actor.update(
