@@ -1382,15 +1382,46 @@ fn spawn_campaign_button(
 /// `CampaignButtonTemplate` geometry; each item is rendered with the shared
 /// `GlueButton` renderer so its art and offsets come from source. See
 /// `docs/re-notes/menu-entry.md`.
-struct CampaignAssets<'a> {
-    fonts: &'a mut Assets<Font>,
-    images: &'a mut Assets<Image>,
+fn campaign_icon_backdrop(
+    skin: &crate::menu_skin::SkinTable,
+    key: &str,
+) -> Option<crate::glue_menu::Backdrop> {
+    let path =
+        crate::campaign_hud::upper_buttons::skin_file(skin, &["Default".to_string()], key).ok()?;
+    Some(crate::glue_menu::Backdrop {
+        background: Some(path),
+        tile: false,
+        background_size: None,
+        mirrored: false,
+        inset: None,
+        edge: None,
+    })
 }
 
-#[derive(bevy::ecs::system::SystemParam)]
-struct PanelAssets<'w> {
-    fonts: ResMut<'w, Assets<Font>>,
-    images: ResMut<'w, Assets<Image>>,
+fn campaign_icon_button(skin: &crate::menu_skin::SkinTable) -> crate::glue_menu::Button {
+    // Native CCampaignListBoxItem (0x52fa95..0x52fbe6) creates a bare
+    // 0.032x0.032 CGlueButton and binds CampaignButtonMission{,Down,Disabled}
+    // directly with CampaignButtonHighlight (additive mode 3) — no
+    // CampaignArrowButtonTemplate 0.007 inset or second overlay.
+    let mouse_over = crate::campaign_hud::upper_buttons::skin_file(
+        skin,
+        &["Default".to_string()],
+        "CampaignButtonHighlight",
+    )
+    .ok()
+    .map(|file| crate::glue_menu::Highlight {
+        file,
+        additive: true,
+    });
+    crate::glue_menu::Button {
+        normal: campaign_icon_backdrop(skin, "CampaignButtonMission"),
+        pushed: campaign_icon_backdrop(skin, "CampaignButtonMissionDown"),
+        disabled: campaign_icon_backdrop(skin, "CampaignButtonMissionDisabled"),
+        mouse_over,
+        text: None,
+        pushed_text_offset: None,
+        shortcut: None,
+    }
 }
 
 fn argb_colour(argb: u32) -> Color {
@@ -1436,23 +1467,6 @@ fn load_campaign_font(
     Ok(fonts.add(Font::from_bytes(bytes)))
 }
 
-fn load_campaign_image(
-    install: &std::path::Path,
-    skin: &crate::menu_skin::SkinTable,
-    key: &str,
-    images: &mut Assets<Image>,
-) -> Option<Handle<Image>> {
-    let path =
-        crate::campaign_hud::upper_buttons::skin_file(skin, &["Default".to_string()], key).ok()?;
-    let bytes = crate::mainmenu::art_bytes(Some(install), &path)?;
-    let decoded = pcx_gfx::load_image_bounded(&bytes, &path, 4 << 20).ok()?;
-    let mut image = crate::menu_composition::image(&decoded);
-    image.sampler = bevy::image::ImageSampler::Descriptor(
-        crate::campaign_hud::upper_buttons::image_sampler(false),
-    );
-    Some(images.add(image))
-}
-
 struct CampaignSlotRow {
     orig_idx: usize,
     y_offset: f32,
@@ -1490,16 +1504,16 @@ fn campaign_slot_rows(
 }
 
 /// Renders native `CCampaignListBox` / `CCampaignListBoxItem` rows
-/// (`0x557f69..0x557fc6`, `0x52b97d`, `0x52fa9b..0x52fdba`, `0x58ac40..0x58ad86`)
-/// with transparent backgrounds, `0.032x0.032` hexagonal blue-arrow play icons,
+/// (`0x557f69..0x557fc6`, `0x52b97d`, `0x52fa95..0x52fdba`, `0x58ac40..0x58ad86`)
+/// with transparent backgrounds, bare `0.032x0.032` `CampaignButtonMission`
+/// play icons (no `CampaignArrowButtonTemplate` inset or duplicate overlay),
 /// gold `Header`, and light-grey `Name` — hiding locked `DefaultOpen=0` campaigns
 /// and inserting the trailing blank spacer row except on the last list slot.
 fn spawn_native_campaign_rows(
     commands: &mut Commands,
     panel: Entity,
-    fdf: &crate::fdf::Fdf,
     install: &std::path::Path,
-    assets: &mut CampaignAssets<'_>,
+    fonts: &mut Assets<Font>,
     campaigns: &[Campaign],
 ) -> Result<(f32, f32, f32), String> {
     let layout = crate::menu_lighting::with_client_image(Some(install), |label, image| {
@@ -1512,20 +1526,20 @@ fn spawn_native_campaign_rows(
     let skin = crate::menu_skin::SkinTable::parse(skin_text).map_err(|e| e.to_string())?;
     let header_h = misc_ui_font_height(install, &layout.header_height_key)?;
     let name_h = misc_ui_font_height(install, &layout.name_height_key)?;
-    let face = load_campaign_font(install, skin_text, &layout.font_key, assets.fonts)?;
-    let arrow_icon = load_campaign_image(install, &skin, "CampaignButtonCampaign", assets.images);
+    let face = load_campaign_font(install, skin_text, &layout.font_key, fonts)?;
+    let icon_btn = campaign_icon_button(&skin);
     let row_item_h = layout.row_height + layout.row_gap;
     let campaign_left = crate::mainmenu::FRAME_W + layout.list_offset[0] - layout.list_width;
     let center_y = crate::mainmenu::FRAME_H * 0.5 - layout.list_offset[1];
     let (top_start, rows) = campaign_slot_rows(campaigns, row_item_h, center_y, layout.list_height);
     let icon_w = layout.icon_size[0];
     let icon_h = layout.icon_size[1];
-    let icon_top = (row_item_h - icon_h) * 0.5;
+    // Center the 0.032 icon on the 0.02875 row_height (above the 0.00375 row_gap).
+    let icon_top = (layout.row_height - icon_h) * 0.5;
     let header_col = argb_colour(layout.header_colour);
     let name_col = argb_colour(layout.name_colour);
     let shadow_col = argb_colour(layout.shadow_colour);
     let shadow_off = Vec2::from(layout.shadow_offset);
-    let has_arrow_template = fdf.frame("CampaignArrowButtonTemplate").is_some();
     for slot in rows {
         let orig_idx = slot.orig_idx;
         let campaign = &campaigns[orig_idx];
@@ -1554,63 +1568,43 @@ fn spawn_native_campaign_rows(
             width: icon_w,
             height: icon_h,
         };
-        if has_arrow_template
-            && let Ok(btn) = crate::glue_menu::button(fdf, "CampaignArrowButtonTemplate")
-        {
-            let item = crate::glue_menu::Item {
-                frame: "CampaignArrowButtonTemplate".to_string(),
-                rect: icon_rect,
-                kind: crate::glue_menu::Kind::Button(Box::new(btn)),
-            };
-            let socket = commands
-                .spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                    ChildOf(row),
-                ))
-                .id();
-            crate::glue_menu::spawn_in(
-                commands,
-                socket,
-                std::slice::from_ref(&item),
-                [layout.list_width, row_item_h],
-            );
-            commands.queue(move |world: &mut World| {
-                let Some(children) = world.get::<Children>(socket) else {
-                    return;
-                };
-                let Some(target) = children.iter().find(|child| {
-                    world
-                        .get::<Name>(*child)
-                        .is_some_and(|name| name.as_str() == "CampaignArrowButtonTemplate")
-                }) else {
-                    return;
-                };
-                crate::glue_menu::detach_source_positioning(world, target);
-                crate::glue_menu::delegate_button_to_row(world, target, row);
-            });
-        }
-        if let Some(handle) = arrow_icon.clone() {
-            commands.spawn((
+        let item = crate::glue_menu::Item {
+            frame: "CampaignListItemIcon".to_string(),
+            rect: icon_rect,
+            kind: crate::glue_menu::Kind::Button(Box::new(icon_btn.clone())),
+        };
+        let socket = commands
+            .spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Percent(layout.icon_offset_x / layout.list_width * 100.0),
-                    top: Val::Percent(icon_top / row_item_h * 100.0),
-                    width: Val::Percent(icon_w / layout.list_width * 100.0),
-                    height: Val::Percent(icon_h / row_item_h * 100.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
                 },
-                ImageNode::new(handle).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
-                ZIndex(1),
                 Pickable::IGNORE,
                 ChildOf(row),
-            ));
-        }
+            ))
+            .id();
+        crate::glue_menu::spawn_in(
+            commands,
+            socket,
+            std::slice::from_ref(&item),
+            [layout.list_width, row_item_h],
+        );
+        commands.queue(move |world: &mut World| {
+            let Some(children) = world.get::<Children>(socket) else {
+                return;
+            };
+            let Some(target) = children.iter().find(|child| {
+                world
+                    .get::<Name>(*child)
+                    .is_some_and(|name| name.as_str() == "CampaignListItemIcon")
+            }) else {
+                return;
+            };
+            crate::glue_menu::detach_source_positioning(world, target);
+            crate::glue_menu::delegate_button_to_row(world, target, row);
+        });
         let text_left = layout.icon_offset_x + icon_w + layout.header_offset[0];
         let text_top = icon_top - layout.header_offset[1];
         let text_col = commands
@@ -1676,7 +1670,7 @@ fn build_campaign_panel(
     panel: Entity,
     fdf: &crate::fdf::Fdf,
     install: Option<&std::path::Path>,
-    assets: &mut CampaignAssets<'_>,
+    fonts: &mut Assets<Font>,
     campaigns: &[Campaign],
     selected: Option<usize>,
 ) -> Result<(), String> {
@@ -1708,7 +1702,7 @@ fn build_campaign_panel(
     commands.entity(panel).despawn_related::<Children>();
     let native = match install.filter(|_| fdf.frame("CampaignArrowButtonTemplate").is_some()) {
         Some(dir) => Some(spawn_native_campaign_rows(
-            commands, panel, fdf, dir, assets, campaigns,
+            commands, panel, dir, fonts, campaigns,
         )?),
         None => None,
     };
@@ -1717,7 +1711,7 @@ fn build_campaign_panel(
         None => {
             // One source-styled prototype per panel; rows clone it and replace only the
             // text, so the font asset is loaded and registered once.
-            let prototype = campaign_label_prototype(install, fdf, assets.fonts, inner_width_pct)?;
+            let prototype = campaign_label_prototype(install, fdf, fonts, inner_width_pct)?;
             for (index, campaign) in campaigns.iter().enumerate() {
                 let rect = crate::fdf::Rect {
                     left: default_left,
@@ -1751,7 +1745,7 @@ fn build_campaign_panel(
         && let Some(campaign) = campaigns.get(sel)
         && !campaign.missions.is_empty()
     {
-        let prototype = campaign_label_prototype(install, fdf, assets.fonts, inner_width_pct)?;
+        let prototype = campaign_label_prototype(install, fdf, fonts, inner_width_pct)?;
         // The FDF declares no mission list region, so the missions column is a
         // bounded, clipped viewport (recreation geometry) whose rows scroll. All
         // missions stay reachable through wheel and keyboard focus navigation.
@@ -2022,7 +2016,7 @@ fn render_campaign_panel(
     mut navigation: ResMut<crate::menu_screens::Navigation>,
     mut chapters: ResMut<Chapters>,
     mut state: ResMut<CampaignMenuState>,
-    mut panel_assets: PanelAssets,
+    mut fonts: ResMut<Assets<Font>>,
     surfaces: (
         Query<Entity, With<crate::launch_gui::MenuLayer>>,
         Query<Entity, With<CampaignPanel>>,
@@ -2084,16 +2078,12 @@ fn render_campaign_panel(
         commands.entity(layer).add_child(panel);
         panel
     };
-    let mut assets = CampaignAssets {
-        fonts: &mut panel_assets.fonts,
-        images: &mut panel_assets.images,
-    };
     if let Err(error) = build_campaign_panel(
         &mut commands,
         panel,
         &fdf,
         Some(&dir),
-        &mut assets,
+        &mut fonts,
         &chapters.campaigns,
         state.selected_campaign,
     ) {
@@ -3725,5 +3715,37 @@ pub(crate) mod tests {
         assert!((rows_all[2].y_offset - 4.0 * row_item_h).abs() < 1e-6);
         // 3 items + 2 spacers = 5 * 0.0325.
         assert!((top_all - (center_y - 2.5 * row_item_h)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn campaign_icon_button_uses_native_mission_keys_without_inset() {
+        let skin = crate::menu_skin::SkinTable::parse(
+            "[Default]\n\
+             CampaignButtonMission=UI\\Widgets\\Glues\\Arrow.blp\n\
+             CampaignButtonMissionDown=UI\\Widgets\\Glues\\Arrow-Down.blp\n\
+             CampaignButtonMissionDisabled=UI\\Widgets\\Glues\\Arrow-Disabled.blp\n\
+             CampaignButtonHighlight=UI\\Widgets\\BattleNet\\Highlight.blp\n",
+        )
+        .unwrap();
+        let btn = campaign_icon_button(&skin);
+        let normal = btn.normal.unwrap();
+        assert_eq!(
+            normal.background.as_deref(),
+            Some(r"UI\Widgets\Glues\Arrow.blp")
+        );
+        assert_eq!(normal.inset, None);
+        assert_eq!(normal.edge, None);
+        assert_eq!(
+            btn.pushed.unwrap().background.as_deref(),
+            Some(r"UI\Widgets\Glues\Arrow-Down.blp")
+        );
+        assert_eq!(
+            btn.disabled.unwrap().background.as_deref(),
+            Some(r"UI\Widgets\Glues\Arrow-Disabled.blp")
+        );
+        let hl = btn.mouse_over.unwrap();
+        assert_eq!(hl.file, r"UI\Widgets\BattleNet\Highlight.blp");
+        assert!(hl.additive);
+        assert!(btn.text.is_none());
     }
 }
