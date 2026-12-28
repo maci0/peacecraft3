@@ -37,6 +37,7 @@ pub(crate) struct UnitPanel {
     parent: Option<Entity>,
     source: Option<Source>,
     view: Option<View>,
+    name_cache: Option<((pcx_script::HandleId, u64), String, Option<String>)>,
     buff_images: HashMap<String, Handle<Image>>,
     failed_buff_images: HashSet<String>,
     pub last_error: Option<String>,
@@ -230,7 +231,7 @@ fn project(
     inputs: Inputs,
     mut fonts: ResMut<Assets<Font>>,
     mut images: ResMut<Assets<Image>>,
-    nodes: Query<(), With<PanelRoot>>,
+    mut nodes: Query<&mut Node, With<PanelRoot>>,
 ) {
     let witness = session.session_witness();
     let same = match (&state.witness, &witness) {
@@ -337,22 +338,26 @@ fn project(
     let Some(source) = state.source.as_ref() else {
         return;
     };
-    let parents = inputs
-        .frames
-        .iter()
-        .filter(|(_, a)| {
-            a.frame == source.console
-                && a.source_member == CONSOLE
-                && a.receipt_path == bindings.receipts.map.path.as_str()
-                && a.binding_revision == bindings.revision
-        })
-        .map(|(e, _)| e)
-        .collect::<Vec<_>>();
-    let [parent] = parents.as_slice() else {
+    let mut found_parent = None;
+    let mut ambiguous = false;
+    for (e, a) in &inputs.frames {
+        if a.frame == source.console
+            && a.source_member == CONSOLE
+            && a.receipt_path == bindings.receipts.map.path.as_str()
+            && a.binding_revision == bindings.revision
+        {
+            if found_parent.is_some() {
+                ambiguous = true;
+                break;
+            }
+            found_parent = Some(e);
+        }
+    }
+    let Some(parent) = found_parent.filter(|_| !ambiguous) else {
         state.last_error = Some("unit panel awaits receipt-bound ConsoleUI parent".into());
         return;
     };
-    if state.parent != Some(*parent) || state.root.is_none_or(|root| nodes.get(root).is_err()) {
+    if state.parent != Some(parent) || state.root.is_none_or(|root| nodes.get(root).is_err()) {
         if let Some(root) = state.root {
             commands.entity(root).try_despawn();
         }
@@ -364,14 +369,17 @@ fn project(
                 Pickable::IGNORE,
             ))
             .id();
-        commands.entity(*parent).add_child(root);
+        commands.entity(parent).add_child(root);
         state.root = Some(root);
-        state.parent = Some(*parent);
+        state.parent = Some(parent);
         state.view = None;
     }
-    let source = state.source.as_ref().unwrap();
+    let UnitPanel {
+        source, name_cache, ..
+    } = &mut *state;
+    let source = source.as_ref().unwrap();
     let texture_filters = source.rules.texture_filters;
-    let result = wanted(host.objects(), &context.scripts, source);
+    let result = wanted(host.objects(), &context.scripts, source, name_cache);
     let root = state.root.unwrap();
     let mut desired = match result {
         Ok(view) => {
@@ -390,9 +398,20 @@ fn project(
     {
         next.colour = previous.colour;
     }
-    commands
-        .entity(root)
-        .insert(surface(inputs.camera.active() && desired.is_some()));
+    let wanted_display = if inputs.camera.active() && desired.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    if let Ok(mut node) = nodes.get_mut(root) {
+        if node.display != wanted_display {
+            node.display = wanted_display;
+        }
+    } else {
+        commands
+            .entity(root)
+            .insert(surface(wanted_display == Display::Flex));
+    }
     let mut buff_changed = false;
     if let Some(view) = &desired
         && !view.buffs.is_empty()
@@ -1110,6 +1129,7 @@ fn wanted(
     objects: &ObjectHost,
     scripts: &MapScripts,
     source: &Source,
+    name_cache: &mut Option<((pcx_script::HandleId, u64), String, Option<String>)>,
 ) -> Result<Option<View>, String> {
     let rules = &source.rules;
     // Single-detail text is drawn only for exactly one selected unit. With two
@@ -1132,16 +1152,35 @@ fn wanted(
         .abilities
         .as_ref()
         .ok_or("unit panel: ability classification unavailable")?;
-    let key = if abilities.hero.is_some() {
-        "Propernames"
-    } else {
-        "Name"
+    let cache_key = (*id, unit.definition_revision);
+    let (name, hero_base_name) = match name_cache {
+        Some((k, cached_name, cached_hero_base)) if *k == cache_key => {
+            (cached_name.clone(), cached_hero_base.clone())
+        }
+        _ => {
+            let key = if abilities.hero.is_some() {
+                "Propernames"
+            } else {
+                "Name"
+            };
+            let resolved_name = profile_name(&unit.definition, key, |id| scripts.table_string(id))?;
+            // shortcut: creation does not retain a randomized proper-name choice yet; admit only single-name heroes.
+            if abilities.hero.is_some() && resolved_name.contains(',') {
+                return Err(
+                    "unit panel: hero's creation-time proper-name choice is unavailable".into(),
+                );
+            }
+            let resolved_hero_base = if abilities.hero.is_some() {
+                Some(profile_name(&unit.definition, "Name", |id| {
+                    scripts.table_string(id)
+                })?)
+            } else {
+                None
+            };
+            *name_cache = Some((cache_key, resolved_name.clone(), resolved_hero_base.clone()));
+            (resolved_name, resolved_hero_base)
+        }
     };
-    let name = profile_name(&unit.definition, key, |id| scripts.table_string(id))?;
-    // shortcut: creation does not retain a randomized proper-name choice yet; admit only single-name heroes.
-    if abilities.hero.is_some() && name.contains(',') {
-        return Err("unit panel: hero's creation-time proper-name choice is unavailable".into());
-    }
     let vitals = unit
         .vitals
         .as_ref()
@@ -1182,8 +1221,10 @@ fn wanted(
         .hero
         .as_ref()
         .map(|hero| {
-            let name = profile_name(&unit.definition, "Name", |id| scripts.table_string(id))?;
-            source.class.text(hero.level, &name)
+            let base = hero_base_name
+                .as_deref()
+                .ok_or_else(|| "unit panel: missing cached hero class name".to_string())?;
+            source.class.text(hero.level, base)
         })
         .transpose()?;
     let experience = objects

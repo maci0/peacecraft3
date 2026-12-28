@@ -194,5 +194,7 @@ mod campaign_entry_gpu_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod counting_allocator;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "test-fixtures"))]
+mod frametime_bench_tests;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "test-fixtures"))]
 #[allow(dead_code, reason = "test-only fixture; binary links only its tests")]
 mod gameplay_fixture;

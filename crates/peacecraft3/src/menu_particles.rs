@@ -273,12 +273,20 @@ struct Emitter {
     entity: Entity,
 }
 
+#[derive(Default)]
+struct ParticleScratch {
+    counts: Vec<usize>,
+    pieces: Vec<(usize, draw::Quad)>,
+    buffers: Vec<Buffer>,
+}
+
 pub struct ParticleScene {
     simulation: Simulation,
     emitters: Vec<Emitter>,
     camera: Entity,
     enabled: bool,
     policy: Policy,
+    scratch: ParticleScratch,
 }
 
 impl Prepared<'_> {
@@ -393,6 +401,7 @@ impl Prepared<'_> {
                 camera,
                 enabled: true,
                 policy: self.policy,
+                scratch: ParticleScratch::default(),
             },
             SourceOrderView {
                 owners: Arc::from([owner]),
@@ -446,6 +455,13 @@ struct Buffer {
     indices: Vec<u32>,
 }
 impl Buffer {
+    fn clear(&mut self) {
+        self.positions.clear();
+        self.normals.clear();
+        self.uv.clear();
+        self.rgba.clear();
+        self.indices.clear();
+    }
     fn reserve(&mut self, quads: usize) -> Result<(), Error> {
         let vertices = quads
             .checked_mul(4)
@@ -458,9 +474,11 @@ impl Buffer {
         }
         macro_rules! reserve {
             ($field:ident, $n:expr) => {
-                self.$field
-                    .try_reserve_exact($n)
-                    .map_err(|_| Error::Invalid("mesh allocation failed"))?;
+                if self.$field.capacity() < $n {
+                    self.$field
+                        .try_reserve_exact($n - self.$field.len())
+                        .map_err(|_| Error::Invalid("mesh allocation failed"))?;
+                }
             };
         }
         reserve!(positions, vertices);
@@ -513,6 +531,7 @@ impl Buffer {
                 if old.len() == self.indices.len()
                     && old.iter().zip(&self.indices).all(|(a, b)| a == b))
     }
+    #[cfg(test)]
     fn into_mesh(self) -> Mesh {
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -528,6 +547,60 @@ impl Buffer {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.rgba);
         mesh.insert_indices(Indices::U32(self.indices));
         mesh
+    }
+
+    fn write_into_mesh(&self, mesh: &mut Mesh) {
+        use bevy::mesh::VertexAttributeValues;
+        let wanted_usage = if self.positions.is_empty() {
+            RenderAssetUsages::MAIN_WORLD
+        } else {
+            RenderAssetUsages::default()
+        };
+        if mesh.asset_usage == wanted_usage
+            && let Some(VertexAttributeValues::Float32x3(pos)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        {
+            pos.clear();
+            pos.extend_from_slice(&self.positions);
+            if let Some(VertexAttributeValues::Float32x3(norm)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+            {
+                norm.clear();
+                norm.extend_from_slice(&self.normals);
+            } else {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals.clone());
+            }
+            if let Some(VertexAttributeValues::Float32x2(uv)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+            {
+                uv.clear();
+                uv.extend_from_slice(&self.uv);
+            } else {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uv.clone());
+            }
+            if let Some(VertexAttributeValues::Float32x4(rgba)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+            {
+                rgba.clear();
+                rgba.extend_from_slice(&self.rgba);
+            } else {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.rgba.clone());
+            }
+            if let Some(Indices::U32(idx)) = mesh.indices_mut() {
+                idx.clear();
+                idx.extend_from_slice(&self.indices);
+            } else {
+                mesh.insert_indices(Indices::U32(self.indices.clone()));
+            }
+            return;
+        }
+        let mut rebuilt = Mesh::new(PrimitiveTopology::TriangleList, wanted_usage);
+        rebuilt.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions.clone());
+        rebuilt.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals.clone());
+        rebuilt.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uv.clone());
+        rebuilt.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.rgba.clone());
+        rebuilt.insert_indices(Indices::U32(self.indices.clone()));
+        *mesh = rebuilt;
     }
 }
 
@@ -632,62 +705,75 @@ impl ParticleScene {
         )
         .map_err(|_| Error::Invalid("invalid source camera basis"))?;
         self.simulation.advance_queued(delta, self.policy.cpu)?;
-        let mut counts = vec![0usize; self.emitters.len()];
-        let mut pieces = Vec::new();
+        self.scratch.counts.clear();
+        self.scratch.counts.resize(self.emitters.len(), 0);
+        self.scratch.pieces.clear();
         let max_pieces = self
             .simulation
             .particles()
             .len()
             .checked_mul(2)
             .ok_or(Error::Invalid("piece count overflow"))?;
-        pieces
-            .try_reserve_exact(max_pieces)
-            .map_err(|_| Error::Invalid("piece allocation failed"))?;
-        let pose_ms = u64::try_from(elapsed.as_millis())
-            .map_err(|_| Error::Invalid("particle clock overflow"))?;
-        let samples = self
-            .simulation
-            .plan()
-            .sample_emitters(pose_ms)
-            .map_err(Error::Cpu)?;
-        for particle in self.simulation.particles() {
-            let sample = samples
-                .get(particle.emitter)
-                .ok_or(Error::Invalid("particle emitter ordinal"))?;
-            for quad in draw::quads_with_sample(self.simulation.plan(), particle, basis, sample)?
-                .into_iter()
-                .flatten()
-            {
-                counts[particle.emitter] += 1;
-                pieces.push((particle.emitter, quad));
-            }
+        if self.scratch.pieces.capacity() < max_pieces {
+            self.scratch
+                .pieces
+                .try_reserve_exact(max_pieces)
+                .map_err(|_| Error::Invalid("piece allocation failed"))?;
         }
-        sort_pieces(&mut pieces, self.simulation.plan().profiles(), depth_axis);
+        if !self.simulation.particles().is_empty() {
+            let pose_ms = u64::try_from(elapsed.as_millis())
+                .map_err(|_| Error::Invalid("particle clock overflow"))?;
+            let samples = self
+                .simulation
+                .plan()
+                .sample_emitters(pose_ms)
+                .map_err(Error::Cpu)?;
+            for particle in self.simulation.particles() {
+                let sample = samples
+                    .get(particle.emitter)
+                    .ok_or(Error::Invalid("particle emitter ordinal"))?;
+                for quad in
+                    draw::quads_with_sample(self.simulation.plan(), particle, basis, sample)?
+                        .into_iter()
+                        .flatten()
+                {
+                    self.scratch.counts[particle.emitter] += 1;
+                    self.scratch.pieces.push((particle.emitter, quad));
+                }
+            }
+            sort_pieces(
+                &mut self.scratch.pieces,
+                self.simulation.plan().profiles(),
+                depth_axis,
+            );
+        }
         // Vertex position/normal/UV/RGBA and six u32 indices per quad.
-        let bytes = pieces
+        let bytes = self
+            .scratch
+            .pieces
             .len()
             .checked_mul(4 * (3 + 3 + 2 + 4) * 4 + 6 * 4)
             .ok_or(Error::Invalid("mesh upload size overflow"))?;
         if bytes > self.policy.max_upload_bytes {
             return Err(Error::Invalid("particle mesh upload budget exceeded"));
         }
-        let mut buffers = Vec::new();
-        buffers
-            .try_reserve_exact(self.emitters.len())
-            .map_err(|_| Error::Invalid("buffer allocation failed"))?;
-        for count in counts {
-            let mut buffer = Buffer::default();
-            buffer.reserve(count)?;
-            buffers.push(buffer);
+        if self.scratch.buffers.len() < self.emitters.len() {
+            self.scratch
+                .buffers
+                .resize_with(self.emitters.len(), Buffer::default);
         }
-        for (emitter, quad) in pieces {
-            buffers[emitter].push(quad)?;
+        for (buffer, &count) in self.scratch.buffers.iter_mut().zip(&self.scratch.counts) {
+            buffer.clear();
+            buffer.reserve(count)?;
+        }
+        for &(emitter, quad) in &self.scratch.pieces {
+            self.scratch.buffers[emitter].push(quad)?;
         }
         let mut changes = Vec::new();
         changes
             .try_reserve_exact(self.emitters.len())
             .map_err(|_| Error::Invalid("visibility allocation failed"))?;
-        for (emitter, buffer) in self.emitters.iter().zip(buffers) {
+        for (emitter, buffer) in self.emitters.iter().zip(&self.scratch.buffers) {
             let visible = !buffer.positions.is_empty();
             // Identical bytes would only re-mark the mesh modified and
             // re-upload it; keep the resident GPU copy instead.
@@ -695,9 +781,10 @@ impl ParticleScene {
                 .get(&emitter.mesh)
                 .expect("all particle meshes preflighted");
             if !buffer.matches(current) {
-                *meshes
+                let mut mesh = meshes
                     .get_mut(&emitter.mesh)
-                    .expect("all particle meshes preflighted") = buffer.into_mesh();
+                    .expect("all particle meshes preflighted");
+                buffer.write_into_mesh(&mut mesh);
             }
             changes.push((emitter.entity, visible));
         }

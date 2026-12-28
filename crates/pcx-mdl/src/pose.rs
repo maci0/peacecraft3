@@ -69,6 +69,9 @@ pub fn sample_joint_pose(
     durations: &[u32],
     interval: [u32; 2],
 ) -> crate::Pose {
+    if bone.tracks.is_empty() {
+        return crate::Pose::default();
+    }
     if bone.tracks.iter().all(|t| t.global_sequence_id < 0) {
         let sample = |track| crate::sample_bone_track_in_interval(track, sequence_frame, interval);
         return crate::Pose {

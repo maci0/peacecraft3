@@ -214,7 +214,7 @@ impl RibbonScene {
         target: std::time::Duration,
         frame: u32,
         elapsed_ms: u64,
-        skeleton: &pcx_gfx::Skeleton,
+        (skeleton_ids, skeleton_matrices): (&[u32], &[[f32; 16]]),
         meshes: &mut Assets<Mesh>,
         visibility: &mut Query<&mut Visibility>,
     ) -> Result<(), String> {
@@ -223,7 +223,9 @@ impl RibbonScene {
             self.sim.reset();
             self.clock = target;
             for draw in &self.emitters {
-                if let Ok(mut vis) = visibility.get_mut(draw.entity) {
+                if let Ok(mut vis) = visibility.get_mut(draw.entity)
+                    && *vis != Visibility::Hidden
+                {
                     *vis = Visibility::Hidden;
                 }
             }
@@ -237,11 +239,10 @@ impl RibbonScene {
             let matrix = if draw.parent_id < 0 {
                 IDENTITY_MAT4
             } else {
-                skeleton
-                    .ids
+                skeleton_ids
                     .iter()
                     .position(|&id| id == draw.parent_id as u32)
-                    .and_then(|i| skeleton.matrices.get(i).copied())
+                    .and_then(|i| skeleton_matrices.get(i).copied())
                     .ok_or_else(|| {
                         format!(
                             "ribbon {} parent bone {} missing from skeleton",
@@ -325,6 +326,14 @@ struct Actor {
     hidden: Vec<bool>,
     /// Reused vertex colour buffer for sun lighting.
     colours: Vec<[f32; 4]>,
+    /// Reused per-group normal transform matrices for sun lighting.
+    normal_groups: Vec<Option<Mat3>>,
+    /// Per-geoset sun-lighting input key cache; skips relighting unchanged geosets.
+    sun_keys: Vec<Option<[u32; 13]>>,
+    /// Precomputed skeleton topology and geoset bone-slot lookup tables.
+    compiled_rig: pcx_gfx::CompiledRig,
+    /// Reused scratch buffers for zero-allocation posing and skinning.
+    skin_scratch: pcx_gfx::SkinScratch,
     /// Camera-facing pose plan for actors that carry full billboarded joints (`0x8`).
     billboard: Option<pcx_gfx::mdx_billboard::CameraPosePlan>,
     /// Authored MDX `ATCH` points used to resolve unit `Targetattach` buff effects.
@@ -333,6 +342,8 @@ struct Actor {
     attachment_poses: BTreeMap<String, Mat4>,
     /// A full update has run, so culling may skip later ones.
     posed: bool,
+    /// True when the actor's geosets are currently hidden due to frustum culling.
+    culled: bool,
 }
 
 struct AttachmentPoint {
@@ -386,6 +397,10 @@ pub(crate) struct UnitActors {
     order_view: Option<OrderCache>,
     destructables: destructables::Draw,
     buff_effects: BuffEffects,
+    /// Reused per-frame scratch buffers for `project` to avoid heap allocations.
+    live_scratch: BTreeSet<HandleId>,
+    retired_scratch: Vec<HandleId>,
+    published_units_scratch: Vec<(HandleId, f32, i32)>,
     pub last_error: Option<String>,
 }
 
@@ -1830,6 +1845,8 @@ impl Actor {
                 });
             }
         }
+        let compiled_rig =
+            pcx_gfx::CompiledRig::new(&model, runtime.joints.joints(), runtime.joints.pivots());
         Ok((
             Self {
                 root,
@@ -1864,10 +1881,15 @@ impl Actor {
                 tints: Vec::new(),
                 hidden: Vec::new(),
                 colours: Vec::new(),
+                normal_groups: Vec::new(),
+                sun_keys: Vec::new(),
+                compiled_rig,
+                skin_scratch: pcx_gfx::SkinScratch::default(),
                 billboard,
                 attachments,
                 attachment_poses,
                 posed: false,
+                culled: false,
             },
             available_images - remaining,
             vertices,
@@ -1935,7 +1957,32 @@ impl Actor {
             *transform = self.world_transform;
         }
         if self.posed && view.is_some_and(|view| !self.in_view(view)) {
+            if !self.culled {
+                self.culled = true;
+                for (_, entity, _) in &self.geosets.bound {
+                    if let Ok(mut visible) = visibility.get_mut(*entity)
+                        && *visible != Visibility::Hidden
+                    {
+                        *visible = Visibility::Hidden;
+                    }
+                }
+            }
             return Ok(());
+        }
+        if self.culled {
+            self.culled = false;
+            for (index, (_, entity, _)) in self.geosets.bound.iter().enumerate() {
+                let wanted = if self.hidden.get(index).copied().unwrap_or(false) {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                };
+                if let Ok(mut visible) = visibility.get_mut(*entity)
+                    && *visible != wanted
+                {
+                    *visible = wanted;
+                }
+            }
         }
         let blend = animation.blend_sample(now)?;
         let base_tint = match visual {
@@ -2081,7 +2128,7 @@ impl Actor {
         // The first pose poses every geoset, because Bevy takes each mesh's culling bounds from
         // the vertices it holds when the entity first appears.
         let skippable: &[bool] = if self.posed { &self.hidden } else { &[] };
-        let skeleton = model_scene::skin_geosets(
+        model_scene::skin_geosets_compiled(
             model_scene::Rig {
                 blend,
                 interval: self.interval,
@@ -2101,6 +2148,8 @@ impl Actor {
                 }),
                 hidden: skippable,
             },
+            &self.compiled_rig,
+            &mut self.skin_scratch,
             &self.geosets.handles,
             sample.frame,
             elapsed_ms,
@@ -2124,10 +2173,12 @@ impl Actor {
         )
         .map_err(|e| e.to_string())?;
         if let Some((direction, sun, parameters)) = lighting {
-            crate::menu_lighting::apply_sun(
+            crate::menu_lighting::apply_sun_compiled(
                 &animation.model.member,
                 &self.model,
-                &skeleton,
+                &self.compiled_rig,
+                &self.skin_scratch.matrices,
+                &self.skin_scratch.geoset_changed,
                 crate::menu_lighting::SunGeosets {
                     handles: &self.geosets.handles,
                     bound: &self.geosets.bound,
@@ -2136,7 +2187,13 @@ impl Actor {
                 },
                 &self.tints,
                 (direction, sun, parameters),
-                (&mut assets.meshes, &mut assets.materials, &mut self.colours),
+                crate::menu_lighting::CompiledSunOut {
+                    meshes: &mut assets.meshes,
+                    materials: &mut assets.materials,
+                    colours: &mut self.colours,
+                    normal_groups: &mut self.normal_groups,
+                    sun_keys: &mut self.sun_keys,
+                },
             )?;
         }
         if let Some(ribbons) = self.ribbons.as_mut()
@@ -2146,7 +2203,7 @@ impl Actor {
                 target,
                 sample.frame,
                 sample.elapsed_ms,
-                &skeleton,
+                (&self.compiled_rig.ids, &self.skin_scratch.matrices),
                 &mut assets.meshes,
                 visibility,
             )?;
@@ -2154,11 +2211,12 @@ impl Actor {
         for point in &self.attachments {
             let parent_mat = if point.parent_id < 0 {
                 Mat4::IDENTITY
-            } else if let Some(index) = skeleton
+            } else if let Some(index) = self
+                .compiled_rig
                 .ids
                 .iter()
                 .position(|&id| id == point.parent_id as u32)
-                && let Some(cols) = skeleton.matrices.get(index)
+                && let Some(cols) = self.skin_scratch.matrices.get(index)
             {
                 Mat4::from_cols_array(cols)
             } else {
@@ -2166,8 +2224,12 @@ impl Actor {
             };
             let local_mat = parent_mat * Mat4::from_translation(point.pivot);
             if local_mat.is_finite() {
-                self.attachment_poses
-                    .insert(point.normalized_name.clone(), local_mat);
+                if let Some(slot) = self.attachment_poses.get_mut(&point.normalized_name) {
+                    *slot = local_mat;
+                } else {
+                    self.attachment_poses
+                        .insert(point.normalized_name.clone(), local_mat);
+                }
             }
         }
         self.key_scratch = previous.unwrap_or_default();
@@ -2660,28 +2722,31 @@ fn project(
             }
         }
     };
-    let live: BTreeSet<_> = objects
-        .executed_units()
-        .map(|(id, _)| id)
-        .chain(
-            objects
-                .executed_items()
-                .filter(|(_, item)| item.held_by.is_none())
-                .map(|(id, _)| id),
-        )
-        .chain(objects.destructables_with_handles().map(|(id, _, _)| id))
-        .collect();
+    let mut live = std::mem::take(&mut state.live_scratch);
+    live.clear();
+    live.extend(
+        objects
+            .executed_units()
+            .map(|(id, _)| id)
+            .chain(
+                objects
+                    .executed_items()
+                    .filter(|(_, item)| item.held_by.is_none())
+                    .map(|(id, _)| id),
+            )
+            .chain(objects.destructables_with_handles().map(|(id, _, _)| id)),
+    );
     state.scalars.retain_handles(&live);
-    let retired: Vec<_> = state
-        .actors
-        .keys()
-        .copied()
-        .filter(|id| !live.contains(id))
-        .collect();
-    for id in retired {
+    let mut retired = std::mem::take(&mut state.retired_scratch);
+    retired.clear();
+    retired.extend(state.actors.keys().copied().filter(|id| !live.contains(id)));
+    for id in retired.drain(..) {
         retire(&mut commands, &mut state, id);
     }
-    let mut published_units = Vec::new();
+    state.live_scratch = live;
+    state.retired_scratch = retired;
+    let mut published_units = std::mem::take(&mut state.published_units_scratch);
+    published_units.clear();
     for (id, unit) in objects.executed_units() {
         let decision = match sight {
             Some(viewer) => shown_unit_is_published(unit.shown, unit.position, true, |position| {
@@ -2701,11 +2766,14 @@ fn project(
         if let Some(actor) = state.actors.get(&id)
             && let Ok(mut visibility) = queries.visibility.get_mut(actor.root)
         {
-            *visibility = if publish {
+            let wanted = if publish {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
             };
+            if *visibility != wanted {
+                *visibility = wanted;
+            }
         }
         if !publish {
             continue;
@@ -2822,6 +2890,7 @@ fn project(
             camera_rotation,
         },
     );
+    state.published_units_scratch = published_units;
     let object_fog = sight
         .filter(|viewer| viewer.fog || viewer.mask)
         .zip(state.fog_colors)

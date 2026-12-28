@@ -458,25 +458,25 @@ impl Lighting {
             return Err(format!("{}: lighting binding count mismatch", self.source));
         }
         let lights = self.sample(frame, elapsed_ms)?;
+        let mut colours = Vec::new();
         for (index, ((rest, handle), (_, _, material))) in
             model.meshes.iter().zip(handles).zip(bound).enumerate()
         {
             if !self.lit[index] {
                 continue;
             }
-            let mut material = materials
-                .get_mut(material)
+            let current_mat = materials
+                .get(material)
                 .ok_or("menu lighting material ownership lost")?;
-            let base = &mut material.base;
-            let colour = base.base_color.to_linear().to_f32_array();
+            let colour = current_mat.base.base_color.to_linear().to_f32_array();
             if colour[3] == 0.0 {
                 continue;
             }
-            let mut mesh = meshes
-                .get_mut(handle)
+            let current_mesh = meshes
+                .get(handle)
                 .ok_or("menu lighting mesh ownership lost")?;
             let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                current_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
             else {
                 return Err(format!("{}: missing posed vertex positions", self.source));
             };
@@ -487,28 +487,174 @@ impl Lighting {
             if positions.len() != normals.len() {
                 return Err(format!("{}: vertex/normal count mismatch", self.source));
             }
-            let colours: Vec<[f32; 4]> = positions
-                .iter()
-                .zip(normals)
-                .map(|(p, n)| {
-                    let mut rgb = self.directional_colour(n);
-                    for light in &lights {
-                        let delta = light.position - Vec3::from(*p);
-                        let distance = delta.length();
-                        let lambert = delta
-                            .try_normalize()
-                            .map_or(0.0, |direction| n.dot(direction).max(0.0));
-                        rgb += (light.ambient + light.diffuse * lambert)
-                            * self.parameters.attenuation(distance);
+            colours.clear();
+            colours.reserve(positions.len());
+            for (p, n) in positions.iter().zip(normals) {
+                let mut rgb = self.directional_colour(n);
+                for light in &lights {
+                    let delta = light.position - Vec3::from(*p);
+                    let distance = delta.length();
+                    let lambert = delta
+                        .try_normalize()
+                        .map_or(0.0, |direction| n.dot(direction).max(0.0));
+                    rgb += (light.ambient + light.diffuse * lambert)
+                        * self.parameters.attenuation(distance);
+                }
+                let rgb = (rgb * Vec3::from_array([colour[0], colour[1], colour[2]]))
+                    .clamp(Vec3::ZERO, Vec3::ONE);
+                colours.push([rgb.x, rgb.y, rgb.z, 1.0]);
+            }
+            let unchanged = matches!(
+                current_mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+                Some(VertexAttributeValues::Float32x4(old)) if old == &colours
+            );
+            if !unchanged {
+                let mut mesh = meshes.get_mut(handle).expect("checked mesh");
+                if let Some(VertexAttributeValues::Float32x4(existing)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+                    && existing.len() == colours.len()
+                {
+                    existing.copy_from_slice(&colours);
+                } else {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours.clone());
+                }
+            }
+            let white = crate::menu_composition::colour([1.0, 1.0, 1.0, colour[3]]);
+            if current_mat.base.base_color != white || !current_mat.base.unlit {
+                let mut mat = materials.get_mut(material).expect("checked material");
+                mat.base.base_color = white;
+                mat.base.unlit = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Zero-allocation variant of [`Lighting::apply`] using a precompiled rig and scratch buffers.
+    pub(crate) fn apply_compiled(
+        &self,
+        model: &pcx_gfx::LoadedModel,
+        compiled: &pcx_gfx::CompiledRig,
+        matrices: &[[f32; 16]],
+        (handles, bound): (&[Handle<Mesh>], &[crate::mainmenu_scene::BoundGeoset]),
+        (frame, elapsed_ms): (u32, u64),
+        out: CompiledLightOut<'_>,
+    ) -> Result<(), String> {
+        let CompiledLightOut {
+            meshes,
+            materials,
+            colours,
+            normal_groups,
+        } = out;
+        if model.meshes.len() != handles.len()
+            || handles.len() != bound.len()
+            || bound.len() != self.lit.len()
+            || compiled.geosets.len() != model.meshes.len()
+        {
+            return Err(format!("{}: lighting binding count mismatch", self.source));
+        }
+        let lights = self.sample(frame, elapsed_ms)?;
+        for (index, ((rest, handle), (_, _, material))) in
+            model.meshes.iter().zip(handles).zip(bound).enumerate()
+        {
+            if !self.lit[index] {
+                continue;
+            }
+            let current_mat = materials
+                .get(material)
+                .ok_or("menu lighting material ownership lost")?;
+            let colour = current_mat.base.base_color.to_linear().to_f32_array();
+            if colour[3] == 0.0 {
+                continue;
+            }
+            let current_mesh = meshes
+                .get(handle)
+                .ok_or("menu lighting mesh ownership lost")?;
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+                current_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                return Err(format!("{}: missing posed vertex positions", self.source));
+            };
+            if positions.len() != rest.normals.len() {
+                return Err(format!("{}: vertex/normal count mismatch", self.source));
+            }
+            normal_groups.clear();
+            let first_bone = &compiled.geosets[index].first_bone;
+            normal_groups.reserve(first_bone.len());
+            for &bone_idx in first_bone {
+                let matrix = bone_idx.and_then(|i| matrices.get(i as usize));
+                let normal_mat = match matrix {
+                    Some(m) => {
+                        let m4 = Mat4::from_cols_array(m);
+                        if !m4.is_finite() {
+                            return Err(format!("{}: unusable posed normal matrix", self.source));
+                        }
+                        let m3 = Mat3::from_cols(
+                            m4.x_axis.truncate(),
+                            m4.y_axis.truncate(),
+                            m4.z_axis.truncate(),
+                        );
+                        if m3.determinant().abs() <= f32::EPSILON {
+                            None
+                        } else {
+                            Some(m3.inverse().transpose())
+                        }
                     }
-                    let rgb = (rgb * Vec3::from_array([colour[0], colour[1], colour[2]]))
-                        .clamp(Vec3::ZERO, Vec3::ONE);
-                    [rgb.x, rgb.y, rgb.z, 1.0]
-                })
-                .collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
-            base.base_color = crate::menu_composition::colour([1.0, 1.0, 1.0, colour[3]]);
-            base.unlit = true;
+                    None => None,
+                };
+                normal_groups.push(normal_mat);
+            }
+            if positions.iter().any(|p| p.iter().any(|v| !v.is_finite())) {
+                return Err(format!("{}: nonfinite posed vertex position", self.source));
+            }
+            colours.clear();
+            colours.reserve(positions.len());
+            let groups = normal_groups.as_slice();
+            let vgroups = rest.vertex_groups.as_slice();
+            let tint = Vec3::from_array([colour[0], colour[1], colour[2]]);
+            for (i, (p, raw_n)) in positions.iter().zip(&rest.normals).enumerate() {
+                let n = Vec3::from(*raw_n);
+                let n = vgroups
+                    .get(i)
+                    .and_then(|&g| groups.get(g as usize))
+                    .and_then(Option::as_ref)
+                    .map_or(n, |m| *m * n);
+                let n = n
+                    .try_normalize()
+                    .ok_or_else(|| format!("{}: nonfinite or zero posed normal", self.source))?;
+                let mut rgb = self.directional_colour(n);
+                for light in &lights {
+                    let delta = light.position - Vec3::from(*p);
+                    let distance = delta.length();
+                    let lambert = delta
+                        .try_normalize()
+                        .map_or(0.0, |direction| n.dot(direction).max(0.0));
+                    rgb += (light.ambient + light.diffuse * lambert)
+                        * self.parameters.attenuation(distance);
+                }
+                let rgb = (rgb * tint).clamp(Vec3::ZERO, Vec3::ONE);
+                colours.push([rgb.x, rgb.y, rgb.z, 1.0]);
+            }
+            let unchanged = matches!(
+                current_mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+                Some(VertexAttributeValues::Float32x4(old)) if old == colours
+            );
+            if !unchanged {
+                let mut mesh = meshes.get_mut(handle).expect("checked mesh");
+                if let Some(VertexAttributeValues::Float32x4(existing)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+                    && existing.len() == colours.len()
+                {
+                    existing.copy_from_slice(colours);
+                } else {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours.clone());
+                }
+            }
+            let white = crate::menu_composition::colour([1.0, 1.0, 1.0, colour[3]]);
+            if current_mat.base.base_color != white || !current_mat.base.unlit {
+                let mut mat = materials.get_mut(material).expect("checked material");
+                mat.base.base_color = white;
+                mat.base.unlit = true;
+            }
         }
         Ok(())
     }
@@ -518,20 +664,17 @@ impl Lighting {
             .iter()
             .map(|l| {
                 let position = if let Some(node) = &l.node {
+                    let joint = &node.joints()[0];
                     let pose = crate::mainmenu_scene::tracked_pose(
-                        &node.joints()[0],
+                        joint,
                         frame,
                         elapsed_ms as u32,
                         &self.durations,
                         self.interval,
                     );
-                    let matrices = pcx_mdl::bone_matrices_from_poses(
-                        node.joints(),
-                        &|_| None,
-                        node.pivots(),
-                        &[pose],
-                    );
-                    Mat4::from_cols_array(&matrices[0]).transform_point3(l.position)
+                    let pivot = node.pivots().position(joint.object_id).unwrap_or([0.0; 3]);
+                    let matrix = pcx_mdl::compose(pcx_mdl::identity(), pose, pivot);
+                    Mat4::from_cols_array(&matrix).transform_point3(l.position)
                 } else {
                     l.position
                 };
@@ -617,9 +760,173 @@ pub(crate) struct SunGeosets<'a> {
 
 /// Gouraud lighting by one directional sun, in the client's packed channels:
 /// `clamp(ambient + diffuse * max(0, n . -direction)) * material colour`.
+pub(crate) struct CompiledLightOut<'a> {
+    pub meshes: &'a mut Assets<Mesh>,
+    pub materials: &'a mut Assets<crate::menu_material::MenuMaterial>,
+    pub colours: &'a mut Vec<[f32; 4]>,
+    pub normal_groups: &'a mut Vec<Option<Mat3>>,
+}
+
+pub(crate) struct CompiledSunOut<'a> {
+    pub meshes: &'a mut Assets<Mesh>,
+    pub materials: &'a mut Assets<crate::menu_material::MenuMaterial>,
+    pub colours: &'a mut Vec<[f32; 4]>,
+    pub normal_groups: &'a mut Vec<Option<Mat3>>,
+    pub sun_keys: &'a mut Vec<Option<[u32; 13]>>,
+}
+
+/// Zero-allocation sun lighting using a precompiled rig and posed bone matrices.
+///
+/// Produces identical vertex colours and material updates to [`apply_sun`] while avoiding
+/// per-frame `skeleton.ids` linear scans, 4x4 matrix inverses, temporary normal `Vec`s,
+/// unchanged-geoset relighting, and vertex-colour buffer reallocations.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_sun_compiled(
+    source: &str,
+    model: &pcx_gfx::LoadedModel,
+    compiled: &pcx_gfx::CompiledRig,
+    matrices: &[[f32; 16]],
+    geoset_changed: &[bool],
+    SunGeosets {
+        handles,
+        bound,
+        lit,
+        hidden,
+    }: SunGeosets,
+    tints: &[[f32; 4]],
+    (direction, sun, parameters): (Vec3, &pcx_play::day_night::Sun, &Parameters),
+    out: CompiledSunOut<'_>,
+) -> Result<(), String> {
+    let CompiledSunOut {
+        meshes,
+        materials,
+        colours,
+        normal_groups,
+        sun_keys,
+    } = out;
+    if model.meshes.len() != handles.len()
+        || handles.len() != bound.len()
+        || bound.len() != lit.len()
+        || lit.len() != tints.len()
+        || compiled.geosets.len() != model.meshes.len()
+    {
+        return Err(format!("{source}: sun lighting binding count mismatch"));
+    }
+    if sun_keys.len() != model.meshes.len() {
+        sun_keys.clear();
+        sun_keys.resize(model.meshes.len(), None);
+    }
+    let towards = -direction.try_normalize().ok_or("zero sun direction")?;
+    let (diffuse, ambient) = sun_channels(sun, parameters);
+    for (index, ((rest, handle), (_, _, material))) in
+        model.meshes.iter().zip(handles).zip(bound).enumerate()
+    {
+        if !lit[index] {
+            continue;
+        }
+        if materials.get(material).is_none() {
+            return Err("sun lighting material ownership lost".into());
+        }
+        let [red, green, blue, alpha] = tints[index];
+        if !hidden.get(index).copied().unwrap_or(false) {
+            let sun_key = [
+                towards.x.to_bits(),
+                towards.y.to_bits(),
+                towards.z.to_bits(),
+                diffuse.x.to_bits(),
+                diffuse.y.to_bits(),
+                diffuse.z.to_bits(),
+                ambient.x.to_bits(),
+                ambient.y.to_bits(),
+                ambient.z.to_bits(),
+                red.to_bits(),
+                green.to_bits(),
+                blue.to_bits(),
+                alpha.to_bits(),
+            ];
+            let pose_unchanged = geoset_changed.get(index) == Some(&false);
+            if !(pose_unchanged && sun_keys[index] == Some(sun_key)) {
+                let current = meshes
+                    .get(handle)
+                    .ok_or("sun lighting mesh ownership lost")?;
+                normal_groups.clear();
+                let first_bone = &compiled.geosets[index].first_bone;
+                normal_groups.reserve(first_bone.len());
+                for &bone_idx in first_bone {
+                    let matrix = bone_idx.and_then(|i| matrices.get(i as usize));
+                    let normal_mat = match matrix {
+                        Some(m) => {
+                            let m4 = Mat4::from_cols_array(m);
+                            if !m4.is_finite() {
+                                return Err(format!("{source}: unusable posed normal matrix"));
+                            }
+                            let m3 = Mat3::from_cols(
+                                m4.x_axis.truncate(),
+                                m4.y_axis.truncate(),
+                                m4.z_axis.truncate(),
+                            );
+                            if m3.determinant().abs() <= f32::EPSILON {
+                                None
+                            } else {
+                                Some(m3.inverse().transpose())
+                            }
+                        }
+                        None => None,
+                    };
+                    normal_groups.push(normal_mat);
+                }
+                let tint = Vec3::new(red, green, blue);
+                colours.clear();
+                colours.reserve(rest.normals.len());
+                let groups = normal_groups.as_slice();
+                let vgroups = rest.vertex_groups.as_slice();
+                for (i, n) in rest.normals.iter().enumerate() {
+                    let n = Vec3::from(*n);
+                    let n = vgroups
+                        .get(i)
+                        .and_then(|&g| groups.get(g as usize))
+                        .and_then(Option::as_ref)
+                        .map_or(n, |m| *m * n);
+                    let n = n
+                        .try_normalize()
+                        .ok_or_else(|| format!("{source}: nonfinite or zero posed normal"))?;
+                    let rgb = ((ambient + diffuse * n.dot(towards).max(0.0)) * tint)
+                        .clamp(Vec3::ZERO, Vec3::ONE);
+                    colours.push([rgb.x, rgb.y, rgb.z, 1.0]);
+                }
+                let unchanged = matches!(
+                    current.attribute(Mesh::ATTRIBUTE_COLOR),
+                    Some(VertexAttributeValues::Float32x4(old)) if old == colours
+                );
+                if !unchanged {
+                    let mut mesh = meshes.get_mut(handle).expect("checked mesh");
+                    if let Some(VertexAttributeValues::Float32x4(existing)) =
+                        mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+                        && existing.len() == colours.len()
+                    {
+                        existing.copy_from_slice(colours);
+                    } else {
+                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours.clone());
+                    }
+                }
+                sun_keys[index] = Some(sun_key);
+            }
+        }
+        let white = crate::menu_composition::colour([1.0, 1.0, 1.0, alpha]);
+        let material_current = materials.get(material).expect("checked material");
+        if material_current.base.base_color != white || !material_current.base.unlit {
+            let mut material = materials.get_mut(material).expect("checked material");
+            material.base.base_color = white;
+            material.base.unlit = true;
+        }
+    }
+    Ok(())
+}
+
 /// `direction` is the sun's travel direction in the model's own space. Geosets
 /// whose authored material is unlit (`lit[i] == false`) keep their colour. Hidden geosets get the
 /// material state but no vertex colours.
+#[cfg(test)]
 pub(crate) fn apply_sun(
     source: &str,
     model: &pcx_gfx::LoadedModel,

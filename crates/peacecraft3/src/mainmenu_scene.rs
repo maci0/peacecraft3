@@ -1583,6 +1583,102 @@ pub struct Rig<'a> {
     pub hidden: &'a [bool],
 }
 
+/// Zero-allocation variant of [`skin_geosets`] using a precompiled rig and caller-owned scratch.
+///
+/// Leaves the posed bone matrices in `scratch.matrices` so callers can pass them directly
+/// to sun lighting or ribbons without allocating a `Skeleton` (or cloning bone names).
+pub fn skin_geosets_compiled(
+    rig: Rig,
+    compiled: &pcx_gfx::CompiledRig,
+    scratch: &mut pcx_gfx::SkinScratch,
+    handles: &[Handle<Mesh>],
+    frame: u32,
+    elapsed_ms: u32,
+    meshes: &mut Assets<Mesh>,
+) -> Result<(), SceneError> {
+    scratch.poses.clear();
+    scratch.poses.reserve(rig.bones.len());
+    for b in rig.bones {
+        scratch.poses.push(tracked_pose(
+            b,
+            frame,
+            elapsed_ms,
+            rig.global_durations,
+            rig.interval,
+        ));
+    }
+    if let Some(blend) = rig.blend {
+        if blend.from.len() != scratch.poses.len() {
+            return Err(SceneError::Decode("unit blend joint shape differs".into()));
+        }
+        for ((pose, from), bone) in scratch.poses.iter_mut().zip(blend.from).zip(rig.bones) {
+            *pose = pcx_mdl::blend_joint_pose(bone, *from, *pose, blend.weight)
+                .map_err(|e| SceneError::Decode(e.into()))?;
+        }
+    }
+    match rig.camera_pose {
+        Some(plan) => plan
+            .pose_matrices_into(
+                &scratch.poses,
+                &mut scratch.matrices,
+                &mut scratch.rotations,
+            )
+            .map_err(|error| SceneError::Decode(error.into()))?,
+        None => compiled
+            .skeleton
+            .bone_matrices_into(&scratch.poses, &mut scratch.matrices),
+    }
+    if let Some((bone, target)) = rig.look_at {
+        pcx_gfx::mdx_look_at::apply_matrices(
+            &mut scratch.matrices,
+            rig.bones,
+            rig.pivots,
+            bone,
+            target,
+        )
+        .map_err(|error| SceneError::Decode(error.into()))?;
+    }
+    let geoset_count = rig.model.meshes.len();
+    if scratch.last_geoset_groups.len() != geoset_count {
+        scratch.last_geoset_groups.clear();
+        scratch
+            .last_geoset_groups
+            .resize_with(geoset_count, Vec::new);
+    }
+    scratch.geoset_changed.clear();
+    scratch.geoset_changed.resize(geoset_count, false);
+    for (index, (handle, rest)) in handles.iter().zip(&rig.model.meshes).enumerate() {
+        if rest.bone_indices.is_empty() || rig.hidden.get(index) == Some(&true) {
+            continue;
+        }
+        pcx_gfx::group_matrices_compiled(
+            &compiled.geosets[index],
+            &scratch.matrices,
+            &mut scratch.group_matrices,
+        );
+        let prev = &mut scratch.last_geoset_groups[index];
+        let unchanged = prev.len() == scratch.group_matrices.len()
+            && !prev.is_empty()
+            && prev
+                .iter()
+                .zip(&scratch.group_matrices)
+                .all(|(a, b)| match (a, b) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => x.map(f32::to_bits) == y.map(f32::to_bits),
+                    _ => false,
+                });
+        if unchanged {
+            continue;
+        }
+        scratch.geoset_changed[index] = true;
+        prev.clear();
+        prev.extend_from_slice(&scratch.group_matrices);
+        pcx_gfx::skin_mesh_with_groups_into(rest, &scratch.group_matrices, &mut scratch.positions);
+        pcx_gfx::set_mesh_positions_slice(meshes, handle, &scratch.positions);
+    }
+    Ok(())
+}
+
 /// Poses the skeleton at `frame` and rewrites every geoset's positions.
 ///
 /// The poses compose through the decoder's own matrix convention
@@ -1977,9 +2073,21 @@ pub fn tracked_pose(
 /// This is the whole animation path: the model's `Stand` tracks are sampled at
 /// the clip clock, the poses compose into a skeleton through the decoder's own
 /// matrix convention, and each geoset's positions are rewritten. It is the same
+#[derive(Default)]
+pub struct MainMenuScratch {
+    rig_key: Option<(usize, usize, usize, usize)>,
+    compiled_rig: Option<pcx_gfx::CompiledRig>,
+    skin_scratch: pcx_gfx::SkinScratch,
+    colours: Vec<[f32; 4]>,
+    normal_groups: Vec<Option<Mat3>>,
+    hidden: Vec<bool>,
+    posed: bool,
+}
+
 /// composition `pcx-gfx`'s viewer uses — [`pcx_gfx::pose_from_poses`] and
 /// [`pcx_gfx::skin_mesh`] — driven by a clock this module owns rather than by
 /// The entrance retires into the admitted idle plans without resetting global time.
+#[allow(clippy::too_many_arguments)]
 pub fn advance(
     (time, strategy): (Res<Time<Real>>, Option<Res<bevy::time::TimeUpdateStrategy>>),
     mut scene: ResMut<MainMenuScene>,
@@ -1988,6 +2096,7 @@ pub fn advance(
     particle_materials: Res<Assets<ParticleMaterial>>,
     mut visibility: Query<&mut Visibility, With<MainMenuSceneEntity>>,
     mut cameras: Query<&mut Transform, With<MainMenuSceneCamera>>,
+    mut scratch: Local<MainMenuScratch>,
 ) {
     if scene.model.is_none() {
         return;
@@ -2170,7 +2279,43 @@ pub fn advance(
     let (Some(model), Some(pivots)) = (scene.model.as_ref(), scene.pivots.as_ref()) else {
         return;
     };
-    let skeleton = skin_geosets(
+    let rig_key = (
+        model.meshes.as_ptr() as usize,
+        scene.bones.as_ptr() as usize,
+        model.meshes.len(),
+        scene.bones.len(),
+    );
+    if scratch.rig_key != Some(rig_key) {
+        scratch.compiled_rig = Some(pcx_gfx::CompiledRig::new(model, &scene.bones, pivots));
+        scratch.rig_key = Some(rig_key);
+        scratch.posed = false;
+    }
+    scratch.hidden.clear();
+    if scene.opacity.is_some() {
+        scratch.hidden.reserve(scene.opacity_materials.len());
+        for (_, entity, _) in &scene.opacity_materials {
+            let is_hidden = visibility
+                .get(*entity)
+                .is_ok_and(|vis| *vis == Visibility::Hidden);
+            scratch.hidden.push(is_hidden);
+        }
+    }
+    let MainMenuScratch {
+        compiled_rig,
+        skin_scratch,
+        colours,
+        normal_groups,
+        hidden,
+        posed,
+        ..
+    } = &mut *scratch;
+    let skippable: &[bool] = if *posed && !hidden.is_empty() {
+        hidden.as_slice()
+    } else {
+        &[]
+    };
+    let compiled_rig = compiled_rig.as_ref().expect("compiled rig initialized");
+    if let Err(error) = skin_geosets_compiled(
         Rig {
             blend: None,
             interval: scene.clip.map_or([0, 0], |clip| clip.interval),
@@ -2180,31 +2325,36 @@ pub fn advance(
             global_durations: &scene.global_durations,
             camera_pose: scene.camera_pose.as_ref(),
             look_at: None,
-            hidden: &[],
+            hidden: skippable,
         },
+        compiled_rig,
+        skin_scratch,
         &scene.handles,
         frame,
         elapsed_ms as u32,
         &mut meshes,
-    );
-    let skeleton = match skeleton {
-        Ok(skeleton) => skeleton,
-        Err(error) => {
-            error!("{}: {error}", scene.texture_bindings.source);
-            return;
-        }
-    };
+    ) {
+        error!("{}: {error}", scene.texture_bindings.source);
+        return;
+    }
     if let Some(lighting) = &scene.lighting
-        && let Err(error) = lighting.apply(
+        && let Err(error) = lighting.apply_compiled(
             model,
-            &skeleton,
+            compiled_rig,
+            &skin_scratch.matrices,
             (&scene.handles, &scene.opacity_materials),
             (frame, elapsed_ms),
-            (&mut meshes, &mut materials),
+            crate::menu_lighting::CompiledLightOut {
+                meshes: &mut meshes,
+                materials: &mut materials,
+                colours,
+                normal_groups,
+            },
         )
     {
         error!("{error}");
     }
+    scratch.posed = true;
 }
 
 #[cfg(test)]

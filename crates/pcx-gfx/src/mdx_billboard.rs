@@ -96,11 +96,30 @@ impl CameraPosePlan {
     }
 
     pub fn pose(&self, poses: &[pcx_mdl::Pose]) -> Result<Skeleton, &'static str> {
+        let mut matrices = Vec::new();
+        let mut rotations = Vec::new();
+        self.pose_matrices_into(poses, &mut matrices, &mut rotations)?;
+        Ok(Skeleton {
+            matrices,
+            ids: self.joints.iter().map(|joint| joint.id).collect(),
+            names: self.joints.iter().map(|joint| joint.name.clone()).collect(),
+        })
+    }
+
+    /// Evaluate billboarded bone matrices into caller-owned buffers (zero allocations once warmed).
+    pub fn pose_matrices_into(
+        &self,
+        poses: &[pcx_mdl::Pose],
+        matrices: &mut Vec<[f32; 16]>,
+        rotations: &mut Vec<Quat>,
+    ) -> Result<(), &'static str> {
         if poses.len() != self.joints.len() {
             return Err("billboard pose count differs from checked hierarchy");
         }
-        let mut matrices = vec![pcx_mdl::identity(); self.joints.len()];
-        let mut rotations = vec![Quat::IDENTITY; self.joints.len()];
+        matrices.clear();
+        matrices.resize(self.joints.len(), pcx_mdl::identity());
+        rotations.clear();
+        rotations.resize(self.joints.len(), Quat::IDENTITY);
         for &i in &self.order {
             let joint = &self.joints[i];
             let parent = joint.parent.map_or(pcx_mdl::identity(), |p| matrices[p]);
@@ -130,11 +149,7 @@ impl CameraPosePlan {
             matrices[i] = matrix.to_cols_array();
             rotations[i] = rotation.normalize();
         }
-        Ok(Skeleton {
-            matrices,
-            ids: self.joints.iter().map(|joint| joint.id).collect(),
-            names: self.joints.iter().map(|joint| joint.name.clone()).collect(),
-        })
+        Ok(())
     }
 }
 

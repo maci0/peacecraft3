@@ -505,6 +505,225 @@ pub fn group_matrices(mesh: &LoadedMesh, skeleton: &Skeleton) -> Vec<Option<[f32
     groups
 }
 
+/// Precomputed bone-slot resolution for one geoset's `MTGC`/`MATS` matrix groups.
+///
+/// Built once per model so per-frame skinning and normal transforms index directly into
+/// `skeleton.matrices` without linear `skeleton.ids` scans.
+#[derive(Debug, Clone)]
+pub struct CompiledMeshSkin {
+    /// Resolved skeleton matrix indices for all matrix groups, concatenated.
+    group_bones: Vec<u32>,
+    /// `(start, count)` slice into `group_bones` for each matrix group.
+    group_spans: Vec<(u32, u32)>,
+    /// Resolved skeleton matrix index of the first `MATS` entry in each matrix group
+    /// (matches normal skinning's first-matrix rule).
+    pub first_bone: Vec<Option<u32>>,
+}
+
+impl CompiledMeshSkin {
+    /// Resolve `mesh`'s `MATS` bone IDs against `skeleton_ids` using first-match semantics.
+    pub fn compile(mesh: &LoadedMesh, skeleton_ids: &[u32]) -> Self {
+        let mut first_id_to_index = std::collections::HashMap::with_capacity(skeleton_ids.len());
+        for (idx, &id) in skeleton_ids.iter().enumerate() {
+            first_id_to_index.entry(id).or_insert(idx as u32);
+        }
+        let mut group_bones = Vec::with_capacity(mesh.bone_indices.len());
+        let mut group_spans = Vec::with_capacity(mesh.group_counts.len());
+        let mut first_bone = Vec::with_capacity(mesh.group_counts.len());
+        let mut at = 0usize;
+        for &c in &mesh.group_counts {
+            let n = c as usize;
+            let end = at.saturating_add(n).min(mesh.bone_indices.len());
+            let slice = mesh.bone_indices.get(at..end).unwrap_or(&[]);
+            let first = slice
+                .first()
+                .and_then(|id| first_id_to_index.get(id).copied());
+            first_bone.push(first);
+            let start = group_bones.len() as u32;
+            for id in slice {
+                if let Some(&idx) = first_id_to_index.get(id) {
+                    group_bones.push(idx);
+                }
+            }
+            let count = (group_bones.len() as u32) - start;
+            group_spans.push((start, count));
+            at = at.saturating_add(n);
+        }
+        Self {
+            group_bones,
+            group_spans,
+            first_bone,
+        }
+    }
+}
+
+/// Precomputed skeleton topology and per-geoset bone-index tables for a model.
+#[derive(Debug, Clone)]
+pub struct CompiledRig {
+    pub skeleton: pcx_mdl::CompiledSkeleton,
+    pub ids: Vec<u32>,
+    pub geosets: Vec<CompiledMeshSkin>,
+}
+
+impl CompiledRig {
+    /// Compile skeleton topology and geoset group lookups once for a loaded model.
+    pub fn new(model: &LoadedModel, bones: &[pcx_mdl::Bone], pivots: &pcx_mdl::Pivots) -> Self {
+        let skeleton = pcx_mdl::CompiledSkeleton::from_bones(bones, pivots);
+        let ids: Vec<u32> = bones.iter().map(|b| b.object_id).collect();
+        let geosets = model
+            .meshes
+            .iter()
+            .map(|mesh| CompiledMeshSkin::compile(mesh, &ids))
+            .collect();
+        Self {
+            skeleton,
+            ids,
+            geosets,
+        }
+    }
+}
+
+/// Reusable per-actor scratch buffers for zero-allocation posing and skinning.
+#[derive(Debug, Default, Clone)]
+pub struct SkinScratch {
+    pub poses: Vec<pcx_mdl::Pose>,
+    pub matrices: Vec<[f32; 16]>,
+    pub rotations: Vec<Quat>,
+    pub group_matrices: Vec<Option<[f32; 16]>>,
+    pub positions: Vec<[f32; 3]>,
+    /// Last applied group matrices per geoset; unchanged geosets skip vertex skinning completely.
+    pub last_geoset_groups: Vec<Vec<Option<[f32; 16]>>>,
+    /// Whether each geoset's group matrices changed on the most recent pose.
+    pub geoset_changed: Vec<bool>,
+}
+
+/// Compute blended 4x4 group matrices into `out` using precomputed bone indices (zero allocations).
+pub fn group_matrices_compiled(
+    compiled: &CompiledMeshSkin,
+    matrices: &[[f32; 16]],
+    out: &mut Vec<Option<[f32; 16]>>,
+) {
+    out.clear();
+    out.reserve(compiled.group_spans.len());
+    for &(start, count) in &compiled.group_spans {
+        let blended = match count {
+            0 => None,
+            1 => matrices
+                .get(compiled.group_bones[start as usize] as usize)
+                .copied(),
+            k => {
+                let mut sum = [0.0f32; 16];
+                let mut resolved = 0u32;
+                let mut first = None;
+                let end = (start + k) as usize;
+                for &idx in &compiled.group_bones[start as usize..end] {
+                    if let Some(m) = matrices.get(idx as usize) {
+                        if resolved == 0 {
+                            first = Some(*m);
+                        }
+                        for (acc, &val) in sum.iter_mut().zip(m.iter()) {
+                            *acc += val;
+                        }
+                        resolved += 1;
+                    }
+                }
+                match resolved {
+                    0 => None,
+                    1 => first,
+                    n => {
+                        let inv = 1.0 / (n as f32);
+                        for acc in &mut sum {
+                            *acc *= inv;
+                        }
+                        Some(sum)
+                    }
+                }
+            }
+        };
+        out.push(blended);
+    }
+}
+
+/// Skins a mesh's vertices into `out` using precomputed blended `groups` (zero allocations).
+#[cfg_attr(
+    feature = "profile-cpu",
+    tracing::instrument(skip_all, target = "pcx_cpu", name = "animation.skin_mesh")
+)]
+pub fn skin_mesh_with_groups_into(
+    mesh: &LoadedMesh,
+    groups: &[Option<[f32; 16]>],
+    out: &mut Vec<[f32; 3]>,
+) {
+    out.clear();
+    out.reserve(mesh.positions.len());
+    let vgroups = mesh.vertex_groups.as_slice();
+    for (i, &p) in mesh.positions.iter().enumerate() {
+        let bone = vgroups
+            .get(i)
+            .and_then(|&g| groups.get(g as usize).and_then(Option::as_ref));
+        out.push(match bone {
+            Some(m) => pcx_mdl::transform_point(m, p),
+            None => p,
+        });
+    }
+}
+
+/// Skins a mesh's vertices into `out` using precomputed group lookups (zero allocations).
+#[cfg_attr(
+    feature = "profile-cpu",
+    tracing::instrument(skip_all, target = "pcx_cpu", name = "animation.skin_mesh")
+)]
+pub fn skin_mesh_compiled_into(
+    mesh: &LoadedMesh,
+    compiled: &CompiledMeshSkin,
+    matrices: &[[f32; 16]],
+    group_scratch: &mut Vec<Option<[f32; 16]>>,
+    out: &mut Vec<[f32; 3]>,
+) {
+    group_matrices_compiled(compiled, matrices, group_scratch);
+    skin_mesh_with_groups_into(mesh, group_scratch.as_slice(), out);
+}
+
+/// Avoid marking a mesh changed (and uploading it again) when its position bits match.
+/// When changed, copies in-place into the existing vertex buffer when lengths match,
+/// avoiding heap allocation and deallocation.
+#[cfg_attr(
+    feature = "profile-cpu",
+    tracing::instrument(skip_all, target = "pcx_cpu", name = "render.mesh_positions")
+)]
+pub fn set_mesh_positions_slice(
+    meshes: &mut Assets<Mesh>,
+    handle: &Handle<Mesh>,
+    positions: &[[f32; 3]],
+) -> bool {
+    let Some(mesh) = meshes.get(handle) else {
+        return false;
+    };
+    if mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|a| a.as_float3())
+        .is_some_and(|old| {
+            old.len() == positions.len()
+                && old
+                    .iter()
+                    .zip(positions)
+                    .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits))
+        })
+    {
+        return false;
+    }
+    let mut mesh = meshes.get_mut(handle).expect("checked mesh");
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(existing)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        && existing.len() == positions.len()
+    {
+        existing.copy_from_slice(positions);
+        return true;
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.to_vec());
+    true
+}
+
 /// Skins a mesh's vertices by a posed skeleton.
 ///
 /// Each `GNDX` group selects a node-ID span from `MATS`, averaging all

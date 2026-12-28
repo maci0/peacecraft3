@@ -139,11 +139,14 @@ pub(super) fn project<'a>(
         }
         if let Some(actor) = state.doodads.actors.get_mut(&index) {
             if let Ok(mut visibility) = queries.visibility.get_mut(actor.root) {
-                *visibility = if row.shown {
+                let wanted = if row.shown {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
                 };
+                if *visibility != wanted {
+                    *visibility = wanted;
+                }
             }
             let fog_tint = input.object_fog.map_or([1.0; 3], |fog| {
                 fog.tint([row.source.position[0], row.source.position[1]])
@@ -176,27 +179,32 @@ pub(super) fn advance_particles<'a>(
     now: f64,
     parameters: &pcx_play::menu_lighting::Parameters,
 ) {
+    let Ok((_, camera, ..)) = queries.scene.single() else {
+        return;
+    };
+    let camera_rotation = camera.rotation;
     for (index, row) in rows.enumerate() {
+        let Some(actor) = state.doodads.actors.get_mut(&index) else {
+            continue;
+        };
+        if actor.particles.is_none() {
+            continue;
+        }
         let id = row.source.creation_number;
         let Ok(appearance) = &row.appearance else {
             continue;
         };
-        if let Some(actor) = state.doodads.actors.get_mut(&index)
-            && let Ok((_, camera, ..)) = queries.scene.single()
-        {
-            let local_camera = Transform::from_rotation(
-                actor.world_transform.rotation.inverse() * camera.rotation,
-            );
-            if let Err(error) = actor.advance_particles(
-                &appearance.animation,
-                now,
-                &local_camera,
-                assets,
-                &mut queries.visibility,
-                parameters,
-            ) {
-                state.last_error = Some(format!("doodad {id}: {error}"));
-            }
+        let local_camera =
+            Transform::from_rotation(actor.world_transform.rotation.inverse() * camera_rotation);
+        if let Err(error) = actor.advance_particles(
+            &appearance.animation,
+            now,
+            &local_camera,
+            assets,
+            &mut queries.visibility,
+            parameters,
+        ) {
+            state.last_error = Some(format!("doodad {id}: {error}"));
         }
     }
 }

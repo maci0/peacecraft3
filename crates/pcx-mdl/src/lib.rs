@@ -1573,10 +1573,132 @@ pub fn bone_matrices(
     bone_matrices_from_poses(bones, parent, pivots, &poses)
 }
 
+/// Precomputed skeleton topology and pivots for zero-allocation per-frame posing.
+///
+/// Produces bit-identical matrices to [`bone_matrices_from_poses`] while avoiding
+/// per-frame `BoneIndex` construction, parent-map allocation, and topological sorting.
+#[derive(Debug, Clone)]
+pub struct CompiledSkeleton {
+    len: usize,
+    /// Non-cyclic bone indices in root-before-child evaluation order.
+    order: Vec<usize>,
+    /// Parent bone index for each bone (`None` for roots or self-parented bones).
+    parent: Vec<Option<usize>>,
+    /// Rest pivot position for each bone.
+    pivots: Vec<[f32; 3]>,
+    /// Fast `object_id -> bone_index` table.
+    by_id: BoneIndex,
+}
+
+impl CompiledSkeleton {
+    /// Precompute topology and pivots using an explicit `parent` lookup.
+    pub fn new(bones: &[Bone], parent: &dyn Fn(u32) -> Option<u32>, pivots: &Pivots) -> Self {
+        let by_id = BoneIndex::new(bones);
+        let mut links: Vec<(Option<usize>, bool)> = bones
+            .iter()
+            .map(|b| (parent(b.object_id).and_then(|p| by_id.get(p)), false))
+            .collect();
+        let mut order = Vec::with_capacity(bones.len());
+        let mut chain = Vec::with_capacity(bones.len());
+
+        for start in 0..bones.len() {
+            if links[start].1 {
+                continue;
+            }
+            chain.clear();
+            let mut cur = Some(start);
+            while let Some(i) = cur {
+                if links[i].1 {
+                    break;
+                }
+                if chain.contains(&i) {
+                    chain.truncate(chain.iter().position(|&x| x == i).unwrap());
+                    break;
+                }
+                chain.push(i);
+                cur = links[i].0;
+            }
+            for &i in chain.iter().rev() {
+                order.push(i);
+                links[i].1 = true;
+            }
+        }
+
+        let parent_idx = links
+            .into_iter()
+            .enumerate()
+            .map(|(i, (p, _))| p.filter(|&p| p != i))
+            .collect();
+        let bone_pivots = bones
+            .iter()
+            .map(|b| pivots.position(b.object_id).unwrap_or([0.0; 3]))
+            .collect();
+
+        Self {
+            len: bones.len(),
+            order,
+            parent: parent_idx,
+            pivots: bone_pivots,
+            by_id,
+        }
+    }
+
+    /// Precompute topology resolving each bone's `parent_id` against the supplied `bones` list.
+    ///
+    /// Matches the first-bone-wins parent rule used by `pcx_gfx`: a repeated `object_id`
+    /// takes the first bone's `parent_id`, and a `parent_id` absent from `bones` is a root.
+    pub fn from_bones(bones: &[Bone], pivots: &Pivots) -> Self {
+        let mut parent_ids = std::collections::HashMap::with_capacity(bones.len());
+        for b in bones {
+            parent_ids.entry(b.object_id).or_insert(b.parent_id);
+        }
+        let parents: std::collections::HashMap<u32, u32> = parent_ids
+            .iter()
+            .filter_map(|(&id, &parent)| {
+                let parent = u32::try_from(parent).ok()?;
+                parent_ids.contains_key(&parent).then_some((id, parent))
+            })
+            .collect();
+        Self::new(bones, &|id| parents.get(&id).copied(), pivots)
+    }
+
+    /// Number of bones in this compiled skeleton.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True when the skeleton has no bones.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Look up the bone array index for an MDX node `object_id` in O(1).
+    #[inline]
+    pub fn index_of(&self, object_id: u32) -> Option<usize> {
+        self.by_id.get(object_id)
+    }
+
+    /// Compose `poses` into `out` with zero heap allocations once `out` has capacity `self.len()`.
+    #[cfg_attr(
+        feature = "profile-cpu",
+        tracing::instrument(skip_all, target = "pcx_cpu", name = "animation.bone_matrices")
+    )]
+    pub fn bone_matrices_into(&self, poses: &[Pose], out: &mut Vec<[f32; 16]>) {
+        out.clear();
+        out.resize(self.len, [0.0f32; 16]);
+        for &i in &self.order {
+            let pose = poses.get(i).copied().unwrap_or_default();
+            let base = self.parent[i].map(|p| &out[p]);
+            out[i] = compose_onto(base.unwrap_or(&IDENTITY), pose, self.pivots[i]);
+        }
+    }
+}
+
 /// Object id to bone index; a later bone with the same id replaces an earlier one.
 ///
 /// Ids are node indices, so a flat table serves every ordinary model without
 /// hashing. Ids far past the bone count use a map instead of a huge table.
+#[derive(Debug, Clone)]
 enum BoneIndex {
     Flat(Vec<u32>),
     Sparse(std::collections::HashMap<u32, usize>),
@@ -7789,6 +7911,52 @@ mod compose_tests {
         assert_eq!(world[1], [0.0; 16]);
         assert_eq!(world[2], [0.0; 16]);
         assert_eq!(&world[3][12..15], &[1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn compiled_skeleton_matches_bone_matrices_from_poses_bit_for_bit() {
+        let cases: &[(&[u32], &[Option<u32>])] = &[
+            (&[0, 1, 2, 3], &[None, Some(0), Some(1), Some(0)]),
+            (&[10, 2, 500, 7], &[Some(500), None, Some(2), Some(10)]),
+            (&[5, 5, 6], &[None, None, Some(5)]),
+            (&[0, 1, 2, 3], &[Some(1), Some(0), Some(2), None]),
+        ];
+        for &(ids, parents) in cases {
+            let bones: Vec<Bone> = ids
+                .iter()
+                .zip(parents)
+                .map(|(&id, &p)| Bone {
+                    offset: 0,
+                    span: 0,
+                    name: format!("b{id}"),
+                    object_id: id,
+                    parent_id: p.map_or(-1, |x| x as i32),
+                    flags: 0,
+                    tracks: Vec::new(),
+                    geoset_id: -1,
+                    geoset_anim_id: -1,
+                })
+                .collect();
+            let poses: Vec<Pose> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, _)| Pose {
+                    translation: [i as f32 * 1.5, -(i as f32), 0.25],
+                    rotation: [0.0, 0.0, (i as f32 * 0.2).sin(), (i as f32 * 0.2).cos()],
+                    scale: [1.0, 1.0, 1.0],
+                })
+                .collect();
+            let pivots = Pivots(vec![[0.5, -0.25, 1.0]; 512]);
+            let lookup = |id: u32| ids.iter().position(|&x| x == id).and_then(|i| parents[i]);
+            let expected = bone_matrices_from_poses(&bones, &lookup, &pivots, &poses);
+            let compiled = CompiledSkeleton::new(&bones, &lookup, &pivots);
+            let mut got = Vec::new();
+            compiled.bone_matrices_into(&poses, &mut got);
+            assert_eq!(got.len(), expected.len());
+            for (g, e) in got.iter().zip(&expected) {
+                assert_eq!(g.map(f32::to_bits), e.map(f32::to_bits));
+            }
+        }
     }
 }
 

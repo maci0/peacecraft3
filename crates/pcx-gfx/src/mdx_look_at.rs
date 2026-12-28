@@ -13,7 +13,18 @@ pub fn apply(
     bone: &str,
     target: Vec3,
 ) -> Result<(), &'static str> {
-    if !target.is_finite() || skeleton.matrices.len() != bones.len() {
+    apply_matrices(&mut skeleton.matrices, bones, pivots, bone, target)
+}
+
+/// Same as [`apply`], operating directly on a slice of bone matrices.
+pub fn apply_matrices(
+    matrices: &mut [[f32; 16]],
+    bones: &[pcx_mdl::Bone],
+    pivots: &pcx_mdl::Pivots,
+    bone: &str,
+    target: Vec3,
+) -> Result<(), &'static str> {
+    if !target.is_finite() || matrices.len() != bones.len() {
         return Err("invalid look-at target or skeleton shape");
     }
     let mut matching = bones
@@ -24,7 +35,7 @@ pub fn apply(
     if matching.next().is_some() {
         return Err("look-at bone is ambiguous");
     }
-    let matrix = Mat4::from_cols_array(&skeleton.matrices[index]);
+    let matrix = Mat4::from_cols_array(&matrices[index]);
     let pivot = matrix.transform_point3(Vec3::from(
         pivots
             .position(joint.object_id)
@@ -58,8 +69,7 @@ pub fn apply(
         if std::mem::replace(&mut visited[i], true) {
             continue;
         }
-        skeleton.matrices[i] =
-            (correction * Mat4::from_cols_array(&skeleton.matrices[i])).to_cols_array();
+        matrices[i] = (correction * Mat4::from_cols_array(&matrices[i])).to_cols_array();
         if let Ok(id) = i32::try_from(bones[i].object_id)
             && let Some(descendants) = children.get(&id)
         {

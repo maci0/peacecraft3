@@ -139,46 +139,78 @@ impl Plugin for MenuParticleOrderPlugin {
     }
 }
 
+#[derive(Default)]
+struct OrderScratch {
+    present: HashSet<MainEntity>,
+    item_owners: HashSet<MainEntity>,
+    selected: Vec<(usize, MainEntity, SourceOrder, f32)>,
+    seen: HashSet<(u8, u32)>,
+    slots: Vec<usize>,
+    ranks: MainEntityHashMap<usize>,
+}
+
 fn order_backgrounds(
     views: Query<(&ExtractedView, &SourceOrderView)>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     mut reported: Local<HashSet<MainEntity>>,
+    mut scratch: Local<OrderScratch>,
 ) {
     reported.retain(|owner| views.iter().any(|(_, view)| view.owners.contains(owner)));
     for (view, source) in &views {
         if let Some(phase) = phases.get_mut(&view.retained_view_entity) {
-            order_view(phase, source, &mut reported);
+            order_view_with_scratch(phase, source, &mut reported, &mut scratch);
         }
     }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct BenchOrderScratch(OrderScratch);
+
+#[cfg(test)]
+pub(crate) fn order_view_for_bench(
+    phase: &mut SortedRenderPhase<Transparent3d>,
+    source: &SourceOrderView,
+    reported: &mut HashSet<MainEntity>,
+    scratch: &mut BenchOrderScratch,
+) {
+    order_view_with_scratch(phase, source, reported, &mut scratch.0);
 }
 
 /// Orders every owner's slots of one view's phase. An owner with no item in the phase
 /// reorders nothing, so only owners present in it need a pass; a refused budget or a
 /// repeated entity fails every owner, which is reported for each.
+#[cfg(test)]
 fn order_view(
     phase: &mut SortedRenderPhase<Transparent3d>,
     source: &SourceOrderView,
     reported: &mut HashSet<MainEntity>,
 ) {
-    let mut present = HashSet::new();
+    let mut scratch = OrderScratch::default();
+    order_view_with_scratch(phase, source, reported, &mut scratch);
+}
+
+fn order_view_with_scratch(
+    phase: &mut SortedRenderPhase<Transparent3d>,
+    source: &SourceOrderView,
+    reported: &mut HashSet<MainEntity>,
+    scratch: &mut OrderScratch,
+) {
+    scratch.present.clear();
+    scratch.item_owners.clear();
     let mut repeated = false;
     for item in phase.items.values() {
-        repeated |= !present.insert(item.entity.1);
+        repeated |= !scratch.present.insert(item.entity.1);
     }
-    let all_owners = phase.items.len() > source.max_phase_items
-        || source.orders.len() > source.max_phase_items
-        || repeated;
-    let item_owners: HashSet<MainEntity> = present
-        .iter()
-        .filter_map(|entity| source.orders.get(entity))
-        .map(|order| order.owner)
-        .collect();
-    for &owner in source.owners.iter() {
-        if !all_owners && !item_owners.contains(&owner) {
-            continue;
-        }
-        if let Err(failure) = order_phase(phase, owner, &source.orders, source.max_phase_items) {
-            // Keep geometry; a refused particle batch must never fall back to Bevy's distance-only submission.
+    let over_budget =
+        phase.items.len() > source.max_phase_items || source.orders.len() > source.max_phase_items;
+    if over_budget || repeated {
+        let failure = if over_budget {
+            OrderFailure::Budget
+        } else {
+            OrderFailure::DuplicateEntity
+        };
+        for &owner in source.owners.iter() {
             phase.items.retain(|_, item| {
                 !source
                     .orders
@@ -189,6 +221,114 @@ fn order_view(
                 error!("{}: PRE2 submission disabled: {:?}", source.source, failure);
             }
         }
+        return;
+    }
+    for entity in &scratch.present {
+        if let Some(order) = source.orders.get(entity) {
+            scratch.item_owners.insert(order.owner);
+        }
+    }
+    if scratch.item_owners.is_empty() {
+        return;
+    }
+    // Single-pass rank assignment across all active owners, followed by at most one sort.
+    scratch.ranks.clear();
+    scratch.ranks.reserve(phase.items.len());
+    for (slot, (_, item)) in phase.items.iter().enumerate() {
+        scratch.ranks.insert(item.entity.1, slot);
+    }
+    let mut any_reordered = false;
+    let mut any_failed = false;
+    for &owner in source.owners.iter() {
+        if !scratch.item_owners.contains(&owner) {
+            continue;
+        }
+        scratch.selected.clear();
+        for (slot, (_, item)) in phase.items.iter().enumerate() {
+            let Some(order) = source
+                .orders
+                .get(&item.entity.1)
+                .filter(|order| order.owner == owner)
+            else {
+                continue;
+            };
+            scratch
+                .selected
+                .push((slot, item.entity.1, *order, item.distance));
+        }
+        scratch.selected.sort_by(|a, b| {
+            a.2.priority_plane
+                .cmp(&b.2.priority_plane)
+                .then_with(|| a.2.sort_far_z.cmp(&b.2.sort_far_z))
+                .then_with(|| {
+                    if a.2.sort_far_z {
+                        b.3.total_cmp(&a.3)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| a.2.kind.cmp(&b.2.kind))
+                .then_with(|| a.2.ordinal.cmp(&b.2.ordinal))
+        });
+        scratch.seen.clear();
+        let mut duplicate_ordinal = false;
+        for (_, _, order, _) in &scratch.selected {
+            if !scratch.seen.insert((order.kind as u8, order.ordinal)) {
+                duplicate_ordinal = true;
+                break;
+            }
+        }
+        if duplicate_ordinal {
+            any_failed = true;
+            phase.items.retain(|_, item| {
+                !source
+                    .orders
+                    .get(&item.entity.1)
+                    .is_some_and(|order| order.owner == owner && order.kind == SourceKind::Particle)
+            });
+            if reported.insert(owner) {
+                error!(
+                    "{}: PRE2 submission disabled: {:?}",
+                    source.source,
+                    OrderFailure::DuplicateOrdinal
+                );
+            }
+            continue;
+        }
+        if any_failed {
+            // Slots shifted after `retain`; rebuild ranks for remaining owners via fallback.
+            if let Err(failure) = order_phase(phase, owner, &source.orders, source.max_phase_items)
+            {
+                phase.items.retain(|_, item| {
+                    !source.orders.get(&item.entity.1).is_some_and(|order| {
+                        order.owner == owner && order.kind == SourceKind::Particle
+                    })
+                });
+                if reported.insert(owner) {
+                    error!("{}: PRE2 submission disabled: {:?}", source.source, failure);
+                }
+            }
+            continue;
+        }
+        scratch.slots.clear();
+        scratch
+            .slots
+            .extend(scratch.selected.iter().map(|(slot, _, _, _)| *slot));
+        scratch.slots.sort_unstable();
+        for (&target_slot, &(orig_slot, entity, _, _)) in
+            scratch.slots.iter().zip(scratch.selected.iter())
+        {
+            if target_slot != orig_slot {
+                any_reordered = true;
+            }
+            scratch.ranks.insert(entity, target_slot);
+        }
+    }
+    if any_reordered && !any_failed {
+        let ranks = &scratch.ranks;
+        phase
+            .items
+            .sort_unstable_by_key(|_, item| ranks[&item.entity.1]);
     }
 }
 

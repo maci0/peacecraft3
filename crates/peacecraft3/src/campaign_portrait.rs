@@ -90,6 +90,13 @@ struct Scene {
     size: UVec2,
     elapsed: std::time::Duration,
     geosets: model_scene::Geosets,
+    compiled_rig: pcx_gfx::CompiledRig,
+    skin_scratch: pcx_gfx::SkinScratch,
+    billboard: pcx_gfx::mdx_billboard::CameraPosePlan,
+    colours: Vec<[f32; 4]>,
+    normal_groups: Vec<Option<Mat3>>,
+    hidden: Vec<bool>,
+    posed: bool,
     plan: Plan,
     /// Position inside `plan.idle` and how many idle loops completed.
     /// The draw is a deterministic splitmix of the unit id and cycle over the
@@ -820,6 +827,14 @@ fn spawn(
             .select_index(*seq, 0.)
             .map_err(|e| e.to_string())?;
     }
+    let compiled_rig = pcx_gfx::CompiledRig::new(
+        &plan.model,
+        plan.runtime.joints.joints(),
+        plan.runtime.joints.pivots(),
+    );
+    let billboard =
+        pcx_gfx::mdx_billboard::CameraPosePlan::checked(&plan.runtime.joints, Quat::IDENTITY)
+            .map_err(str::to_owned)?;
     Ok(Scene {
         key,
         parent,
@@ -832,6 +847,13 @@ fn spawn(
         size: UVec2::ONE,
         elapsed: std::time::Duration::ZERO,
         geosets,
+        compiled_rig,
+        skin_scratch: pcx_gfx::SkinScratch::default(),
+        billboard,
+        colours: Vec::new(),
+        normal_groups: Vec::new(),
+        hidden: Vec::new(),
+        posed: false,
         idle_pos,
         idle_cycle: 0,
         idle_started: std::time::Duration::ZERO,
@@ -935,15 +957,59 @@ fn advance(
             .sample(frame, elapsed)
             .map_err(str::to_owned)?,
     )?;
-    if let Ok(mut current) = transforms.get_mut(scene.camera_entity) {
+    if let Ok(mut current) = transforms.get_mut(scene.camera_entity)
+        && *current != transform
+    {
         *current = transform;
     }
-    let billboard = pcx_gfx::mdx_billboard::CameraPosePlan::checked(
-        &scene.plan.runtime.joints,
-        transform.rotation,
-    )
-    .map_err(str::to_owned)?;
-    let skeleton = model_scene::skin_geosets(
+    scene
+        .billboard
+        .set_camera(transform.rotation)
+        .map_err(str::to_owned)?;
+    scene.hidden.clear();
+    for (geoset, entity, handle) in &scene.geosets.bound {
+        let Some(current) = assets.materials.get(handle) else {
+            scene.hidden.push(false);
+            continue;
+        };
+        let alpha = scene
+            .plan
+            .opacity
+            .sample(*geoset, frame, elapsed)
+            .unwrap_or_else(|| current.base.base_color.alpha());
+        let rgb = scene
+            .plan
+            .opacity
+            .sample_material_colour(*geoset, frame, elapsed)
+            .map_err(|e| e.to_string())?;
+        let authored =
+            model_scene::checked_geoset_colour(*geoset, rgb, alpha).map_err(|e| e.to_string())?;
+        let c = authored.to_linear();
+        let wanted = Color::linear_rgba(
+            c.red * scene.plan.tint[0],
+            c.green * scene.plan.tint[1],
+            c.blue * scene.plan.tint[2],
+            c.alpha,
+        );
+        let vis_wanted = if alpha <= 0.0 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        scene.hidden.push(vis_wanted == Visibility::Hidden);
+        if current.base.base_color != wanted
+            && let Some(mut material) = assets.materials.get_mut(handle)
+        {
+            material.base.base_color = wanted;
+        }
+        if let Ok(mut vis) = visibility.get_mut(*entity)
+            && *vis != vis_wanted
+        {
+            *vis = vis_wanted;
+        }
+    }
+    let skippable: &[bool] = if scene.posed { &scene.hidden } else { &[] };
+    model_scene::skin_geosets_compiled(
         model_scene::Rig {
             blend: None,
             interval: scene.plan.interval,
@@ -951,30 +1017,16 @@ fn advance(
             bones: scene.plan.runtime.joints.joints(),
             pivots: scene.plan.runtime.joints.pivots(),
             global_durations: &scene.plan.runtime.global_sequences,
-            camera_pose: Some(&billboard),
+            camera_pose: Some(&scene.billboard),
             look_at: None,
-            hidden: &[],
+            hidden: skippable,
         },
+        &scene.compiled_rig,
+        &mut scene.skin_scratch,
         &scene.geosets.handles,
         frame,
         u32::try_from(elapsed).map_err(|_| "portrait: global clock overflow")?,
         &mut assets.meshes,
-    )
-    .map_err(|e| e.to_string())?;
-    model_scene::apply_opacity(
-        &scene.plan.opacity,
-        &scene.geosets.bound,
-        frame,
-        elapsed,
-        &mut assets.materials,
-        visibility,
-    );
-    model_scene::apply_geoset_colour(
-        &scene.plan.opacity,
-        &scene.geosets.bound,
-        frame,
-        elapsed,
-        &mut assets.materials,
     )
     .map_err(|e| e.to_string())?;
     model_scene::apply_texture_selection(
@@ -993,40 +1045,19 @@ fn advance(
         &mut assets.materials,
     )
     .map_err(|e| e.to_string())?;
-    // Tint is fixed per plan; derive the wanted colour from the authored
-    // geoset colour (as apply_geoset_colour does) instead of multiplying the
-    // resident colour again each frame, which compounded and re-uploaded.
-    for (geoset, _, handle) in &scene.geosets.bound {
-        let Some(current) = assets.materials.get(handle) else {
-            continue;
-        };
-        let rgb = scene
-            .plan
-            .opacity
-            .sample_material_colour(*geoset, frame, elapsed)
-            .expect("validated colour sample");
-        let authored =
-            model_scene::checked_geoset_colour(*geoset, rgb, current.base.base_color.alpha())
-                .expect("validated representable colour");
-        let c = authored.to_linear();
-        let wanted = Color::linear_rgba(
-            c.red * scene.plan.tint[0],
-            c.green * scene.plan.tint[1],
-            c.blue * scene.plan.tint[2],
-            c.alpha,
-        );
-        if current.base.base_color != wanted
-            && let Some(mut material) = assets.materials.get_mut(handle)
-        {
-            material.base.base_color = wanted;
-        }
-    }
-    scene.plan.lighting.apply(
+    scene.posed = true;
+    scene.plan.lighting.apply_compiled(
         &scene.plan.model,
-        &skeleton,
+        &scene.compiled_rig,
+        &scene.skin_scratch.matrices,
         (&scene.geosets.handles, &scene.geosets.bound),
         (frame, elapsed),
-        (&mut assets.meshes, &mut assets.materials),
+        crate::menu_lighting::CompiledLightOut {
+            meshes: &mut assets.meshes,
+            materials: &mut assets.materials,
+            colours: &mut scene.colours,
+            normal_groups: &mut scene.normal_groups,
+        },
     )
 }
 fn retire(commands: &mut Commands, scene: Scene, assets: &mut DrawAssets) {
