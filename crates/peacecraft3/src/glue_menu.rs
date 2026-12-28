@@ -1141,15 +1141,23 @@ pub fn decorate_setting(
         "POPUPMENU" | "GLUEPOPUPMENU" => {
             if let Some(arrow_frame) = fdf.string(frame, "PopupArrowFrame") {
                 let arrow = setting_size(fdf, &arrow_frame)?;
-                if arrow.cmpgt(size).any() {
+                let inset = one_number(fdf, frame, "PopupButtonInset")?.unwrap_or(0.0);
+                if !inset.is_finite() || inset < 0.0 {
+                    return Err(FdfError::Unsupported {
+                        frame: frame.into(),
+                        property: "PopupButtonInset",
+                        value: format!("{inset:?}"),
+                    });
+                }
+                if arrow.cmpgt(size).any() || inset >= size.x - arrow.x {
                     return Err(FdfError::Unsupported {
                         frame: frame.into(),
                         property: "PopupArrowFrame",
-                        value: "arrow exceeds control rectangle".into(),
+                        value: "arrow and inset exceed control rectangle".into(),
                     });
                 }
                 let rect = Rect {
-                    left: size.x - arrow.x,
+                    left: size.x - arrow.x - inset,
                     bottom: (size.y - arrow.y) * 0.5,
                     width: arrow.x,
                     height: arrow.y,
@@ -2478,6 +2486,7 @@ Frame "BUTTON" "Arrow" {
  ControlBackdrop "Base",
 }
 Frame "GLUEPOPUPMENU" "Popup" {
+ PopupButtonInset 0.01,
  PopupArrowFrame "Arrow",
 }
 "#,
@@ -2562,7 +2571,7 @@ Frame "GLUEPOPUPMENU" "Popup" {
         };
         let arrow = world.get::<Children>(popup).unwrap()[0];
         let node = world.get::<Node>(arrow).unwrap();
-        percent(node.left, 90.0);
+        percent(node.left, 85.0);
         percent(node.top, 25.0);
         percent(node.width, 10.0);
         percent(node.height, 50.0);
