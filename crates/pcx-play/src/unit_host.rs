@@ -64,6 +64,8 @@ const GET_INVULNERABLE: &str = "BlzIsUnitInvulnerable";
 const SET_STATE: &str = "SetUnitState";
 const UNIT_OWNED_BY_PLAYER: &str = "IsUnitOwnedByPlayer";
 const UNIT_LEVEL: &str = "GetUnitLevel";
+const IS_UNIT: &str = "IsUnit";
+const IS_UNIT_RACE: &str = "IsUnitRace";
 /// Natives that read the player's count manager with a `(player, includeIncomplete)` signature.
 const PLAYER_COUNT_NATIVES: [&str; 2] = ["GetPlayerStructureCount", "GetPlayerUnitCount"];
 const CONVERT_STATE: &str = "ConvertUnitState";
@@ -1459,6 +1461,19 @@ impl ObjectHost {
         if name == UNIT_LEVEL && self.inner.program.natives().get(name).is_some() {
             return Some(self.unit_level(args));
         }
+        if name == IS_UNIT && self.inner.program.natives().get(name).is_some() {
+            return Some(self.is_unit(args));
+        }
+        if name == IS_UNIT_RACE
+            && self.inner.program.natives().get(name).is_some()
+            && self
+                .numeric
+                .as_ref()
+                .and_then(crate::script_numeric::NumericPolicy::unit_race_table)
+                .is_some()
+        {
+            return Some(self.is_unit_race(args));
+        }
         if name == "GetUnitRace"
             && self.inner.program.natives().get(name).is_some()
             && self
@@ -1718,6 +1733,118 @@ impl ObjectHost {
         self.player_settings(player)
             .map_err(|e| self.inner.error(UNIT_OWNED_BY_PLAYER, e.failure))?;
         Ok(Value::Bool(owner == player))
+    }
+
+    /// `IsUnit` (`0x499a10`): returns `false` if either argument is null or removed;
+    /// foreign handle families are refused; otherwise compares handle identity.
+    fn is_unit(&self, args: &[Value]) -> Result<Value, Error> {
+        Self::contract(
+            &self.inner,
+            IS_UNIT,
+            &["unit", "unit"],
+            "boolean",
+            true,
+            Some("unit"),
+        )?;
+        let natives = self.inner.program.natives();
+        if natives.get(IS_UNIT).map(|n| &n.source) != natives.get("CreateUnit").map(|n| &n.source) {
+            return Err(self.inner.error(IS_UNIT, Failure::Source));
+        }
+        let [left, right] = args else {
+            return Err(self.inner.error(
+                IS_UNIT,
+                Failure::UnitState("arguments do not match the unit native declaration"),
+            ));
+        };
+        let (left, right) = match (left, right) {
+            (Value::Null, Value::Null | Value::Handle(_)) | (Value::Handle(_), Value::Null) => {
+                return Ok(Value::Bool(false));
+            }
+            (Value::Handle(left), Value::Handle(right)) => (*left, *right),
+            _ => {
+                return Err(self.inner.error(
+                    IS_UNIT,
+                    Failure::UnitState("arguments do not match the unit native declaration"),
+                ));
+            }
+        };
+        let mut any_removed = false;
+        for id in [left, right] {
+            match self
+                .inner
+                .entry(id)
+                .map_err(|e| self.inner.error(IS_UNIT, e.failure))?
+            {
+                Entry::Unit { .. } => {}
+                Entry::RemovedUnit { .. } => any_removed = true,
+                _ => return Err(self.inner.error(IS_UNIT, Failure::WrongFamily)),
+            }
+        }
+        Ok(Value::Bool(!any_removed && left == right))
+    }
+
+    /// `IsUnitRace`: compares a unit's PE-mapped `UnitData.slk` `race` enumerand
+    /// against `whichRace`. Null or removed unit or null race yields `false`;
+    /// foreign handle families are refused.
+    fn is_unit_race(&self, args: &[Value]) -> Result<Value, Error> {
+        Self::contract(
+            &self.inner,
+            IS_UNIT_RACE,
+            &["unit", "race"],
+            "boolean",
+            true,
+            Some("unit"),
+        )?;
+        let natives = self.inner.program.natives();
+        if natives.get(IS_UNIT_RACE).map(|n| &n.source)
+            != natives.get("CreateUnit").map(|n| &n.source)
+        {
+            return Err(self.inner.error(IS_UNIT_RACE, Failure::Source));
+        }
+        let table = self
+            .numeric
+            .as_ref()
+            .and_then(crate::script_numeric::NumericPolicy::unit_race_table)
+            .ok_or_else(|| {
+                self.inner.error(
+                    IS_UNIT_RACE,
+                    Failure::UnitState("unit race table unavailable"),
+                )
+            })?;
+        let [unit, race] = args else {
+            return Err(self.inner.error(
+                IS_UNIT_RACE,
+                Failure::UnitState("arguments do not match the unit native declaration"),
+            ));
+        };
+        let (unit, race) = match (unit, race) {
+            (Value::Null, Value::Null | Value::Handle(_)) | (Value::Handle(_), Value::Null) => {
+                return Ok(Value::Bool(false));
+            }
+            (Value::Handle(unit), Value::Handle(race)) => (*unit, *race),
+            _ => {
+                return Err(self.inner.error(
+                    IS_UNIT_RACE,
+                    Failure::UnitState("arguments do not match the unit native declaration"),
+                ));
+            }
+        };
+        let definition = match self
+            .inner
+            .entry(unit)
+            .map_err(|e| self.inner.error(IS_UNIT_RACE, e.failure))?
+        {
+            Entry::Unit { record } => &record.definition,
+            Entry::RemovedUnit { .. } => return Ok(Value::Bool(false)),
+            _ => return Err(self.inner.error(IS_UNIT_RACE, Failure::WrongFamily)),
+        };
+        let expected = self
+            .inner
+            .symbolic_value(race, "race")
+            .map_err(|e| self.inner.error(IS_UNIT_RACE, e.failure))?;
+        let token = crate::script_numeric::unit_race_table::unit_data_race(definition)
+            .map_err(|msg| self.inner.error(IS_UNIT_RACE, Failure::UnitState(msg)))?;
+        Ok(Value::Bool(table.lookup(token) == expected))
     }
 
     /// `GetUnitLevel` (`0x4974d0`): null or removed unit yields `0`; heroes return

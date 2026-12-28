@@ -339,6 +339,14 @@ impl NumericPolicy {
     pub(crate) fn unit_race_table(&self) -> Option<&unit_race_table::UnitRaceTable> {
         self.unit_race_table.as_ref()
     }
+    #[cfg(test)]
+    pub(crate) fn with_test_unit_race_table(
+        mut self,
+        table: unit_race_table::UnitRaceTable,
+    ) -> Self {
+        self.unit_race_table = Some(table);
+        self
+    }
     pub(crate) fn equality_threshold(&self) -> f32 {
         self.equality_threshold
     }

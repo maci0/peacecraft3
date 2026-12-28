@@ -4583,5 +4583,179 @@ constant native GetUnitLevel takes unit whichUnit returns integer\n",
     );
 }
 
+#[test]
+fn is_unit_and_is_unit_race_match_native_guards() {
+    struct RaceCatalog;
+    impl ObjectCatalog for RaceCatalog {
+        fn resolve(&self, rawcode: [u8; 4]) -> Result<Definition, ResolutionProblem> {
+            let race = match &rawcode {
+                b"hfoo" => "alpha",
+                b"opeo" => "beta",
+                _ => {
+                    return Err(ResolutionProblem::MissingRawcode(pcx_objects::fourcc_text(
+                        rawcode,
+                    )));
+                }
+            };
+            let mut fields = BTreeMap::new();
+            fields.insert(
+                *b"urac",
+                ObjectField {
+                    metadata: Some(FieldDef {
+                        fourcc: *b"urac",
+                        from: SlkId::UnitMetaData,
+                        field: "race".into(),
+                        slk: "UnitData".into(),
+                        index: -1,
+                        declared: "string".into(),
+                        kind: FieldKind::Token,
+                        category: "stats".into(),
+                        source: FieldSource::Column {
+                            slk: SlkId::UnitData,
+                            column: "race".into(),
+                        },
+                        measured: true,
+                    }),
+                    value: Ok(FieldValue::Cell(race.into())),
+                },
+            );
+            Ok(definition(
+                rawcode,
+                pcx_objects::fourcc_text(rawcode),
+                ObjectKind::Unit,
+                fields,
+            ))
+        }
+    }
+    let common = script_common_with(
+        "widget",
+        true,
+        "\n\
+type race extends handle\n\
+constant native ConvertRace takes integer i returns race\n\
+native RemoveUnit takes unit u returns nothing\n\
+constant native IsUnit takes unit whichUnit, unit whichSpecifiedUnit returns boolean\n\
+constant native IsUnitRace takes unit whichUnit, race whichRace returns boolean\n",
+    );
+    let common = common.replacen(
+        "globals\n",
+        "globals\nconstant race R_ALPHA = ConvertRace(11)\nconstant race R_BETA = ConvertRace(22)\n",
+        1,
+    );
+    let ctx = context(300, &common, "// is_unit", "unit-catalog");
+    let enums = EnumHost::checked_selected(
+        ctx.scripts.shared_program(),
+        &ctx.map_digest.label,
+        &[
+            "ConvertPlacement",
+            "ConvertPlayerColor",
+            "ConvertRacePref",
+            "ConvertMapControl",
+            "ConvertRace",
+        ],
+        Limits {
+            max_handles: 32,
+            admission_steps: 1000,
+            expression_depth: 16,
+            expression_work: 1000,
+        },
+    )
+    .unwrap();
+    let (_, policy) = crate::player_handicap::tests::rules();
+    let race_table = crate::script_numeric::unit_race_table::UnitRaceTable::from_fixture(
+        0,
+        vec![("alpha".into(), 11), ("beta".into(), 22)],
+    );
+    let shared: Arc<dyn ObjectCatalog + Send + Sync> = Arc::new(RaceCatalog);
+    let mut host = ObjectHost::checked(enums)
+        .unwrap()
+        .with_script_numeric(policy.with_test_unit_race_table(race_table))
+        .with_players(Arc::clone(&ctx), slots_rule(301, -3, 9), budget())
+        .unwrap()
+        .with_unit_catalog(shared, source(), limits(2))
+        .unwrap();
+    let p0 = host.native("Player", &[Value::Int(0)]).unwrap();
+    let alpha_race = host.native("ConvertRace", &[Value::Int(11)]).unwrap();
+    let beta_race = host.native("ConvertRace", &[Value::Int(22)]).unwrap();
+    let u1 = host
+        .native(
+            "CreateUnit",
+            &[
+                p0.clone(),
+                Value::Int(i32::from_be_bytes(*b"hfoo")),
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap();
+    let u2 = host
+        .native(
+            "CreateUnit",
+            &[
+                p0.clone(),
+                Value::Int(i32::from_be_bytes(*b"opeo")),
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        host.native("IsUnit", &[u1.clone(), u1.clone()]).unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsUnit", &[u1.clone(), u2.clone()]).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitRace", &[u1.clone(), alpha_race.clone()])
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        host.native("IsUnitRace", &[u1.clone(), beta_race.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitRace", &[u2.clone(), beta_race]).unwrap(),
+        Value::Bool(true)
+    );
+    for args in [
+        vec![Value::Null, u1.clone()],
+        vec![u1.clone(), Value::Null],
+        vec![Value::Null, Value::Null],
+    ] {
+        assert_eq!(host.native("IsUnit", &args).unwrap(), Value::Bool(false));
+    }
+    for args in [
+        vec![Value::Null, alpha_race.clone()],
+        vec![u1.clone(), Value::Null],
+        vec![Value::Null, Value::Null],
+    ] {
+        assert_eq!(
+            host.native("IsUnitRace", &args).unwrap(),
+            Value::Bool(false)
+        );
+    }
+    assert!(host.native("IsUnit", &[p0.clone(), u1.clone()]).is_err());
+    assert!(
+        host.native("IsUnitRace", &[p0, alpha_race.clone()])
+            .is_err()
+    );
+    host.native("RemoveUnit", std::slice::from_ref(&u1))
+        .unwrap();
+    assert_eq!(
+        host.native("IsUnit", &[u1.clone(), u1.clone()]).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        host.native("IsUnitRace", &[u1, alpha_race]).unwrap(),
+        Value::Bool(false)
+    );
+}
+
 #[path = "group_membership_lifecycle_tests.rs"]
 mod group_membership_lifecycle;
