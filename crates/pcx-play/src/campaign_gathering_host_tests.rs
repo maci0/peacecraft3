@@ -1,5 +1,6 @@
 use super::*;
 use crate::campaign_gathering_policy::GatheringPolicy;
+use crate::playercolor_host::GatheringObservation;
 
 pub(crate) fn source_fields(structure: bool) -> Vec<([u8; 4], ObjectField)> {
     let mut field = geometry_field(Ok(FieldValue::Cell(
@@ -231,13 +232,22 @@ fn malformed_or_ambiguous_candidates_refuse_before_policy_write() {
     let host = &mut vm.host().inner;
     host.native("ShowUnit", &[Value::Handle(a), Value::Bool(false)])
         .unwrap();
-    assert!(host.stop_ai_gathering(4).is_err());
+    // Native 0xac3f50..0xac4010 skips hidden `a` and picks the remaining unit
+    // created by `admit` instead of failing.
+    host.stop_ai_gathering(4).unwrap();
+    let observed = host.campaign_gathering_state(owner).unwrap().unwrap();
+    assert_eq!(observed.enabled, Some(false));
+    let (other, pos) = observed.association.expect("remaining eligible unit");
+    assert_ne!(other, a);
+    assert_eq!(pos, [80.0, 16.0]);
+    host.native("ShowUnit", &[Value::Handle(other), Value::Bool(false)])
+        .unwrap();
     assert_eq!(
-        host.campaign_gathering_state(owner)
-            .unwrap()
-            .unwrap()
-            .enabled,
-        None
+        host.campaign_gathering_state(owner).unwrap().unwrap(),
+        GatheringObservation {
+            enabled: Some(false),
+            association: None,
+        }
     );
 }
 
@@ -267,7 +277,65 @@ fn owner_transfer_never_exposes_a_foreign_association() {
     host.stop_ai_gathering(4).unwrap();
     host.native("ShowUnit", &[Value::Handle(b), Value::Bool(false)])
         .unwrap();
-    assert!(host.campaign_gathering_state(owner).is_err());
+    assert_eq!(
+        host.campaign_gathering_state(owner).unwrap().unwrap(),
+        GatheringObservation {
+            enabled: Some(false),
+            association: None,
+        }
+    );
+}
+
+#[test]
+fn dynamic_ineligible_candidates_are_skipped_without_failing_stop_gathering() {
+    let mut vm = opened(true);
+    let hidden = unit(&vm, "A");
+    let paused = unit(&vm, "B");
+    let owner = admit(&mut vm);
+    let host = &mut vm.host().inner;
+    let Value::Handle(effected) = host
+        .native(
+            "CreateUnit",
+            &[
+                Value::Handle(owner),
+                Value::Int(i32::from_be_bytes(*b"U001")),
+                Value::Real(48.0),
+                Value::Real(48.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap()
+    else {
+        panic!("effected unit")
+    };
+    let Value::Handle(eligible) = host
+        .native(
+            "CreateUnit",
+            &[
+                Value::Handle(owner),
+                Value::Int(i32::from_be_bytes(*b"U001")),
+                Value::Real(64.0),
+                Value::Real(64.0),
+                Value::Real(0.0),
+            ],
+        )
+        .unwrap()
+    else {
+        panic!("eligible unit")
+    };
+    host.native("ShowUnit", &[Value::Handle(hidden), Value::Bool(false)])
+        .unwrap();
+    host.native("PauseUnit", &[Value::Handle(paused), Value::Bool(true)])
+        .unwrap();
+    host.test_record_effect_history(effected, true, None);
+    host.stop_ai_gathering(4).unwrap();
+    assert_eq!(
+        host.campaign_gathering_state(owner).unwrap().unwrap(),
+        GatheringObservation {
+            enabled: Some(false),
+            association: Some((eligible, [64.0, 64.0])),
+        }
+    );
 }
 
 #[test]

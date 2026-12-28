@@ -200,6 +200,7 @@ impl ObjectHost {
         owner: HandleId,
         native: &'static str,
     ) -> Result<Option<HandleId>, Error> {
+        let skip_ineligible = native == NATIVE;
         let number = self.player_settings(owner)?.number;
         self.campaign_gathering.as_ref().ok_or_else(|| {
             self.inner
@@ -230,17 +231,32 @@ impl ObjectHost {
             {
                 continue;
             }
-            // shortcut: the selected native's dynamic construction/instant-path
-            // flags have no current host equivalent; accept direct effect-free units.
+            // Native StopGathering (0xac3f50..0xac4010) skips ineligible units
+            // while walking [ai_player+0x28] and never refuses on dynamic unit
+            // states (summoned, hidden, paused, transferred, or effect-attached).
+            // Exact native bit identities ([esi+0x20]&1, [esi+0x454]&0x10, 0x696b50)
+            // remain unverified; match `live_gathering_unit` for StopGathering
+            // while preserving CreateCaptains' existing strict refusal until traced.
             if record.executed_owner != number
                 || record.summoned
                 || !record.shown
                 || record.paused_since.is_some()
-                || record.position.is_none()
+                || affected.contains(&unit)
+            {
+                if skip_ineligible {
+                    continue;
+                }
+                return Err(self.inner.error(
+                    native,
+                    Failure::UnitActivity(
+                        "candidate membership has unmodeled dynamic state".into(),
+                    ),
+                ));
+            }
+            if record.position.is_none()
                 || record
                     .position
                     .is_some_and(|position| position.iter().any(|value| !value.is_finite()))
-                || affected.contains(&unit)
             {
                 return Err(self.inner.error(
                     native,
