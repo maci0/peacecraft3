@@ -220,6 +220,10 @@ pub(crate) fn install(app: &mut App) {
 // Nine Bevy system params (commands, state, time, models, images, audio,
 // HUD, presentation, target) exceed the default arity lint; grouping them
 // would churn every system call site for no behavior change.
+fn transmission_has_portrait(rawcode: i32) -> bool {
+    rawcode != 0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn project(
     mut commands: Commands,
@@ -308,6 +312,11 @@ fn project(
     }
     let desired = if let Some((slot, scene)) = transmission {
         (|| {
+            // `Blizzard.j` `TransmissionFromUnitWithNameBJ` passes `portrait = 0`
+            // when `whichUnit == null` (narrator lines), meaning no portrait model.
+            if !transmission_has_portrait(scene.portrait) {
+                return Ok(None);
+            }
             let (model, definition) = objects
                 .unit_type_portrait_info(scene.portrait)?
                 .ok_or_else(|| "portrait: unit model unavailable".to_string())?;
@@ -1554,5 +1563,11 @@ mod tests {
             .try_insert(Visibility::Inherited);
         world.flush();
         assert!(world.get::<Visibility>(recycled).is_none());
+    }
+
+    #[test]
+    fn zero_transmission_portrait_means_no_portrait() {
+        assert!(!transmission_has_portrait(0));
+        assert!(transmission_has_portrait(i32::from_be_bytes(*b"ngol")));
     }
 }
