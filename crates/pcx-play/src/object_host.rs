@@ -194,6 +194,7 @@ pub struct ObjectHost {
     unit_explosions: Option<unit_explosion::UnitExplosions>,
     unit_food_use: Option<unit_food_use::UnitFoodUse>,
     sentinels: sentinel::Sentinels,
+    mass_teleports: mass_teleport::MassTeleports,
     player_removal: Option<player_removal::PlayerRemovalState>,
     localized_queries: Option<crate::script_localization::Bank>,
     game_pause: Option<Option<bool>>,
@@ -467,6 +468,7 @@ impl ObjectHost {
             unit_explosions: None,
             unit_food_use: None,
             sentinels: sentinel::Sentinels::default(),
+            mass_teleports: mass_teleport::MassTeleports::default(),
             item_drops: None,
             item_queries: None,
             item_sales: None,
@@ -1682,6 +1684,8 @@ mod item_creation;
 mod widget_enumeration;
 pub use item_creation::{ExecutedItem, ItemBudget, ItemCommand, ItemDrop};
 
+#[path = "mass_teleport_host.rs"]
+mod mass_teleport;
 #[path = "sentinel_host.rs"]
 mod sentinel;
 #[path = "unit_explosion_host.rs"]

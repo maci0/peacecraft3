@@ -2022,6 +2022,7 @@ impl ObjectHost {
         self.cancel_harvest(unit);
         self.cancel_unit_follow(unit);
         self.cancel_summon_cast(unit);
+        self.cancel_mass_teleport(unit);
         self.cancel_patrol(unit);
         self.forget_holy_cast(unit);
         self.forget_death_coil_cast(unit);
@@ -2488,6 +2489,19 @@ impl ObjectHost {
         ) {
             return Ok(Value::Null);
         }
+        self.relocate_unit_to(unit, target, name)?;
+        Ok(Value::Null)
+    }
+
+    /// Relocate a live unit through the same placement, blight-projection, and activity path
+    /// used by `SetUnitPosition` / `SetUnitPositionLoc`.
+    pub(super) fn relocate_unit_to(
+        &mut self,
+        unit: HandleId,
+        target: [f32; 2],
+        name: &str,
+    ) -> Result<[f32; 2], Error> {
+        let fail = |detail: &str| self.inner.error(name, Failure::UnitActivity(detail.into()));
         let record = self.executed_unit(unit)?;
         let activity = record
             .activity
@@ -2527,7 +2541,7 @@ impl ObjectHost {
         if previous != Some(position) {
             self.record_placement_event(unit, crate::ai_placement::PlacementEventKind::Relocated);
         }
-        Ok(Value::Null)
+        Ok(position)
     }
 
     /// Null units are ignored by setters and read as zero facing.
