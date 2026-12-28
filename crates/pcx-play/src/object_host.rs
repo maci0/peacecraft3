@@ -194,6 +194,7 @@ pub struct ObjectHost {
     unit_explosions: Option<unit_explosion::UnitExplosions>,
     unit_food_use: Option<unit_food_use::UnitFoodUse>,
     sentinels: sentinel::Sentinels,
+    mana_burns: Option<Box<mana_burn::ManaBurns>>,
     mass_teleports: mass_teleport::MassTeleports,
     player_removal: Option<player_removal::PlayerRemovalState>,
     localized_queries: Option<crate::script_localization::Bank>,
@@ -468,6 +469,7 @@ impl ObjectHost {
             unit_explosions: None,
             unit_food_use: None,
             sentinels: sentinel::Sentinels::default(),
+            mana_burns: None,
             mass_teleports: mass_teleport::MassTeleports::default(),
             item_drops: None,
             item_queries: None,
@@ -1691,6 +1693,8 @@ mod item_creation;
 mod widget_enumeration;
 pub use item_creation::{ExecutedItem, ItemBudget, ItemCommand, ItemDrop};
 
+#[path = "mana_burn_host.rs"]
+mod mana_burn;
 #[path = "mass_teleport_host.rs"]
 mod mass_teleport;
 #[path = "sentinel_host.rs"]

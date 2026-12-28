@@ -1739,6 +1739,12 @@ impl ObjectHost {
                 {
                     return Ok(Value::Bool(self.order_mass_teleport(*caster, *dest)?));
                 }
+                if let (Value::Str(text), Value::Handle(caster), Value::Handle(victim)) =
+                    (&args[1], unit, target)
+                    && text == super::mana_burn::ORDER
+                {
+                    return Ok(Value::Bool(self.order_mana_burn(*caster, *victim)?));
+                }
                 let detail = match &args[1] {
                     Value::Str(text) if text == super::entangle::TIMED_ORDER => {
                         "the timed entangle stage (Cast1) is not decoded (entangle-mine-conversion.md)"
@@ -2344,6 +2350,7 @@ impl ObjectHost {
         self.advance_reincarnations(now)?;
         self.advance_unit_expirations(now)?;
         self.advance_summoning(now)?;
+        self.advance_mana_burn(now)?;
         self.advance_mass_teleport(now)?;
         // Callbacks are queued, not executed here; later deaths still require live target checks.
         let workers = self.construction_site_workers();

@@ -55,6 +55,7 @@ impl ObjectHost {
         let deadline = self
             .curse_cooldown_deadline(unit, ability)
             .or_else(|| self.chain_cooldown_deadline(unit, ability))
+            .or_else(|| self.mana_burn_cooldown_deadline(unit, ability))
             .or_else(|| self.mass_teleport_cooldown_deadline(unit, ability))
             .or_else(|| {
                 if self.mirror_alias(ability) {
