@@ -110,6 +110,8 @@ pub enum Kind {
     Button(Box<Button>),
     Text,
     Widget(crate::menu_screens::Widget),
+    /// An edit box (`EDITBOX` / `GLUEEDITBOX`), currently rendered read-only.
+    EditBox(Option<Backdrop>),
 }
 
 /// One drawable frame and where it sits, in the engine's Y-up frame units.
@@ -377,6 +379,14 @@ pub fn control_items_for(
                     });
                     continue;
                 }
+            }
+            "EDITBOX" | "GLUEEDITBOX" => {
+                items.push(Item {
+                    rect: fdf.rect(&name, viewport)?,
+                    kind: Kind::EditBox(state_backdrop(fdf, &name, "ControlBackdrop")?),
+                    frame: name,
+                });
+                continue;
             }
             _ => unsupported.push(format!("{kind} {name}")),
         }
@@ -1314,6 +1324,25 @@ pub fn spawn_in(commands: &mut Commands, root: Entity, items: &[Item], viewport:
                 commands.entity(node).add_child(label);
             }
             Kind::Widget(_) => {}
+            Kind::EditBox(art) => {
+                commands
+                    .entity(node)
+                    .insert((InteractionDisabled, Pickable::IGNORE));
+                if let Some(art) = art {
+                    spawn_backdrop(
+                        commands,
+                        node,
+                        art,
+                        size,
+                        Some((
+                            root,
+                            &item.frame,
+                            Vec2::new(item.rect.left, item.rect.bottom),
+                            viewport,
+                        )),
+                    );
+                }
+            }
             Kind::Backdrop(art) => {
                 commands.entity(node).insert(Pickable::IGNORE);
                 spawn_backdrop(
@@ -2193,7 +2222,7 @@ Frame "FRAME" "MainMenuFrame" {
             .iter()
             .filter_map(|i| match &i.kind {
                 Kind::Button(b) => Some((i.frame.as_str(), b.as_ref())),
-                Kind::Backdrop(_) | Kind::Text | Kind::Widget(_) => None,
+                Kind::Backdrop(_) | Kind::Text | Kind::Widget(_) | Kind::EditBox(_) => None,
             })
             .collect();
         let names: Vec<&str> = buttons.iter().map(|(n, _)| *n).collect();
@@ -2846,5 +2875,50 @@ mod art_source_tests {
                 .entities,
             vec![button]
         );
+    }
+
+    #[test]
+    fn glue_editbox_parses_control_backdrop_and_spawns_disabled() {
+        let fdf_text = r#"
+Frame "BACKDROP" "BoxBack" {
+    BackdropTileBackground,
+    BackdropBackground "back.blp",
+    BackdropCornerFlags "UL|UR|BL|BR|T|L|B|R",
+    BackdropCornerSize 0.032,
+    BackdropBackgroundInsets 0.004 0.004 0.004 0.004,
+    BackdropEdgeFile "border.blp",
+}
+Frame "FRAME" "Root" {
+    Width 0.8,
+    Height 0.6,
+    Frame "GLUEEDITBOX" "GamePortEditBox" {
+        Width 0.08,
+        Height 0.04,
+        SetPoint TOPLEFT, "Root", TOPLEFT, 0.1, -0.2,
+        ControlBackdrop "BoxBack",
+        Frame "BACKDROP" "GamePortBack" INHERITS "BoxBack" {
+        }
+    }
+}
+"#;
+        let mut fdf = Fdf::default();
+        fdf.parse_into(fdf_text).unwrap();
+        let (items, unsupported) = control_items(&fdf, "Root", (0.8, 0.6)).unwrap();
+        assert!(unsupported.is_empty(), "{unsupported:?}");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].frame, "GamePortEditBox");
+        assert!(matches!(
+            &items[0].kind,
+            Kind::EditBox(Some(art))
+                if art.background.as_deref() == Some("back.blp")
+                    && art.edge.as_ref().is_some_and(|e| e.file == "border.blp")
+        ));
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        spawn(&mut world.commands(), root, &items);
+        world.flush();
+        let child = world.get::<Children>(root).unwrap()[0];
+        assert!(world.get::<InteractionDisabled>(child).is_some());
+        assert!(world.get::<Pickable>(child).is_some());
     }
 }

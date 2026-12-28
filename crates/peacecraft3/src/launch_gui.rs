@@ -2987,6 +2987,150 @@ fn advance_menu_fade(
     }
 }
 
+struct EditBoxLabel {
+    frame: String,
+    text: String,
+    style: crate::menu_text::TextStyle,
+    font_bytes: Vec<u8>,
+    border_pct: f32,
+}
+
+fn parse_port_default(raw: &[u8]) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > 5 || !raw.iter().all(u8::is_ascii_digit) {
+        return Err(format!(
+            "netgameport: fallback {:?} outside 1..=5 ASCII digits",
+            String::from_utf8_lossy(raw)
+        ));
+    }
+    Ok(String::from_utf8(raw.to_vec()).expect("verified ASCII digits"))
+}
+
+fn load_editbox_labels(
+    fdf: &crate::fdf::Fdf,
+    items: &[crate::glue_menu::Item],
+    install: Option<&std::path::Path>,
+) -> Vec<EditBoxLabel> {
+    let mut labels = Vec::new();
+    for item in items {
+        if item.frame != "GamePortEditBox"
+            || !matches!(item.kind, crate::glue_menu::Kind::EditBox(_))
+        {
+            continue;
+        }
+        let result = (|| -> Result<EditBoxLabel, String> {
+            let text = crate::menu_lighting::with_client_image(install, |source, image| {
+                let origin = pcx_play::scripts::AssetIdentity {
+                    source: source.into(),
+                    edition: "selected menu client".into(),
+                    version: "reviewed Legacy 1.29.2.9231 gameplay options profile".into(),
+                };
+                let defaults = pcx_play::options_defaults::Defaults::discover(
+                    image,
+                    origin,
+                    crate::campaign_game_input::DISCOVERY,
+                )
+                .map_err(|e| e.to_string())?;
+                let raw = defaults
+                    .get("netgameport")
+                    .ok_or("netgameport: source preference missing")?
+                    .fallback;
+                parse_port_default(raw)
+            })?;
+            let style = crate::menu_text::render_style(fdf, "StandardEditBoxTextTemplate")?;
+            let border = match fdf
+                .numbers(&item.frame, "EditBorderSize")
+                .map_err(|e| e.to_string())?
+                .as_deref()
+            {
+                Some([v]) if v.is_finite() && *v >= 0.0 => *v,
+                Some(other) => {
+                    return Err(format!("{}: invalid EditBorderSize {other:?}", item.frame));
+                }
+                None => 0.0,
+            };
+            let border_pct = if item.rect.width.is_finite() && item.rect.width > 0.0 {
+                (border / item.rect.width * 100.0).clamp(0.0, 45.0)
+            } else {
+                0.0
+            };
+            let skin_bytes = crate::mainmenu::art_bytes(install, crate::mainmenu::SKIN_TABLE)
+                .ok_or("War3Skins.txt unavailable for edit box font")?;
+            let skin = std::str::from_utf8(&skin_bytes).map_err(|e| e.to_string())?;
+            let binding =
+                crate::mainmenu::menu_font_file(skin, &style.font).map_err(|e| e.to_string())?;
+            let served = crate::mainmenu::served_font_name(&binding.file)
+                .ok_or("edit box font name unavailable")?;
+            let font_bytes = crate::mainmenu::art_bytes_named(install, &binding.file, &served)
+                .ok_or_else(|| format!("{}: edit box font unavailable", binding.file))?;
+            Ok(EditBoxLabel {
+                frame: item.frame.clone(),
+                text,
+                style,
+                font_bytes,
+                border_pct,
+            })
+        })();
+        match result {
+            Ok(label) => labels.push(label),
+            Err(error) => warn!("Edit box {}: {error}", item.frame),
+        }
+    }
+    labels
+}
+
+fn attach_editbox_label(world: &mut World, root: Entity, label: EditBoxLabel) {
+    let target = world.get::<Children>(root).and_then(|children| {
+        children.iter().find(|child| {
+            world
+                .get::<Name>(*child)
+                .is_some_and(|name| name.as_str() == label.frame)
+        })
+    });
+    let Some(target) = target else {
+        return;
+    };
+    let face = world
+        .resource_mut::<Assets<Font>>()
+        .add(Font::from_bytes(label.font_bytes));
+    let child = world
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(label.border_pct),
+                right: Val::Percent(label.border_pct),
+                top: Val::Percent(0.0),
+                bottom: Val::Percent(0.0),
+                align_items: AlignItems::Center,
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            Pickable::IGNORE,
+            Name::new(format!("{}Text", label.frame)),
+        ))
+        .with_child((
+            Text::new(label.text),
+            TextFont {
+                font: bevy::text::FontSource::Handle(face),
+                font_size: bevy::text::FontSize::Vh(
+                    label.style.height / crate::mainmenu::FRAME_H * 100.0,
+                ),
+                ..default()
+            },
+            TextColor(crate::menu_composition::colour(label.style.disabled)),
+            TextLayout::new(bevy::text::Justify::Left, bevy::text::LineBreak::NoWrap),
+            TextShadow {
+                offset: Vec2::ZERO,
+                color: crate::menu_composition::colour(label.style.shadow_colour),
+            },
+            crate::glue_menu::FrameShadow(Vec2::from(label.style.shadow_offset)),
+            bevy::text::FontHinting::Disabled,
+            bevy::text::LineHeight::RelativeToFont(1.0),
+            Pickable::IGNORE,
+        ))
+        .id();
+    world.entity_mut(target).add_child(child);
+}
+
 /// Pending source ownership is independent of optional Options preview capability.
 /// False leaves the displayed cache/tree/built choice untouched; invalidation owns
 /// any later source reset. During Death the current owner retains its candidate.
@@ -3153,8 +3297,13 @@ fn build_control_layer(
                         Some((version, style, font_bytes))
                     })
                     .flatten();
+                let editbox_labels =
+                    load_editbox_labels(fdf, &items, selected_install(&launcher).as_deref());
                 commands.queue(move |world: &mut World| {
                     configure_spawned_controls(world, root, &order, options_ok);
+                    for label in editbox_labels {
+                        attach_editbox_label(world, root, label);
+                    }
                     if let Some(slot) = relocated_skirmish {
                         let targets: Vec<Entity> = world
                             .get::<Children>(root)
@@ -7302,5 +7451,15 @@ mod notice_scope_tests {
             .find(|item| item.frame == "SkirmishButton")
             .unwrap();
         assert_eq!(skirmish.rect, row4_slot);
+    }
+
+    #[test]
+    fn parse_port_default_accepts_digits_up_to_five_and_refuses_invalid() {
+        assert_eq!(parse_port_default(b"6112"), Ok("6112".into()));
+        assert_eq!(parse_port_default(b"1"), Ok("1".into()));
+        assert_eq!(parse_port_default(b"65535"), Ok("65535".into()));
+        assert!(parse_port_default(b"").is_err());
+        assert!(parse_port_default(b"655350").is_err());
+        assert!(parse_port_default(b"61a2").is_err());
     }
 }
