@@ -246,14 +246,18 @@ fn project(
             ..default()
         };
     }
+    if state.scene.as_ref().is_some_and(|scene| {
+        !queries.visibility.contains(scene.mask)
+            || !queries.visibility.contains(scene.image_node)
+            || !queries.transforms.contains(scene.root)
+    }) && let Some(scene) = state.scene.take()
+    {
+        retire(&mut commands, scene, &mut assets);
+    }
     state.shown = inputs.camera.active();
     if !state.shown {
         if let Some(scene) = &state.scene {
-            commands.entity(scene.mask).insert(Visibility::Hidden);
-            commands.entity(scene.image_node).insert(Visibility::Hidden);
-            if let Ok(mut camera) = queries.cameras.get_mut(scene.camera_entity) {
-                camera.is_active = false;
-            }
+            hide_scene(&mut commands, scene, &mut queries.cameras);
         }
         return;
     }
@@ -298,11 +302,7 @@ fn project(
     {
         state.shown = false;
         if let Some(scene) = &state.scene {
-            commands.entity(scene.mask).insert(Visibility::Hidden);
-            commands.entity(scene.image_node).insert(Visibility::Hidden);
-            if let Ok(mut camera) = queries.cameras.get_mut(scene.camera_entity) {
-                camera.is_active = false;
-            }
+            hide_scene(&mut commands, scene, &mut queries.cameras);
         }
         return;
     }
@@ -448,10 +448,12 @@ fn project(
     let Some(mut scene) = state.scene.take() else {
         return;
     };
-    commands.entity(scene.mask).insert(Visibility::Inherited);
+    commands
+        .entity(scene.mask)
+        .try_insert(Visibility::Inherited);
     commands
         .entity(scene.image_node)
-        .insert(Visibility::Inherited);
+        .try_insert(Visibility::Inherited);
     scene.elapsed += time.delta();
     // Speech holds Talk while its ack row stays live for this unit; otherwise
     // the rarity-weighted idle runs. The unit link is the ack's retained unit
@@ -1063,6 +1065,15 @@ fn advance(
         },
     )
 }
+fn hide_scene(commands: &mut Commands, scene: &Scene, cameras: &mut Query<&mut Camera>) {
+    commands.entity(scene.mask).try_insert(Visibility::Hidden);
+    commands
+        .entity(scene.image_node)
+        .try_insert(Visibility::Hidden);
+    if let Ok(mut camera) = cameras.get_mut(scene.camera_entity) {
+        camera.is_active = false;
+    }
+}
 fn retire(commands: &mut Commands, scene: Scene, assets: &mut DrawAssets) {
     // Full retirement for selection switches and hero-revival refresh: the
     // camera is an explicit child of the scene root, and despawning it here
@@ -1524,5 +1535,24 @@ mod tests {
         );
         assert!(app.world().resource::<Assets<Image>>().get(&keep).is_some());
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
+    }
+
+    #[test]
+    fn visibility_update_on_despawned_and_recycled_entity_does_not_panic() {
+        let mut world = World::new();
+        let stale = world.spawn(Visibility::Inherited).id();
+        world.despawn(stale);
+        let recycled = world.spawn(Transform::default()).id();
+        assert_ne!(stale, recycled);
+        world
+            .commands()
+            .entity(stale)
+            .try_insert(Visibility::Hidden);
+        world
+            .commands()
+            .entity(stale)
+            .try_insert(Visibility::Inherited);
+        world.flush();
+        assert!(world.get::<Visibility>(recycled).is_none());
     }
 }
