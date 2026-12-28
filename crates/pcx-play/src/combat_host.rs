@@ -1156,13 +1156,7 @@ impl ObjectHost {
                 .abilities
                 .as_ref()
                 .and_then(|abilities| abilities.hero.as_ref())
-                .map(|hero| {
-                    (
-                        record.definition.clone(),
-                        record.permanent_strength,
-                        hero.level,
-                    )
-                });
+                .map(|hero| (&record.definition, record.permanent_strength, hero.level));
             (combat.armor, defense, weapon, hero)
         };
         let (base_armor, defense, weapon, hero) = prepared;
@@ -1174,15 +1168,15 @@ impl ObjectHost {
                     .error("combat", Failure::UnitState("combat missing"))
             })?
             .rules;
-        let (natural, full) = match &hero {
+        let (natural, full) = match hero {
             Some((definition, permanent, level)) => {
                 let initial = self.hero_initial_level().ok_or_else(|| {
                     self.inner
                         .error("combat", Failure::UnitState("hero rules not admitted"))
                 })?;
-                let progress = Some((initial, *level));
+                let progress = Some((initial, level));
                 let natural_bonus = AttributeBonus {
-                    strength: *permanent,
+                    strength: permanent,
                     ..AttributeBonus::default()
                 };
                 let derive = |bonus| {
@@ -1270,7 +1264,7 @@ impl ObjectHost {
             defense,
             attributes: hero
                 .map(|(definition, permanent, level)| {
-                    self.hero_attribute_stat(unit, &definition, permanent, level)
+                    self.hero_attribute_stat(unit, definition, permanent, level)
                 })
                 .transpose()?,
         })
@@ -1429,6 +1423,11 @@ impl ObjectHost {
         let Some(other_position) = self.inner.unit_record(id).and_then(|r| r.position) else {
             return Ok(None);
         };
+        let dx = (other_position[0] - position[0]).abs();
+        let dy = (other_position[1] - position[1]).abs();
+        if dx > acquire || dy > acquire {
+            return Ok(None);
+        }
         let gap = distance(other_position, position);
         if gap > acquire {
             return Ok(None);

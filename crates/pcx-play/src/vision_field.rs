@@ -843,24 +843,59 @@ impl SharedVision {
         }
     }
 
-    /// Cells of row `y` inside `rect` that `shape` covers. They form one run, found by binary
-    /// search over the column table with the exact tests `VisionShape::contains` applies: a
-    /// circle's test only gets harder with distance from its centre column on either side, and a
-    /// rectangle's bounds are two thresholds. An empty run is `(rect.x0, rect.x0)`.
+    /// Cells of row `y` inside `rect` that `shape` covers. They form one run, computed via an
+    /// O(1) arithmetic estimate and exact boundary fixup against `VisionShape::contains`, so the
+    /// result is bit-identical to binary search over the column table.
     fn row_run(&self, shape: VisionShape, rect: Rect, y: usize) -> (usize, usize) {
         let sy = self.rows[y];
         let columns = &self.columns[rect.x0..rect.x1];
+        if columns.is_empty() {
+            return (rect.x0, rect.x0);
+        }
         let (first, end) = match shape {
             VisionShape::Circle { center, radius } => {
                 let cx = f64::from(center[0]);
                 let dy2 = (sy - f64::from(center[1])).powi(2);
                 let radius2 = f64::from(radius).powi(2);
+                let rem = radius2 - dy2;
+                if rem < 0.0 {
+                    return (rect.x0, rect.x0);
+                }
                 let inside = |column: f64| (column - cx).powi(2) + dy2 <= radius2;
-                let (left, right) = columns.split_at(columns.partition_point(|&c| c <= cx));
-                (
-                    left.partition_point(|&c| !inside(c)),
-                    left.len() + right.partition_point(|&c| inside(c)),
-                )
+                let half_dx = rem.sqrt();
+                let pitch = self.shape.pitch;
+                let origin = self.shape.left;
+                let n = columns.len();
+                let est = |x: f64| -> usize {
+                    let raw = ((x - origin) / pitch - 0.5).floor();
+                    if raw <= rect.x0 as f64 {
+                        0
+                    } else if raw >= rect.x1 as f64 {
+                        n
+                    } else {
+                        (raw as usize).saturating_sub(rect.x0).min(n)
+                    }
+                };
+                // Find the leftmost index inside the circle, stepping outward/inward from the estimate.
+                let mut left_idx = est(cx - half_dx).min(n);
+                while left_idx > 0 && inside(columns[left_idx - 1]) {
+                    left_idx -= 1;
+                }
+                while left_idx < n && !inside(columns[left_idx]) && columns[left_idx] <= cx {
+                    left_idx += 1;
+                }
+                if left_idx >= n || !inside(columns[left_idx]) {
+                    return (rect.x0, rect.x0);
+                }
+                // Find the rightmost exclusive index inside the circle.
+                let mut right_idx = (est(cx + half_dx) + 1).clamp(left_idx + 1, n);
+                while right_idx < n && inside(columns[right_idx]) {
+                    right_idx += 1;
+                }
+                while right_idx > left_idx && !inside(columns[right_idx - 1]) {
+                    right_idx -= 1;
+                }
+                (left_idx, right_idx)
             }
             VisionShape::Rectangle {
                 bounds: [x0, y0, x1, y1],
