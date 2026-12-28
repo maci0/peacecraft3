@@ -81,7 +81,12 @@ unsupported candidate state is a contextual error before publication.
 Equal-priority ordering walks candidates in LIFO creation order, matching
 `0xabb130` → `0xabaeb0` over `[ai_player+0x28]`, which `0xabb2d7..0xabb32b`
 maintains by prepending new `CAiUnit` nodes to the list head (native-code
-evidence, Legacy 1.29.2.9231). Ordinary recruits use
+evidence, Legacy 1.29.2.9231). Both `0xabaeb0` (`0xabaf0d..0xabaf17`) and the
+preceding idle guard-post pass `0xabc8c0` (`0xabc8ff..0xabc906`) call `0x6933c0`
+and skip any candidate whose attached guard/AI link is absent; when the guard
+subsystem is admitted, `recruit_captain_members` skips candidates with no guard
+record instead of refusing. Enrolling unarmed mobile units such as Goblin Sapper
+(`'ngsp'`) under native `0xab4550` remains open in `unit_guard_host::candidate`. Ordinary recruits use
 the existing defensive home and guard-return rules. Native controller scheduling,
 formation, alternate priority flags and stealing from another controller remain
 fidelity questions. Cached, summoned, effect-bearing and unsupported activity
