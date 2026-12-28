@@ -104,6 +104,17 @@ pub(crate) struct SelectedSkirmishMapRow;
 #[derive(Component)]
 pub(crate) struct SkirmishLaunchButton;
 
+#[derive(Component)]
+struct CustomGameScrollTrack {
+    inc_h: f32,
+    dec_h: f32,
+    thumb_h: f32,
+    bar_h: f32,
+}
+
+#[derive(Component)]
+struct CustomGameScrollThumb;
+
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<CustomGameState>()
         .add_systems(
@@ -116,6 +127,7 @@ pub(crate) fn install(app: &mut App) {
                 sync_selected_row,
                 sync_launch_button,
                 map_list_scroll,
+                sync_map_list_scrollbar,
                 launch_selected,
             )
                 .chain()
@@ -470,6 +482,137 @@ fn map_list_scrollbar_width(fdf: &Fdf) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// Spawns the authored `MapListScrollBar` (`StandardScrollBarTemplate`) track,
+/// up/down arrow buttons, and proportional-travel knob on the right edge of `viewport`.
+fn spawn_map_list_scrollbar(commands: &mut Commands, viewport: Entity, fdf: &Fdf, rect: Rect) {
+    let bar_frame = if fdf.frame("MapListScrollBar").is_some() {
+        "MapListScrollBar"
+    } else if fdf.frame("StandardScrollBarTemplate").is_some() {
+        "StandardScrollBarTemplate"
+    } else {
+        return;
+    };
+    let bar_w = match fdf.width(bar_frame) {
+        Ok(w) if w.is_finite() && w > 0.0 => w,
+        _ => return,
+    };
+    let bar_h = rect.height;
+    if !bar_h.is_finite() || bar_h <= 0.0 || !rect.width.is_finite() || rect.width <= 0.0 {
+        return;
+    }
+    let part_size = |key: &str| -> Option<(String, Vec2)> {
+        let name = fdf.string(bar_frame, key)?;
+        let w = fdf.width(&name).ok()?;
+        let h = fdf.height(&name).ok()?;
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((name, Vec2::new(w, h)))
+    };
+    let inc = part_size("ScrollBarIncButtonFrame");
+    let dec = part_size("ScrollBarDecButtonFrame");
+    let thumb = part_size("SliderThumbButtonFrame");
+    let inc_h = inc.as_ref().map_or(0.0, |(_, s)| s.y);
+    let dec_h = dec.as_ref().map_or(0.0, |(_, s)| s.y);
+    let thumb_h = thumb.as_ref().map_or(0.0, |(_, s)| s.y);
+    let track = commands
+        .spawn((
+            CustomGameScrollTrack {
+                inc_h,
+                dec_h,
+                thumb_h,
+                bar_h,
+            },
+            ZIndex(2),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Percent(0.0),
+                top: Val::Percent(0.0),
+                width: Val::Percent(bar_w / rect.width * 100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+        ))
+        .id();
+    commands.entity(viewport).add_child(track);
+    if let Err(error) =
+        crate::glue_menu::decorate_setting(commands, track, fdf, bar_frame, Vec2::new(bar_w, bar_h))
+    {
+        warn!("Custom Game {bar_frame} track: {error}");
+    }
+    let spawn_part =
+        |commands: &mut Commands, name: &str, size: Vec2, top: Val, bottom: Val, is_thumb: bool| {
+            let mut entity = commands.spawn((
+                ZIndex(3),
+                Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(((bar_w - size.x) * 0.5).max(0.0) / bar_w * 100.0),
+                    top,
+                    bottom,
+                    width: Val::Percent(size.x / bar_w * 100.0),
+                    height: Val::Percent(size.y / bar_h * 100.0),
+                    ..default()
+                },
+            ));
+            if is_thumb {
+                entity.insert(CustomGameScrollThumb);
+            }
+            let id = entity.id();
+            commands.entity(track).add_child(id);
+            if let Err(error) = crate::glue_menu::decorate_setting(commands, id, fdf, name, size) {
+                warn!("Custom Game {name}: {error}");
+            }
+        };
+    if let Some((name, size)) = inc {
+        spawn_part(commands, &name, size, Val::Percent(0.0), Val::Auto, false);
+    }
+    if let Some((name, size)) = dec {
+        spawn_part(commands, &name, size, Val::Auto, Val::Percent(0.0), false);
+    }
+    if let Some((name, size)) = thumb {
+        spawn_part(
+            commands,
+            &name,
+            size,
+            Val::Percent(inc_h / bar_h * 100.0),
+            Val::Auto,
+            true,
+        );
+    }
+}
+
+fn sync_map_list_scrollbar(
+    scrollers: Query<(&ScrollPosition, &ComputedNode), With<CustomGameListScroller>>,
+    tracks: Query<&CustomGameScrollTrack>,
+    mut thumbs: Query<(&ChildOf, &mut Node), With<CustomGameScrollThumb>>,
+) {
+    let Ok((scroll, node)) = scrollers.single() else {
+        return;
+    };
+    if !node.inverse_scale_factor().is_finite()
+        || node.inverse_scale_factor() <= 0.0
+        || !node.size().is_finite()
+        || !node.content_size().is_finite()
+    {
+        return;
+    }
+    let max = ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
+    let fraction = if max > 0.0 {
+        (scroll.0.y / max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    for (parent, mut thumb_node) in &mut thumbs {
+        let Ok(track) = tracks.get(parent.parent()) else {
+            continue;
+        };
+        let travel = (track.bar_h - track.inc_h - track.dec_h - track.thumb_h).max(0.0);
+        let top = Val::Percent((track.inc_h + fraction * travel) / track.bar_h * 100.0);
+        if thumb_node.top != top {
+            thumb_node.top = top;
+        }
+    }
+}
+
 fn build_list_panel(
     commands: &mut Commands,
     panel: Entity,
@@ -499,6 +642,7 @@ fn build_list_panel(
             warn!("Custom Game {MAP_LIST_BOX_FRAME} backdrop: {error}");
             inset = 0.0;
         }
+        spawn_map_list_scrollbar(commands, viewport, fdf, rect);
     }
     let inset_x = Val::Percent(inset / crate::mainmenu::FRAME_W * 100.0);
     let inset_right = Val::Percent((inset + scrollbar_width) / crate::mainmenu::FRAME_W * 100.0);
@@ -1194,6 +1338,71 @@ Frame "FRAME" "Skirmish" {
         )
         .unwrap();
         assert!(find_map_list_frame(&wrong_kind, "Skirmish").is_err());
+    }
+
+    #[test]
+    fn map_list_scrollbar_spawns_authored_parts_and_moves_thumb() {
+        let fdf = Fdf::parse(
+            "Frame \"SCROLLBAR\" \"MapListScrollBar\" {\n\
+                 Width 0.0165,\n\
+                 ScrollBarIncButtonFrame \"UpBtn\",\n\
+                 ScrollBarDecButtonFrame \"DownBtn\",\n\
+                 SliderThumbButtonFrame \"KnobBtn\",\n\
+             }\n\
+             Frame \"BUTTON\" \"UpBtn\" {\n\
+                 Width 0.015,\n\
+                 Height 0.015,\n\
+             }\n\
+             Frame \"BUTTON\" \"DownBtn\" {\n\
+                 Width 0.015,\n\
+                 Height 0.015,\n\
+             }\n\
+             Frame \"BUTTON\" \"KnobBtn\" {\n\
+                 Width 0.01,\n\
+                 Height 0.01,\n\
+             }\n",
+        )
+        .unwrap();
+        let rect = Rect {
+            left: 0.0,
+            bottom: 0.0,
+            width: 0.30,
+            height: 0.10,
+        };
+        let mut world = World::new();
+        let viewport = world.spawn_empty().id();
+        spawn_map_list_scrollbar(&mut world.commands(), viewport, &fdf, rect);
+        world.flush();
+        let track = world
+            .query_filtered::<(Entity, &CustomGameScrollTrack), With<CustomGameScrollTrack>>()
+            .single(&world)
+            .unwrap()
+            .1;
+        assert_eq!(track.inc_h, 0.015);
+        assert_eq!(track.dec_h, 0.015);
+        assert_eq!(track.thumb_h, 0.01);
+        assert_eq!(track.bar_h, 0.10);
+        let node = ComputedNode {
+            size: Vec2::new(100.0, 100.0),
+            content_size: Vec2::new(100.0, 200.0),
+            inverse_scale_factor: 1.0,
+            ..Default::default()
+        };
+        world.spawn((
+            CustomGameListScroller,
+            ScrollPosition(Vec2::new(0.0, 50.0)),
+            node,
+        ));
+        world.run_system_once(sync_map_list_scrollbar).unwrap();
+        let thumb_node = world
+            .query_filtered::<&Node, With<CustomGameScrollThumb>>()
+            .single(&world)
+            .unwrap();
+        // fraction = 0.5, travel = 0.10 - 0.015 - 0.015 - 0.01 = 0.06, top = (0.015 + 0.03) / 0.10 = 45%.
+        let Val::Percent(top) = thumb_node.top else {
+            panic!("expected Percent thumb top, got {:?}", thumb_node.top);
+        };
+        assert!((top - 45.0).abs() < 0.01, "top={top}");
     }
 
     #[test]

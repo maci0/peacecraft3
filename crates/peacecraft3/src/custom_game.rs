@@ -334,6 +334,49 @@ pub fn enqueue_selected(
 /// from the map's `war3map.w3i`. Entries in `maps/` are custom
 /// candidates; other directories are only inventoried if the resolver
 /// has them mounted, never guessed from an install directory.
+fn is_excluded_map_path(asset_path: &str, credits: &[String]) -> bool {
+    let normalized = asset_path.replace('\\', "/").to_ascii_lowercase();
+    normalized.starts_with("maps/campaign/")
+        || normalized.starts_with("maps/frozenthrone/campaign/")
+        || credits.iter().any(|path| path == &normalized)
+}
+
+fn credits_map_paths(resolver: &pcx_assets::Resolver) -> Vec<String> {
+    let Ok(asset) = resolver.resolve_bounded(r"UI\MiscUI.txt", 1024 * 1024) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::str::from_utf8(&asset.bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut in_misc = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(section) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_misc = section.trim().eq_ignore_ascii_case("Misc");
+            continue;
+        }
+        if !in_misc {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.eq_ignore_ascii_case("CreditsFile_V0") || key.eq_ignore_ascii_case("CreditsFile_V1")
+        {
+            let path = value.trim();
+            if !path.is_empty() {
+                out.push(path.replace('\\', "/").to_ascii_lowercase());
+            }
+        }
+    }
+    out
+}
+
 pub fn discover_custom_maps(
     resolver: &pcx_assets::Resolver,
     budget: &DiscoveryBudget,
@@ -346,6 +389,7 @@ pub fn discover_custom_maps(
     let mut unexamined: Option<usize> = Some(0);
     let mut inventory_visited = 0usize;
     let mut inventory_truncated = false;
+    let credits = credits_map_paths(resolver);
     let mut paths = resolver.paths();
 
     for path in &mut paths {
@@ -357,7 +401,9 @@ pub fn discover_custom_maps(
         }
         inventory_visited += 1;
         let asset_path = path.as_str();
-        if !(asset_path.ends_with(".w3m") || asset_path.ends_with(".w3x")) {
+        if !(asset_path.ends_with(".w3m") || asset_path.ends_with(".w3x"))
+            || is_excluded_map_path(asset_path, &credits)
+        {
             continue;
         }
         if examined >= budget.max_maps {
@@ -985,6 +1031,32 @@ mod tests {
         let literal = synthetic_w3m(&w3i_bytes("Plain Title"));
         let map = inspect_bytes("maps/scenario/(4)plain.w3m", &literal).unwrap();
         assert_eq!(map.name, "Plain Title");
+    }
+
+    #[test]
+    fn discover_custom_maps_excludes_campaign_and_credits_paths() {
+        let map_bytes = |name| synthetic_w3m(&w3i_bytes(name));
+        let fixture = Fixture::new(
+            "exclude_campaign",
+            &[
+                (
+                    r"UI\MiscUI.txt",
+                    b"[Misc]\r\nCreditsFile_V0=Maps\\Special\\Credits.w3m\r\n".to_vec(),
+                ),
+                (r"Maps\Campaign\Human01.w3m", map_bytes("Human01")),
+                (
+                    r"Maps\FrozenThrone\Campaign\NightElfX01.w3x",
+                    map_bytes("NightElfX01"),
+                ),
+                (r"Maps\Special\Credits.w3m", map_bytes("Credits")),
+                (r"Maps\(2)BootyBay.w3m", map_bytes("Booty Bay")),
+            ],
+        );
+        let resolver = fixture.resolver();
+        let budget = DiscoveryBudget::new(10, 1 << 20).unwrap();
+        let d = discover_custom_maps(&resolver, &budget);
+        assert_eq!(d.maps.len(), 1, "maps={:?}", d.maps);
+        assert_eq!(d.maps[0].name, "Booty Bay");
     }
 }
 
