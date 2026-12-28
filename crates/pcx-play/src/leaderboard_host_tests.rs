@@ -14,6 +14,8 @@ native LeaderboardGetItemCount takes leaderboard b returns integer
 native LeaderboardSetSizeByItemCount takes leaderboard b, integer n returns nothing
 native LeaderboardAddItem takes leaderboard b, string label, integer value, player p returns nothing
 native LeaderboardRemovePlayerItem takes leaderboard b, player p returns nothing
+native LeaderboardRemoveItem takes leaderboard b, integer i returns nothing
+native LeaderboardClear takes leaderboard b returns nothing
 native LeaderboardHasPlayerItem takes leaderboard b, player p returns boolean
 native LeaderboardGetPlayerIndex takes leaderboard b, player p returns integer
 native LeaderboardSetLabel takes leaderboard b, string label returns nothing
@@ -494,7 +496,7 @@ fn leaderboard_invalid_arguments_and_resource_limits_preserve_all_accepted_state
             vec![board.clone(), other_player.clone()],
         ),
         ("PlayerSetLeaderboard", vec![third_player, other]),
-        ("LeaderboardClear", vec![board]), // outside the admitted API
+        ("LeaderboardSortItemsByValue", vec![board]), // outside the admitted API
     ] {
         let error = h.native(native, &args).unwrap_err();
         assert!(error.contains(native), "{error}");
@@ -990,4 +992,90 @@ fn native_string_leaderboard_c_text_terminates_before_budgets_and_retention() {
         h.native("LeaderboardGetLabelText", &[board]).unwrap(),
         text("é")
     );
+}
+
+#[test]
+fn leaderboard_remove_item_and_clear_release_budgets_and_guard_null_or_oob() {
+    let mut h = host();
+    let board = create(&mut h);
+    let p0 = player(&mut h, 0);
+    let p1 = player(&mut h, 1);
+    let p2 = player(&mut h, 2);
+    for (label, value, p) in [("one", 1, &p0), ("two", 2, &p1), ("three", 3, &p2)] {
+        h.native(
+            "LeaderboardAddItem",
+            &[board.clone(), text(label), Value::Int(value), p.clone()],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        h.native("LeaderboardGetItemCount", std::slice::from_ref(&board))
+            .unwrap(),
+        Value::Int(3)
+    );
+    // Out-of-range index and null board are safe no-ops.
+    h.native("LeaderboardRemoveItem", &[board.clone(), Value::Int(-1)])
+        .unwrap();
+    h.native("LeaderboardRemoveItem", &[board.clone(), Value::Int(3)])
+        .unwrap();
+    h.native("LeaderboardRemoveItem", &[Value::Null, Value::Int(0)])
+        .unwrap();
+    h.native("LeaderboardClear", &[Value::Null]).unwrap();
+    assert_eq!(
+        h.native("LeaderboardGetItemCount", std::slice::from_ref(&board))
+            .unwrap(),
+        Value::Int(3)
+    );
+    // Remove middle row ("two") and confirm budget slot is freed for a new add.
+    h.native("LeaderboardRemoveItem", &[board.clone(), Value::Int(1)])
+        .unwrap();
+    assert_eq!(
+        h.native("LeaderboardGetItemCount", std::slice::from_ref(&board))
+            .unwrap(),
+        Value::Int(2)
+    );
+    assert_eq!(
+        h.native("LeaderboardHasPlayerItem", &[board.clone(), p1.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    h.native(
+        "LeaderboardAddItem",
+        &[board.clone(), text("four"), Value::Int(4), p1.clone()],
+    )
+    .unwrap();
+    assert_eq!(
+        h.native("LeaderboardGetItemCount", std::slice::from_ref(&board))
+            .unwrap(),
+        Value::Int(3)
+    );
+    // Clear removes all rows and frees all item and text-byte budget slots.
+    h.native("LeaderboardClear", std::slice::from_ref(&board))
+        .unwrap();
+    assert_eq!(
+        h.native("LeaderboardGetItemCount", std::slice::from_ref(&board))
+            .unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        h.native("LeaderboardHasPlayerItem", &[board.clone(), p0.clone()])
+            .unwrap(),
+        Value::Bool(false)
+    );
+    h.native(
+        "LeaderboardAddItem",
+        &[board.clone(), text("again"), Value::Int(9), p0],
+    )
+    .unwrap();
+    assert_eq!(
+        h.native("LeaderboardGetItemCount", std::slice::from_ref(&board))
+            .unwrap(),
+        Value::Int(1)
+    );
+    // Destroyed board is a no-op for both natives.
+    h.native("DestroyLeaderboard", std::slice::from_ref(&board))
+        .unwrap();
+    h.native("LeaderboardRemoveItem", &[board.clone(), Value::Int(0)])
+        .unwrap();
+    h.native("LeaderboardClear", &[board]).unwrap();
 }

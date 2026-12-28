@@ -80,6 +80,12 @@ pub(super) const NATIVES: &[(&str, &[&str], &str)] = &[
         "nothing",
     ),
     (
+        "LeaderboardRemoveItem",
+        &["leaderboard", "integer"],
+        "nothing",
+    ),
+    ("LeaderboardClear", &["leaderboard"], "nothing"),
+    (
         "LeaderboardHasPlayerItem",
         &["leaderboard", "player"],
         "boolean",
@@ -346,7 +352,11 @@ impl ObjectHost {
             // typed resolution finds no live board. Keep unknown identities strict.
             if matches!(
                 name,
-                "LeaderboardDisplay" | "DestroyLeaderboard" | "LeaderboardSetItemLabelColor"
+                "LeaderboardDisplay"
+                    | "DestroyLeaderboard"
+                    | "LeaderboardSetItemLabelColor"
+                    | "LeaderboardClear"
+                    | "LeaderboardRemoveItem"
             ) {
                 match args[0] {
                     Value::Null => return Ok(Value::Null),
@@ -362,8 +372,10 @@ impl ObjectHost {
                     _ => unreachable!("validated leaderboard signature"),
                 }
             }
-            if let ("LeaderboardSetItemLabelColor", [Value::Handle(id), Value::Int(row), ..]) =
-                (name, args)
+            if let (
+                "LeaderboardSetItemLabelColor" | "LeaderboardRemoveItem",
+                [Value::Handle(id), Value::Int(row), ..],
+            ) = (name, args)
             {
                 let index = self.leaderboard_index(name, *id)?;
                 let board = &self.leaderboards.as_ref().expect("admitted").boards[index];
@@ -693,6 +705,24 @@ impl ObjectHost {
                         item.value_color = Some([r, g, b, a]);
                     }
                 }
+            }
+            ("LeaderboardClear", _) => {
+                let text = board.items.iter().map(|i| i.label.len()).sum::<usize>();
+                let items = board.items.len();
+                let state = self.leaderboards.as_mut().expect("admitted");
+                state.boards[index].items.clear();
+                state.items -= items;
+                state.text_bytes -= text;
+            }
+            ("LeaderboardRemoveItem", [_, Value::Int(row)]) => {
+                let row = usize::try_from(*row)
+                    .ok()
+                    .filter(|&at| at < board.items.len())
+                    .ok_or_else(|| fail(Failure::LeaderboardState("row index out of range")))?;
+                let state = self.leaderboards.as_mut().expect("admitted");
+                let removed = state.boards[index].items.remove(row);
+                state.text_bytes -= removed.label.len();
+                state.items -= 1;
             }
             ("DestroyLeaderboard", _) => {
                 let text = board
