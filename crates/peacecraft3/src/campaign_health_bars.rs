@@ -1,18 +1,22 @@
-//! World-space overhead unit health bars (`HealthBarsCheckBox` / `healthbars`
-//! and `Alt`-hold toggle).
+//! World-space overhead unit health and mana bars (`HealthBarsCheckBox` /
+//! `healthbars` and `Alt`-hold toggle).
 //!
-//! Layout, dimensions, border inset and HP colour ramp are read from the
+//! Layout, dimensions, border inset, skin keys (`SimpleHpBarConsoleSmall` /
+//! `SimpleManaBarConsole`), HP colour ramp and mana tint are read from the
 //! reviewed Legacy `Warcraft III.exe` 1.29.2.9231 image via
-//! [`pcx_play::dialog_layout::health_bar_rules`]; the fill texture comes from
-//! `UI\war3skins.txt` (`SimpleHpBarConsole`); width scaling reuses
-//! `[SelectionCircle] ScaleFactor` from `UI\MiscData.txt` (via
-//! [`crate::campaign_input::CampaignInput`]) and the unit's `scale` field.
+//! [`pcx_play::dialog_layout::health_bar_rules`]; the fill textures come from
+//! `UI\war3skins.txt`; width scaling reuses `[SelectionCircle] ScaleFactor`
+//! from `UI\MiscData.txt` (via [`crate::campaign_input::CampaignInput`]) and
+//! the unit's `scale` field.
 //!
 //! Master visibility matches `0x5fccd0..0x5fcce6`
 //! (`show_all = healthbars_opt ^ alt_held`). Per-unit bars appear for shown,
-//! live, visible, non-Locust units when `show_all`, selected, or hovered.
+//! live, visible, non-Locust units when `show_all`, selected, or hovered; the
+//! mana bar is additionally gated by `max_mana > 0.0` (`0x5f9ad0`).
 //! World-Z head anchor reuses [`crate::campaign_actors::UnitActors::unit_health_bar_anchor`]
-//! (`maximum_extent[2]`).
+//! (`maximum_extent[2]`). Because `CPreselectUI`'s per-frame `SetPoint` Y
+//! offset between HP and mana was not located in the binary pass, mana stacks
+//! flush beneath the HP bar (`height_px` pitch).
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
@@ -40,7 +44,6 @@ use crate::{
 };
 
 const SKIN: &str = r"UI\war3skins.txt";
-const FILL_SKIN_KEY: &str = "SimpleHpBarConsole";
 const LOCUST: [u8; 4] = *b"Aloc";
 const UI_EXTENT: [f32; 2] = [0.8, 0.6];
 const MAX_TEXTURE_BYTES: u64 = 4 << 20;
@@ -52,6 +55,8 @@ const BAR_Z_INDEX: i32 = 2;
 struct BarEntities {
     outer: Entity,
     fill: Entity,
+    mana_outer: Entity,
+    mana_fill: Entity,
 }
 
 #[derive(Resource, Default)]
@@ -59,7 +64,8 @@ pub(crate) struct CampaignHealthBars {
     witness: Option<Weak<()>>,
     attempted: bool,
     rules: Option<HealthBarRules>,
-    fill: Option<Handle<Image>>,
+    hp_fill: Option<Handle<Image>>,
+    mana_fill: Option<Handle<Image>>,
     bars: HashMap<HandleId, BarEntities>,
     /// Memoized unit `scale` reads for overhead health bars; cleared on session change.
     scalars: crate::campaign_actors::ScalarCache,
@@ -156,6 +162,11 @@ pub(crate) fn should_show_unit(
         && (show_all || selected || hovered)
 }
 
+/// Mana bar gate matching `0x5f9ad0` (`max_mana > 0.0`).
+pub(crate) fn should_show_mana(max_mana: f32, mana: f32) -> bool {
+    max_mana.is_finite() && max_mana > 0.0 && mana.is_finite() && mana >= 0.0
+}
+
 fn strip_quotes(raw: &str) -> &str {
     raw.trim()
         .strip_prefix('"')
@@ -178,9 +189,16 @@ fn clear_bars(
 ) {
     for bar in state.bars.drain().map(|(_, b)| b) {
         commands.entity(bar.outer).despawn();
+        commands.entity(bar.mana_outer).despawn();
     }
-    if let Some(fill) = state.fill.take() {
-        asset_images.remove(fill.id());
+    let hp_id = state.hp_fill.take().map(|h| h.id());
+    if let Some(id) = hp_id {
+        asset_images.remove(id);
+    }
+    if let Some(mana) = state.mana_fill.take()
+        && Some(mana.id()) != hp_id
+    {
+        asset_images.remove(mana.id());
     }
 }
 
@@ -189,7 +207,25 @@ fn hide_all_bars(state: &CampaignHealthBars, visibility: &mut Query<&mut Visibil
         if let Ok(mut vis) = visibility.get_mut(bar.outer) {
             *vis = Visibility::Hidden;
         }
+        if let Ok(mut vis) = visibility.get_mut(bar.mana_outer) {
+            *vis = Visibility::Hidden;
+        }
     }
+}
+
+fn load_skin_texture(
+    reader: &pcx_assets::Resolver,
+    skin: &SkinTable,
+    sections: &[String],
+    key: &str,
+    receipts: &mut Vec<peacecraft3::map_binding::AssetReceipt>,
+) -> Result<(String, Image), String> {
+    let raw_path = skin_file(skin, sections, key)?;
+    let path = strip_quotes(&raw_path).to_string();
+    let bytes = read(reader, &path, MAX_TEXTURE_BYTES, receipts)?;
+    let decoded =
+        pcx_gfx::load_image_bounded(&bytes, &path, MAX_DECODED_BYTES).map_err(|e| e.to_string())?;
+    Ok((path, crate::menu_composition::image(&decoded)))
 }
 
 fn load_assets(
@@ -197,7 +233,7 @@ fn load_assets(
     reader: &pcx_assets::Resolver,
     objects: &ObjectHost,
     asset_images: &mut Assets<Image>,
-) -> Result<(HealthBarRules, Handle<Image>), String> {
+) -> Result<(HealthBarRules, Handle<Image>, Handle<Image>), String> {
     let install = launcher.and_then(crate::launch_gui::selected_install);
     let rules = crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
         dialog_layout::health_bar_rules(
@@ -216,13 +252,24 @@ fn load_assets(
         .local_race_preference_constant()
         .map_err(|e| e.to_string())?;
     let sections = crate::campaign_hud::race_sections(&skin, race)?;
-    let raw_path = skin_file(&skin, &sections, FILL_SKIN_KEY)?;
-    let fill_path = strip_quotes(&raw_path);
-    let bytes = read(reader, fill_path, MAX_TEXTURE_BYTES, &mut receipts)?;
-    let decoded = pcx_gfx::load_image_bounded(&bytes, fill_path, MAX_DECODED_BYTES)
-        .map_err(|e| e.to_string())?;
-    let handle = asset_images.add(crate::menu_composition::image(&decoded));
-    Ok((rules, handle))
+    let (hp_path, hp_image) =
+        load_skin_texture(reader, &skin, &sections, &rules.hp_fill_key, &mut receipts)?;
+    let hp_handle = asset_images.add(hp_image);
+    let mana_raw = skin_file(&skin, &sections, &rules.mana_fill_key)?;
+    let mana_path = strip_quotes(&mana_raw);
+    let mana_handle = if mana_path.eq_ignore_ascii_case(&hp_path) {
+        hp_handle.clone()
+    } else {
+        let (_, mana_image) = load_skin_texture(
+            reader,
+            &skin,
+            &sections,
+            &rules.mana_fill_key,
+            &mut receipts,
+        )?;
+        asset_images.add(mana_image)
+    };
+    Ok((rules, hp_handle, mana_handle))
 }
 
 fn admitted_reader(
@@ -261,6 +308,111 @@ fn is_unit_visible(
         objects.vision_presented(viewer, pos, fog, mask),
         Ok(Some(VisionState::Visible))
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_bar(
+    commands: &mut Commands,
+    left_px: f32,
+    top_px: f32,
+    width_px: f32,
+    height_px: f32,
+    inset_x: f32,
+    inset_y: f32,
+    frac: f32,
+    image: Handle<Image>,
+    tint: Color,
+    visible: bool,
+) -> (Entity, Entity) {
+    let vis = if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    let outer = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(left_px),
+                top: Val::Px(top_px),
+                width: Val::Px(width_px),
+                height: Val::Px(height_px),
+                padding: UiRect {
+                    left: Val::Px(inset_x),
+                    right: Val::Px(inset_x),
+                    top: Val::Px(inset_y),
+                    bottom: Val::Px(inset_y),
+                },
+                ..default()
+            },
+            BackgroundColor(Color::BLACK),
+            GlobalZIndex(BAR_Z_INDEX),
+            Pickable::IGNORE,
+            vis,
+        ))
+        .id();
+    let fill = commands
+        .spawn((
+            Node {
+                width: Val::Percent(frac * 100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            ImageNode {
+                image,
+                color: tint,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.entity(outer).add_child(fill);
+    (outer, fill)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_bar(
+    bar_nodes: &mut BarNodes,
+    outer: Entity,
+    fill: Entity,
+    left_px: f32,
+    top_px: f32,
+    width_px: f32,
+    height_px: f32,
+    inset_x: f32,
+    inset_y: f32,
+    frac: f32,
+    tint: Color,
+    visible: bool,
+) {
+    if let Ok(mut vis) = bar_nodes.visibility.get_mut(outer) {
+        *vis = if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    if !visible {
+        return;
+    }
+    if let Ok(mut node) = bar_nodes.nodes.get_mut(outer) {
+        node.left = Val::Px(left_px);
+        node.top = Val::Px(top_px);
+        node.width = Val::Px(width_px);
+        node.height = Val::Px(height_px);
+        node.padding = UiRect {
+            left: Val::Px(inset_x),
+            right: Val::Px(inset_x),
+            top: Val::Px(inset_y),
+            bottom: Val::Px(inset_y),
+        };
+    }
+    if let Ok(mut node) = bar_nodes.nodes.get_mut(fill) {
+        node.width = Val::Percent(frac * 100.0);
+    }
+    if let Ok(mut img) = bar_nodes.images.get_mut(fill) {
+        img.color = tint;
+    }
 }
 
 fn bar_geometry_px(
@@ -310,9 +462,10 @@ fn project(
             objects,
             &mut asset_images,
         ) {
-            Ok((rules, fill)) => {
+            Ok((rules, hp_fill, mana_fill)) => {
                 state.rules = Some(rules);
-                state.fill = Some(fill);
+                state.hp_fill = Some(hp_fill);
+                state.mana_fill = Some(mana_fill);
             }
             Err(error) => {
                 warn!("health bars: {error}");
@@ -320,11 +473,11 @@ fn project(
             }
         }
     }
-    let Some(rules) = state.rules else {
+    let Some(rules) = state.rules.clone() else {
         hide_all_bars(&state, &mut bar_nodes.visibility);
         return;
     };
-    let Some(fill) = state.fill.clone() else {
+    let (Some(hp_fill), Some(mana_fill)) = (state.hp_fill.clone(), state.mana_fill.clone()) else {
         hide_all_bars(&state, &mut bar_nodes.visibility);
         return;
     };
@@ -402,78 +555,91 @@ fn project(
         }
         let unit_scale = state.scalars.scalar(id, unit, "scale").ok();
         let bar_w_ui = bar_width_ui(scale_factor, unit_scale, &rules);
-        let (left_px, top_px, width_px, height_px, inset_x, inset_y) =
+        let (left_px, base_top_px, width_px, height_px, inset_x, inset_y) =
             bar_geometry_px(screen, viewport, bar_w_ui, &rules);
-        let frac = (vitals.life / vitals.max_life).clamp(0.0, 1.0);
-        let [r, g, b, a] = rules.hp_colour(frac);
-        let tint = crate::menu_composition::colour_u8(r, g, b, a);
+        let has_mana = should_show_mana(vitals.max_mana, vitals.mana);
+        let hp_top_px = if has_mana {
+            base_top_px - height_px
+        } else {
+            base_top_px
+        };
+        let mana_top_px = base_top_px;
+        let hp_frac = (vitals.life / vitals.max_life).clamp(0.0, 1.0);
+        let [r, g, b, a] = rules.hp_colour(hp_frac);
+        let hp_tint = crate::menu_composition::colour_u8(r, g, b, a);
+        let mana_frac = if has_mana {
+            (vitals.mana / vitals.max_mana).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let [mr, mg, mb, ma] = rules.mana_colour;
+        let mana_tint = crate::menu_composition::colour_u8(mr, mg, mb, ma);
         visible_ids.insert(id);
         if let Some(bar) = state.bars.get(&id) {
-            if let Ok(mut vis) = bar_nodes.visibility.get_mut(bar.outer) {
-                *vis = Visibility::Inherited;
-            }
-            if let Ok(mut node) = bar_nodes.nodes.get_mut(bar.outer) {
-                node.left = Val::Px(left_px);
-                node.top = Val::Px(top_px);
-                node.width = Val::Px(width_px);
-                node.height = Val::Px(height_px);
-                node.padding = UiRect {
-                    left: Val::Px(inset_x),
-                    right: Val::Px(inset_x),
-                    top: Val::Px(inset_y),
-                    bottom: Val::Px(inset_y),
-                };
-            }
-            if let Ok(mut node) = bar_nodes.nodes.get_mut(bar.fill) {
-                node.width = Val::Percent(frac * 100.0);
-            }
-            if let Ok(mut img) = bar_nodes.images.get_mut(bar.fill) {
-                img.color = tint;
-            }
+            let (outer, fill, mana_outer, mana_fill_e) =
+                (bar.outer, bar.fill, bar.mana_outer, bar.mana_fill);
+            update_bar(
+                &mut bar_nodes,
+                outer,
+                fill,
+                left_px,
+                hp_top_px,
+                width_px,
+                height_px,
+                inset_x,
+                inset_y,
+                hp_frac,
+                hp_tint,
+                true,
+            );
+            update_bar(
+                &mut bar_nodes,
+                mana_outer,
+                mana_fill_e,
+                left_px,
+                mana_top_px,
+                width_px,
+                height_px,
+                inset_x,
+                inset_y,
+                mana_frac,
+                mana_tint,
+                has_mana,
+            );
         } else {
-            let outer = commands
-                .spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(left_px),
-                        top: Val::Px(top_px),
-                        width: Val::Px(width_px),
-                        height: Val::Px(height_px),
-                        padding: UiRect {
-                            left: Val::Px(inset_x),
-                            right: Val::Px(inset_x),
-                            top: Val::Px(inset_y),
-                            bottom: Val::Px(inset_y),
-                        },
-                        ..default()
-                    },
-                    BackgroundColor(Color::BLACK),
-                    GlobalZIndex(BAR_Z_INDEX),
-                    Pickable::IGNORE,
-                    Visibility::Inherited,
-                ))
-                .id();
-            let fill_entity = commands
-                .spawn((
-                    Node {
-                        width: Val::Percent(frac * 100.0),
-                        height: Val::Percent(100.0),
-                        ..default()
-                    },
-                    ImageNode {
-                        image: fill.clone(),
-                        color: tint,
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ))
-                .id();
-            commands.entity(outer).add_child(fill_entity);
+            let (outer, fill) = spawn_bar(
+                &mut commands,
+                left_px,
+                hp_top_px,
+                width_px,
+                height_px,
+                inset_x,
+                inset_y,
+                hp_frac,
+                hp_fill.clone(),
+                hp_tint,
+                true,
+            );
+            let (mana_outer, mana_fill_e) = spawn_bar(
+                &mut commands,
+                left_px,
+                mana_top_px,
+                width_px,
+                height_px,
+                inset_x,
+                inset_y,
+                mana_frac,
+                mana_fill.clone(),
+                mana_tint,
+                has_mana,
+            );
             state.bars.insert(
                 id,
                 BarEntities {
                     outer,
-                    fill: fill_entity,
+                    fill,
+                    mana_outer,
+                    mana_fill: mana_fill_e,
                 },
             );
         }
@@ -490,13 +656,17 @@ fn project(
     for id in stale {
         if let Some(bar) = state.bars.remove(&id) {
             commands.entity(bar.outer).despawn();
+            commands.entity(bar.mana_outer).despawn();
         }
     }
     for (id, bar) in &state.bars {
-        if !visible_ids.contains(id)
-            && let Ok(mut vis) = bar_nodes.visibility.get_mut(bar.outer)
-        {
-            *vis = Visibility::Hidden;
+        if !visible_ids.contains(id) {
+            if let Ok(mut vis) = bar_nodes.visibility.get_mut(bar.outer) {
+                *vis = Visibility::Hidden;
+            }
+            if let Ok(mut vis) = bar_nodes.visibility.get_mut(bar.mana_outer) {
+                *vis = Visibility::Hidden;
+            }
         }
     }
 }
@@ -516,7 +686,20 @@ mod tests {
             mid_offset: 0.5,
             low_divisor: 0.8,
             channel_max: 255.0,
+            hp_fill_key: "SimpleHpBarConsoleSmall".into(),
+            mana_fill_key: "SimpleManaBarConsole".into(),
+            mana_colour: [0, 0, 255, 255],
         }
+    }
+
+    #[test]
+    fn mana_bar_gates_on_positive_finite_max_mana() {
+        assert!(should_show_mana(100.0, 100.0));
+        assert!(should_show_mana(100.0, 0.0));
+        assert!(!should_show_mana(0.0, 0.0));
+        assert!(!should_show_mana(-10.0, 0.0));
+        assert!(!should_show_mana(f32::NAN, 0.0));
+        assert!(!should_show_mana(100.0, f32::NAN));
     }
 
     #[test]

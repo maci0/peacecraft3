@@ -482,10 +482,11 @@ fn decode_campaign_list_layout(
     })
 }
 
-/// Native overhead unit health bar geometry and colour-ramp operands decoded
-/// from Legacy 1.29.2.9231 (`CPreselectUI` `0x5fb15f..0x5fb33a`, `CStatBar`
-/// `0x621a00`, `CStatBar::vt[+0x7c]` `0x65cdd0..0x65ce4b`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Native overhead unit health and mana bar geometry, skin keys and colour
+/// operands decoded from Legacy 1.29.2.9231 (`CPreselectUI`
+/// `0x5fb144..0x5fb33a`, `CStatBar` `0x621a00`, `0x621ae7..0x621b04`, skin key
+/// table `0xe945e0`/`0xe945f4`, `CStatBar::vt[+0x7c]` `0x65cdd0..0x65ce4b`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct HealthBarRules {
     pub default_width: f32,
     pub height: f32,
@@ -496,6 +497,9 @@ pub struct HealthBarRules {
     pub mid_offset: f32,
     pub low_divisor: f32,
     pub channel_max: f32,
+    pub hp_fill_key: String,
+    pub mana_fill_key: String,
+    pub mana_colour: [u8; 4],
 }
 
 impl HealthBarRules {
@@ -591,6 +595,34 @@ fn decode_health_bar_rules(
     let channel_max = mem_f32(&mut read, 0x65cdff, &[0xf3, 0x0f, 0x10, 0x05])?;
     let low_threshold = mem_f32(&mut read, 0x65ce1c, &[0x0f, 0x2f, 0x05])?;
     let low_divisor = mem_f32(&mut read, 0x65ce30, &[0xf3, 0x0f, 0x5e, 0x05])?;
+    let key_at = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+                  slot_va: u32|
+     -> Result<String, String> {
+        let ptr = u32::from_le_bytes(read(slot_va, 4, false)?.try_into().unwrap());
+        let raw = read(ptr, 64, false)?;
+        let end = raw
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| format!("unterminated skin key at {ptr:#x}"))?;
+        let text =
+            std::str::from_utf8(&raw[..end]).map_err(|_| format!("non-utf8 key at {ptr:#x}"))?;
+        if text.is_empty() {
+            return Err(format!("empty skin key at {ptr:#x}"));
+        }
+        Ok(text.to_string())
+    };
+    let mana_fill_key = key_at(&mut read, 0xe945e0)?;
+    let hp_fill_key = key_at(&mut read, 0xe945f4)?;
+    let alpha_ins = read(0x621ae7, 4, true)?;
+    if alpha_ins[..3] != [0xc6, 0x45, 0x0b] {
+        return Err("unsupported mana alpha instruction at 0x621ae7".into());
+    }
+    let mana_a = alpha_ins[3];
+    let mana_ins = read(0x621afa, 10, true)?;
+    if mana_ins[..4] != [0x66, 0xc7, 0x45, 0x09] || mana_ins[6..9] != [0xc6, 0x45, 0x08] {
+        return Err("unsupported mana colour instruction at 0x621afa".into());
+    }
+    let mana_colour = [mana_ins[5], mana_ins[4], mana_ins[9], mana_a];
     if [default_width, height, scale_mul, low_divisor, channel_max]
         .iter()
         .any(|v| *v <= 0.0)
@@ -611,6 +643,9 @@ fn decode_health_bar_rules(
         mid_offset,
         low_divisor,
         channel_max,
+        hp_fill_key,
+        mana_fill_key,
+        mana_colour,
     })
 }
 
@@ -973,6 +1008,19 @@ mod tests {
         put_mem(&mut map, 0x65cdff, &[0xf3, 0x0f, 0x10, 0x05], 0x6010, 255.0);
         put_mem(&mut map, 0x65ce1c, &[0x0f, 0x2f, 0x05], 0x6014, 0.3);
         put_mem(&mut map, 0x65ce30, &[0xf3, 0x0f, 0x5e, 0x05], 0x6018, 0.8);
+        let mut put_key = |slot: u32, ptr: u32, text: &str| {
+            map.insert(slot, ptr.to_le_bytes().to_vec());
+            let mut b = text.as_bytes().to_vec();
+            b.resize(64, 0);
+            map.insert(ptr, b);
+        };
+        put_key(0xe945e0, 0x6100, "SimpleManaBarConsole");
+        put_key(0xe945f4, 0x6200, "SimpleHpBarConsoleSmall");
+        map.insert(0x621ae7, vec![0xc6, 0x45, 0x0b, 0xff]);
+        map.insert(
+            0x621afa,
+            vec![0x66, 0xc7, 0x45, 0x09, 0x00, 0x00, 0xc6, 0x45, 0x08, 0xff],
+        );
         let rules = decode_health_bar_rules(|va, len, _| {
             map.get(&va)
                 .filter(|b| b.len() >= len)
@@ -985,6 +1033,9 @@ mod tests {
         assert_eq!(rules.hp_colour(0.0), [255, 0, 0, 255]);
         assert_eq!(rules.hp_colour(f32::NAN), [255, 0, 0, 255]);
         assert_eq!(rules.hp_colour(1.5), [0, 255, 0, 255]);
+        assert_eq!(rules.hp_fill_key, "SimpleHpBarConsoleSmall");
+        assert_eq!(rules.mana_fill_key, "SimpleManaBarConsole");
+        assert_eq!(rules.mana_colour, [0, 0, 255, 255]);
         assert!(health_bar_rules(&[], origin()).is_err());
     }
     #[test]
@@ -1008,5 +1059,8 @@ mod tests {
         assert!((rules.border_inset - 0.001).abs() < 1e-6);
         assert!((rules.high_threshold - 0.6).abs() < 1e-6);
         assert!((rules.low_threshold - 0.3).abs() < 1e-6);
+        assert_eq!(rules.hp_fill_key, "SimpleHpBarConsoleSmall");
+        assert_eq!(rules.mana_fill_key, "SimpleManaBarConsole");
+        assert_eq!(rules.mana_colour, [0, 0, 255, 255]);
     }
 }
