@@ -462,6 +462,14 @@ fn rect_to_node(rect: Rect) -> Node {
     }
 }
 
+fn map_list_scrollbar_width(fdf: &Fdf) -> f32 {
+    fdf.width("MapListScrollBar")
+        .or_else(|_| fdf.width("StandardScrollBarTemplate"))
+        .ok()
+        .filter(|w| w.is_finite() && *w >= 0.0)
+        .unwrap_or(0.0)
+}
+
 fn build_list_panel(
     commands: &mut Commands,
     panel: Entity,
@@ -477,8 +485,10 @@ fn build_list_panel(
         .id();
     commands.entity(panel).add_child(viewport);
     let mut inset = 0.0;
+    let mut scrollbar_width = 0.0;
     if let Some(fdf) = backdrop_fdf {
         inset = map_list_inset(fdf);
+        scrollbar_width = map_list_scrollbar_width(fdf);
         if let Err(error) = crate::glue_menu::decorate_setting(
             commands,
             viewport,
@@ -491,6 +501,7 @@ fn build_list_panel(
         }
     }
     let inset_x = Val::Percent(inset / crate::mainmenu::FRAME_W * 100.0);
+    let inset_right = Val::Percent((inset + scrollbar_width) / crate::mainmenu::FRAME_W * 100.0);
     let inset_y = Val::Vh(inset / crate::mainmenu::FRAME_H * 100.0);
     let scroller = commands
         .spawn((
@@ -502,7 +513,7 @@ fn build_list_panel(
             Node {
                 position_type: PositionType::Absolute,
                 left: inset_x,
-                right: inset_x,
+                right: inset_right,
                 top: inset_y,
                 bottom: inset_y,
                 overflow: Overflow::scroll_y(),

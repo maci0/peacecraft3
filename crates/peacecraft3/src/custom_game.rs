@@ -402,14 +402,55 @@ pub fn inspect_asset(
     inspect_bytes(resolved.path.as_str(), &resolved.bytes)
 }
 
+const MAX_WTS_BYTES: usize = 1024 * 1024;
+
+/// Resolve a `TRIGSTR_<id>` map title against the map's own bounded `war3map.wts`.
+/// Leaves non-`TRIGSTR_` titles, missing tables, and absent ids untouched so maps
+/// without a string entry keep their authored `war3map.w3i` text.
+fn resolve_map_name(
+    asset_path: &str,
+    map: &pcx_map::Map<'_>,
+    bytes_len: usize,
+    raw: &str,
+) -> String {
+    let trimmed = raw.trim();
+    let Some(suffix) = trimmed.strip_prefix("TRIGSTR_") else {
+        return raw.to_owned();
+    };
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return raw.to_owned();
+    }
+    let Ok(id) = suffix.parse::<u32>() else {
+        return raw.to_owned();
+    };
+    let budget = pcx_mpq::checked::ReadBudget {
+        max_archive_bytes: bytes_len.max(1),
+        max_archive_table_bytes: 8 << 20,
+        max_raw_packed_bytes: MAX_WTS_BYTES,
+        max_decoded_bytes: MAX_WTS_BYTES,
+    };
+    let Ok(Some(bytes)) = map.extract_checked(asset_path, "war3map.wts", budget) else {
+        return raw.to_owned();
+    };
+    let Ok(wts) = pcx_trig::wts::Table::parse(&bytes) else {
+        return raw.to_owned();
+    };
+    wts.decode_utf8(id)
+        .ok()
+        .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| raw.to_owned())
+}
+
 pub fn inspect_bytes(asset_path: &str, bytes: &[u8]) -> Result<SkirmishMap, String> {
     let map = pcx_map::Map::parse(bytes).map_err(|e| format!("{asset_path}: map parse: {e:?}"))?;
     let info = map
         .info()
         .map_err(|e| format!("{asset_path}: war3map.w3i: {e:?}"))?;
+    let name = resolve_map_name(asset_path, &map, bytes.len(), &info.name);
     Ok(SkirmishMap {
         asset_path: asset_path.to_owned(),
-        name: info.name.clone(),
+        name,
         slots: info.players().len(),
     })
 }
@@ -491,8 +532,12 @@ mod tests {
 
     /// Minimal synthetic HM3W map wrapping a one-member MPQ holding `war3map.w3i`.
     pub(super) fn synthetic_w3m(w3i: &[u8]) -> Vec<u8> {
+        synthetic_w3m_files(&[("war3map.w3i", w3i)])
+    }
+
+    /// Minimal synthetic HM3W map wrapping an MPQ holding the named uncompressed members.
+    fn synthetic_w3m_files(files: &[(&str, &[u8])]) -> Vec<u8> {
         const HASH_ENTRIES: usize = 16;
-        let files: &[(&str, &[u8])] = &[("war3map.w3i", w3i)];
         let mut payloads = Vec::new();
         let mut block_entries = Vec::new();
         let payload_base_offset = 0x40usize;
@@ -914,6 +959,32 @@ mod tests {
                 .all(|m| m.asset_path.ends_with(".w3m") || m.asset_path.ends_with(".w3x")),
             "every discovered map must be a .w3m/.w3x member"
         );
+    }
+
+    #[test]
+    fn inspect_bytes_resolves_trigstr_from_war3map_wts() {
+        let wts = b"STRING 2\r\n{\r\nBooty Bay\r\n}\r\n";
+        let resolved = synthetic_w3m_files(&[
+            ("war3map.w3i", &w3i_bytes("TRIGSTR_002")),
+            ("war3map.wts", wts.as_slice()),
+        ]);
+        let map = inspect_bytes("maps/scenario/(4)bootybay.w3m", &resolved).unwrap();
+        assert_eq!(map.name, "Booty Bay");
+
+        let missing_id = synthetic_w3m_files(&[
+            ("war3map.w3i", &w3i_bytes("TRIGSTR_999")),
+            ("war3map.wts", wts.as_slice()),
+        ]);
+        let map = inspect_bytes("maps/scenario/(4)missing.w3m", &missing_id).unwrap();
+        assert_eq!(map.name, "TRIGSTR_999");
+
+        let no_wts = synthetic_w3m(&w3i_bytes("TRIGSTR_002"));
+        let map = inspect_bytes("maps/scenario/(4)nowts.w3m", &no_wts).unwrap();
+        assert_eq!(map.name, "TRIGSTR_002");
+
+        let literal = synthetic_w3m(&w3i_bytes("Plain Title"));
+        let map = inspect_bytes("maps/scenario/(4)plain.w3m", &literal).unwrap();
+        assert_eq!(map.name, "Plain Title");
     }
 }
 
