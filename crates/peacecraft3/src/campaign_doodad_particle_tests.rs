@@ -93,6 +93,7 @@ fn app() -> App {
             creation_number: 71,
         },
         shown: true,
+        show_in_fog: None,
         selection: pcx_play::campaign_placement::RectangleSelection::Point,
         appearance: Ok(DoodadAppearance {
             tint: [255.; 3],

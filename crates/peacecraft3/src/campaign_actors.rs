@@ -4016,6 +4016,7 @@ mod tests {
                 creation_number: 71,
             },
             shown: true,
+            show_in_fog: None,
             selection: pcx_play::campaign_placement::RectangleSelection::Footprint {
                 width: 1,
                 height: 1,

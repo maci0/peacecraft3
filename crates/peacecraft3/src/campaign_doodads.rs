@@ -43,12 +43,19 @@ pub(super) struct ObjectFog<'a> {
 }
 
 impl ObjectFog<'_> {
-    pub(super) fn tint(self, position: [f32; 2]) -> [f32; 3] {
+    pub(super) fn state(self, position: [f32; 2]) -> pcx_play::playercolor_host::VisionState {
         use pcx_play::playercolor_host::VisionState;
-        let state = self
-            .sampler
+        self.sampler
             .presented(position, self.fog, self.mask)
-            .unwrap_or(VisionState::Masked);
+            .unwrap_or(VisionState::Masked)
+    }
+
+    pub(super) fn tint(self, position: [f32; 2]) -> [f32; 3] {
+        self.tint_for(self.state(position))
+    }
+
+    fn tint_for(self, state: pcx_play::playercolor_host::VisionState) -> [f32; 3] {
+        use pcx_play::playercolor_host::VisionState;
         match state {
             VisionState::Visible => [1.0; 3],
             VisionState::Fogged => [
@@ -63,6 +70,16 @@ impl ObjectFog<'_> {
             ],
         }
     }
+}
+
+/// Native `0x75721c..0x75725f`: doodads with `showInFog == 0` (e.g. `AObd` `Bird.mdx`)
+/// hide when their static root is not visible instead of rendering tinted black.
+fn hidden_in_fog(
+    show_in_fog: Option<bool>,
+    state: Option<pcx_play::playercolor_host::VisionState>,
+) -> bool {
+    show_in_fog == Some(false)
+        && state.is_some_and(|state| state != pcx_play::playercolor_host::VisionState::Visible)
 }
 
 pub(super) struct Input<'a> {
@@ -138,8 +155,12 @@ pub(super) fn project<'a>(
             }
         }
         if let Some(actor) = state.doodads.actors.get_mut(&index) {
+            let fog_state = input
+                .object_fog
+                .map(|fog| fog.state([row.source.position[0], row.source.position[1]]));
+            let hide_for_fog = hidden_in_fog(row.show_in_fog, fog_state);
             if let Ok(mut visibility) = queries.visibility.get_mut(actor.root) {
-                let wanted = if row.shown {
+                let wanted = if row.shown && !hide_for_fog {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -148,9 +169,13 @@ pub(super) fn project<'a>(
                     *visibility = wanted;
                 }
             }
-            let fog_tint = input.object_fog.map_or([1.0; 3], |fog| {
-                fog.tint([row.source.position[0], row.source.position[1]])
-            });
+            if hide_for_fog {
+                continue;
+            }
+            let fog_tint = match (input.object_fog, fog_state) {
+                (Some(fog), Some(state)) => fog.tint_for(state),
+                _ => [1.0; 3],
+            };
             if let Err(error) = actor.update(
                 visual,
                 input.now,
@@ -226,6 +251,7 @@ mod tests {
                 creation_number: 71,
             },
             shown: true,
+            show_in_fog: None,
             selection: pcx_play::campaign_placement::RectangleSelection::Point,
             appearance: Err("model not needed by pose projection".into()),
         };
@@ -237,6 +263,18 @@ mod tests {
         let mut invalid = row;
         invalid.source.scale[1] = -1.;
         assert!(transform(&invalid).is_err());
+    }
+
+    #[test]
+    fn show_in_fog_zero_hides_fogged_and_masked_doodads() {
+        use pcx_play::playercolor_host::VisionState;
+        assert!(!hidden_in_fog(Some(false), None));
+        assert!(!hidden_in_fog(Some(false), Some(VisionState::Visible)));
+        assert!(hidden_in_fog(Some(false), Some(VisionState::Fogged)));
+        assert!(hidden_in_fog(Some(false), Some(VisionState::Masked)));
+        assert!(!hidden_in_fog(Some(true), Some(VisionState::Fogged)));
+        assert!(!hidden_in_fog(Some(true), Some(VisionState::Masked)));
+        assert!(!hidden_in_fog(None, Some(VisionState::Masked)));
     }
 }
 

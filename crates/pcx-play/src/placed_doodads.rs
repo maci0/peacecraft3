@@ -6,6 +6,9 @@ use crate::unit_model::{Animation, Model};
 pub struct PlacedDoodad {
     pub source: pcx_map::Doodad,
     pub shown: bool,
+    /// `Doodads.slk` `showInFog` (`0x75c9f3..0x75ca40` -> `0x75721c..0x75725f`).
+    /// `None` when the column is absent (e.g. minimal synthetic fixtures).
+    pub show_in_fog: Option<bool>,
     pub selection: RectangleSelection,
     pub appearance: Result<DoodadAppearance, String>,
 }
@@ -144,10 +147,12 @@ impl Catalog {
                 })
             })();
             let selection = self.selection(&tables, reader, instance, &mut footprints);
+            let show_in_fog = show_in_fog_flag(&tables, &self.decorations, instance);
             rows.push(PlacedDoodad {
                 source: *instance,
                 // shortcut: documented low flag states drive visibility; extra flag bits still need a native render comparison.
                 shown: instance.flags & 3 != 0,
+                show_in_fog,
                 selection,
                 appearance,
             });
@@ -207,6 +212,33 @@ fn footprint_size(reader: &Resolver, path: &str) -> Result<(u16, u16), String> {
 
 /// Upper bound for reading one pathing texture, the limit placement uses.
 const FOOTPRINT_READ_BYTES: u64 = 1 << 20;
+
+fn show_in_fog_flag(
+    tables: &DefaultTables,
+    overlay: &Overlay,
+    instance: &pcx_map::Doodad,
+) -> Option<bool> {
+    let name = std::str::from_utf8(&instance.type_id).ok()?;
+    let (base, mods) = overlay.new_object(name).unwrap_or((name, overlay.on(name)));
+    let object = tables.object(Family::Doodad, base).ok()?;
+    if let Some(def) = tables.editor().fields().iter().find(|f| {
+        f.from == SlkId::DoodadMetaData
+            && matches!(
+                &f.source,
+                FieldSource::Column { slk: SlkId::Doodads, column } if column == "showInFog"
+            )
+    }) && let Some(edit) = mods.iter().rev().find(|m| m.field == def.fourcc)
+        && let pcx_objects::Value::Int(n) = edit.value
+    {
+        return Some(n != 0);
+    }
+    let cell = object.cell(SlkId::Doodads, "showInFog").ok()?;
+    match cell.text.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
 
 fn appearance_source<'a>(
     tables: &DefaultTables,

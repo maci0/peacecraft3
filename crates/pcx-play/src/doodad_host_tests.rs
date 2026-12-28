@@ -91,6 +91,7 @@ fn row(id: u32, kind: [u8; 4], x: f32) -> PlacedDoodad {
     });
     PlacedDoodad {
         shown: true,
+        show_in_fog: None,
         selection: RectangleSelection::Point,
         source: pcx_map::Doodad {
             type_id: kind,
