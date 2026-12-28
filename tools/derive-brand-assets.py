@@ -116,7 +116,9 @@ def derive() -> dict[str, bytes]:
     header = logo.copy()
     header.thumbnail((720, 720), Image.LANCZOS)
 
-    launcher = logo.copy()
+    # The source has stray, nearly transparent pixels below the artwork; on a
+    # layout they would read as a gap.
+    launcher = logo.crop(logo.getchannel("A").point(lambda a: 255 if a > 32 else 0).getbbox())
     launcher.thumbnail((1440, 1440), Image.LANCZOS)
 
     return {

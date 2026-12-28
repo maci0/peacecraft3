@@ -14,6 +14,14 @@ decoration, not claims about the original game's appearance.
 [the project logo](../../../docs/branding/peacecraft3-logo.png) by
 `tools/derive-brand-assets.py`.
 
-`DejaVuSans.ttf` serves as the launcher font and a test fixture. See the
-[font license and notices](FONT-LICENSE.txt). Imported game menus use the
+`../src/launch_gui/launcher_forge.wesl` draws the plate, buttons and chains
+procedurally; they have no image files.
+
+`GrenzeGotisch.ttf` sets launcher titles and control names, and `Grenze.ttf` its
+running text. Both are unmodified variable fonts from
+[Google Fonts](https://github.com/google/fonts) under the SIL Open Font License
+1.1.
+
+`DejaVuSans.ttf` sets launcher paths and log lines and is a test fixture. See the
+[licenses and notices for all three](FONT-LICENSE.txt); release packages ship that file. Imported game menus use the
 fonts their source files define.

@@ -50,7 +50,7 @@ impl UiMaterial for LogoMaterial {
 /// Whether the backdrop may move. Browsers report the visitor's preference;
 /// native windowing exposes none, so desktop builds always animate.
 #[derive(Resource)]
-struct Motion(bool);
+pub(super) struct Motion(pub(super) bool);
 
 pub(super) fn install(app: &mut App) {
     bevy::asset::embedded_asset!(app, "launcher_sky.wesl");

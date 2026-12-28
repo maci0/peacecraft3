@@ -49,22 +49,21 @@ test('entry pages keep the logo-derived identity with no template decoration', a
   assert.doesNotMatch(pages['demo.html'], /<h1>PeaceCraft III<\/h1>/);
 });
 
-test('native launcher shares the web ink/gold tokens with square corners', async () => {
-  // crates/peacecraft3/src/launch_gui.rs is the native settings surface.
-  // It must carry the same logo-derived family as web/index.html — not its
-  // own grey-blue palette — and square corners, not the rounded-card /
-  // pill cluster. Values are the sRGB floats of the web hex tokens.
-  const rs = await readFile(new URL('../../crates/peacecraft3/src/launch_gui.rs', import.meta.url), 'utf8');
+test('native launcher shares the web text tokens and draws its surfaces from the logo material', async () => {
+  // The native launcher shares its ink and text colours with web/index.html;
+  // values are the sRGB floats of the web hex tokens. launcher_forge.wesl
+  // draws its surfaces, so no control brings a flat fill or rounded corner.
+  const source = (name) => readFile(new URL(`../../crates/peacecraft3/src/${name}`, import.meta.url), 'utf8');
+  const rs = await source('launch_gui.rs');
+  const plate = await source('launch_gui/plate.rs');
   for (const [name, srgb] of [
-    ['BG_APP', '0.0235, 0.0353, 0.0471'], ['BG_CARD', '0.0667, 0.0745, 0.0824'],
-    ['BG_FIELD', '0.0627, 0.0706, 0.0784'], ['BORDER', '0.3961, 0.3412, 0.2196'],
-    ['BORDER_STRONG', '0.9882, 0.8275, 0.0745'], ['TEXT', '0.9098, 0.8627, 0.7333'],
+    ['BG_APP', '0.0235, 0.0353, 0.0471'], ['TEXT', '0.9098, 0.8627, 0.7333'],
     ['TEXT_DIM', '0.7216, 0.6588, 0.5333'], ['WARN', '1.0, 0.6980, 0.4784'],
   ]) {
     assert.ok(rs.includes(`const ${name}`) && rs.includes(srgb), `native launcher ${name} must be ${srgb} (web token)`);
   }
-  assert.doesNotMatch(rs, /BorderRadius::all\(Val::Rem\(0\.(?:75|375)\)\)/, 'native launcher must keep square corners, not rounded cards/pills');
-  assert.doesNotMatch(rs, /tint\("Check for updates"/, 'disabled update control must not promise a check that does not exist');
+  assert.doesNotMatch(plate, /BorderRadius|BackgroundColor|BorderColor/, 'launcher surfaces must come from the forge shader');
+  assert.doesNotMatch(plate, /"Check for updates"/, 'disabled update control must not promise a check that does not exist');
 });
 
 test('intro skin keeps the launcher gold treatment and no template motion', async () => {

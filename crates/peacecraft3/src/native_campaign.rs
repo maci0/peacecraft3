@@ -418,28 +418,23 @@ fn populate(
             if let Some(error) = &chapters.error {
                 parent.spawn(crate::launch_gui::tint(
                     error.clone(),
-                    12.0,
+                    16.0,
                     crate::launch_gui::WARN,
                 ));
             }
+            let mut campaign = None;
             for (index, chapter) in chapters.entries.iter().enumerate() {
+                if campaign != Some(&chapter.campaign) {
+                    campaign = Some(&chapter.campaign);
+                    parent.spawn(crate::launch_gui::campaign_heading(&chapter.campaign));
+                }
+                let (row, header, name) =
+                    crate::launch_gui::chapter_row(&chapter.header, &chapter.name);
                 parent
-                    .spawn((
-                        Button,
-                        ChapterButton(index),
-                        bevy::picking::hover::Hovered::default(),
-                        crate::launch_gui::LauncherControl,
-                        Node {
-                            padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.25)),
-                            ..default()
-                        },
-                    ))
+                    .spawn((row, ChapterButton(index)))
                     .with_children(|button| {
-                        button.spawn(crate::launch_gui::tint(
-                            format!("{}: {}: {}", chapter.campaign, chapter.header, chapter.name),
-                            13.0,
-                            crate::launch_gui::TEXT,
-                        ));
+                        button.spawn(header);
+                        button.spawn(name);
                     });
             }
         });

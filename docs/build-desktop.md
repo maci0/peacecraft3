@@ -78,8 +78,8 @@ one target does not cancel the others.
 Archives are named `peacecraft3-<version>-<target>` (the version is read
 from the workspace `Cargo.toml`) and contain the executable, `README.txt`
 (run notes), `LICENSE-MIT.txt` / `LICENSE-APACHE.txt` (the workspace
-`MIT OR Apache-2.0` licence), `FONT-LICENSE.txt` (the embedded DejaVu
-font) and `LICENSE-MPL-2.0.txt` (the Symphonia MP3 decoder linked into
+`MIT OR Apache-2.0` licence), `FONT-LICENSE.txt` (the embedded DejaVu,
+Grenze and Grenze Gotisch fonts) and `LICENSE-MPL-2.0.txt` (the Symphonia MP3 decoder linked into
 the binary). Players supply their own Warcraft III assets. Point
 `PEACECRAFT3_INSTALL` at a directory containing the original MPQs:
 

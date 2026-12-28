@@ -126,9 +126,9 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         colour += vec3<f32>(1.0, 0.36, 0.06) * embers * (1.0 - frost) * 1.3;
     }
 
-    // Keep the hero text side and the settings below it quiet.
-    colour *= mix(0.5, 1.0, smoothstep(0.0, 0.65, in.uv.x));
-    colour *= mix(1.0, 0.3, smoothstep(0.5, 1.0, in.uv.y));
+    // Settle the side and foot of the picture behind the plate.
+    colour *= mix(0.7, 1.0, smoothstep(0.0, 0.5, in.uv.x));
+    colour *= mix(1.0, 0.55, smoothstep(0.55, 1.0, in.uv.y));
     colour *= 1.0 - 0.7 * settings.y;
     colour *= smoothstep(0.0, 1.0, settings.z);
     // One display step of grain hides banding in the dark sky.

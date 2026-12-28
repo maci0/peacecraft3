@@ -24,6 +24,10 @@ use bevy::ui_widgets::Button;
 use crate::launch::{Addon, AssetMode, Behaviour, GameMode, classify, stage};
 
 mod ambience;
+mod plate;
+use plate::{Page, Skin};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use plate::{campaign_heading, chapter_row};
 
 #[derive(Resource)]
 pub struct Launcher {
@@ -97,6 +101,7 @@ enum Pick {
     Assets(AssetMode),
     Behaviour(Behaviour),
     RenderScale(u32),
+    Page(Page),
     Stage,
     /// Present but disabled: fetching a release is not wired up.
     Download,
@@ -109,58 +114,63 @@ pub(crate) struct LauncherInput;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct MenuActions;
 
-#[derive(Component)]
-struct SourcePath;
-
-#[derive(Component)]
-struct DetectedAs;
-
-#[derive(Component)]
-struct LogBody;
-
-#[derive(Component)]
-struct ModeSummary;
+/// A line of the launcher that follows its state.
+#[derive(Component, Clone, Copy)]
+enum Readout {
+    Title,
+    Status,
+    Art,
+    Behaviour,
+    Scale,
+    Mode,
+    Source,
+    Detected,
+    Log,
+}
 
 // ---------------------------------------------------------------- palette ---
 
-// One ink/gold family across every surface: the sRGB values below are the
-// web launcher tokens in web/index.html (:root) — --bg #06090c, --panel
-// #111315, --edge #655738, --gold #fcd313, --text #e8dcbb, --dim #b8a888,
-// --error-on-stage #ffb27a, --selection-bg #796225 — themselves derived
-// from docs/branding/peacecraft3-logo.png by tools/derive-brand-assets.py.
-// The native launcher must not drift into its own grey-blue palette, pill
-// radii, or card shadows: square corners and the hairline gold keyline are
-// the identity on web and here alike. tests/browser-iso/identity.test.mjs
-// pins the web side; the_palette_is_readable_against_its_own_backgrounds
-// below pins contrast here.
+// Text and background values are the web launcher tokens in web/index.html
+// (:root), derived from docs/branding/peacecraft3-logo.png. The surfaces
+// themselves are drawn by launch_gui/launcher_forge.wesl in the material of
+// that logo. the_palette_is_readable_against_its_own_backgrounds pins contrast.
 const BG_APP: Color = Color::srgb(0.0235, 0.0353, 0.0471); // #06090c
-const BG_CARD: Color = Color::srgb(0.0667, 0.0745, 0.0824); // #111315
-// The backdrop shows faintly through a card. launcher_sky.wesl darkens the lower
-// window and the scrolled page, which keeps card text readable over it.
-const CARD_ALPHA: f32 = 0.94;
-const BG_FIELD: Color = Color::srgb(0.0627, 0.0706, 0.0784); // #101214
-const BG_PILL: Color = Color::srgb(0.0627, 0.0706, 0.0784); // #101214
-const BORDER: Color = Color::srgb(0.3961, 0.3412, 0.2196); // #655738
-const BORDER_STRONG: Color = Color::srgb(0.9882, 0.8275, 0.0745); // #fcd313
+/// Lettering struck into gold.
+const INK: Color = Color::srgb(0.07, 0.035, 0.01);
 pub(crate) const TEXT: Color = Color::srgb(0.9098, 0.8627, 0.7333); // #e8dcbb
 const TEXT_DIM: Color = Color::srgb(0.7216, 0.6588, 0.5333); // #b8a888
-const TEXT_FAINT: Color = Color::srgb(0.7216, 0.6588, 0.5333); // #b8a888
-// Warm olive-gold fill for the selected frame: the web --selection-bg.
-const ACCENT_SOFT: Color = Color::srgb(0.4745, 0.3843, 0.1451); // #796225
-// Median lit gold of the wordmark in docs/branding/peacecraft3-logo.png.
-const PLAY: Color = Color::srgb(0.7804, 0.5804, 0.2157); // #c79437
-const PLAY_HOVER: Color = BORDER_STRONG;
-const DISABLED_BG: Color = Color::srgb(0.0667, 0.0745, 0.0824); // #111315
-// #9c8f74: warm dim gold-brown on #111315 clears 4.5:1 (5.85:1) while
-// staying less emphatic than TEXT_DIM (#b8a888, 7.97:1) on the same card.
 const DISABLED_FG: Color = Color::srgb(0.6118, 0.5610, 0.4549); // #9c8f74
 pub(crate) const WARN: Color = Color::srgb(1.0, 0.6980, 0.4784); // #ffb27a
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Face {
+    /// Titles, tabs and control names.
+    Display,
+    Text,
+    /// Paths and log lines.
+    Plain,
+}
+
 #[derive(Component)]
-struct LauncherText;
+struct LauncherText(Face);
 
 #[derive(Resource)]
-struct LauncherFont(Handle<Font>);
+struct LauncherFont {
+    display: Handle<Font>,
+    text: Handle<Font>,
+    plain: Handle<Font>,
+}
+
+impl LauncherFont {
+    fn face(&self, face: Face) -> Handle<Font> {
+        match face {
+            Face::Display => &self.display,
+            Face::Text => &self.text,
+            Face::Plain => &self.plain,
+        }
+        .clone()
+    }
+}
 
 #[derive(Component)]
 #[require(bevy::input_focus::tab_navigation::TabIndex)]
@@ -217,84 +227,32 @@ struct ResolutionChoiceColours {
 #[derive(Component)]
 pub(crate) struct MenuTextFilled;
 
-// ------------------------------------------------------------- spacing/type
-
-// Square corners everywhere: the web pages forbid border-radius outright
-// (tests/browser-iso/identity.test.mjs) and the launcher keeps the same
-// motif instead of the generic rounded-card/pill cluster (0.75rem cards,
-// 0.375rem pills) every generated settings panel ships.
-fn card_radius() -> BorderRadius {
-    BorderRadius::all(Val::ZERO)
-}
-fn pill_radius() -> BorderRadius {
-    BorderRadius::all(Val::ZERO)
-}
-fn field_radius() -> BorderRadius {
-    BorderRadius::all(Val::ZERO)
-}
+// --------------------------------------------------------------------- type
 
 pub(crate) fn tint(s: impl Into<String>, size: f32, colour: Color) -> impl Bundle {
+    styled(s, size, colour, Face::Text, bevy::text::FontWeight(500))
+}
+
+fn styled(
+    s: impl Into<String>,
+    size: f32,
+    colour: Color,
+    face: Face,
+    weight: bevy::text::FontWeight,
+) -> impl Bundle {
     (
         Text(s.into()),
         TextFont {
             // Share the viewport-scaled root font size with layout dimensions.
             font_size: bevy::text::FontSize::Rem(size / 16.0),
+            weight,
             ..default()
         },
         TextColor(colour),
         TextLayout::default().with_linebreak(bevy::text::LineBreak::WordOrCharacter),
-        LauncherText,
+        LauncherText(face),
         ZIndex(1),
     )
-}
-
-/// The project's configuration surface, independent of imported game art.
-fn card() -> impl Bundle {
-    (
-        Node {
-            width: Val::Percent(100.0),
-            min_width: Val::Rem(0.0),
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::axes(Val::Rem(1.25), Val::Rem(1.0)),
-            row_gap: Val::Rem(0.75),
-            border: UiRect::all(Val::Px(1.0)),
-            flex_shrink: 0.0,
-            // `BorderRadius` is a `Node` field in 0.20, not a component.
-            border_radius: card_radius(),
-            ..default()
-        },
-        BackgroundColor(BG_CARD.with_alpha(CARD_ALPHA)),
-        BorderColor::all(BORDER),
-    )
-}
-
-/// The section heading and its supporting label.
-fn section(c: &mut ChildSpawnerCommands, title: &str, hint: Option<&str>) {
-    c.spawn(Node {
-        flex_direction: FlexDirection::Row,
-        align_items: AlignItems::Center,
-        column_gap: Val::Rem(0.5),
-        row_gap: Val::Rem(0.25),
-        flex_wrap: FlexWrap::Wrap,
-        width: Val::Percent(100.0),
-        min_width: Val::Rem(0.0),
-        ..default()
-    })
-    .with_children(|r| {
-        r.spawn(tint(title, 18.0, TEXT));
-        if let Some(h) = hint {
-            r.spawn((
-                tint(h, 12.0, TEXT_FAINT),
-                Node {
-                    max_width: Val::Percent(100.0),
-                    min_width: Val::Rem(0.0),
-                    flex_grow: 1.0,
-                    flex_basis: Val::Rem(18.75),
-                    ..default()
-                },
-            ));
-        }
-    });
 }
 
 // -------------------------------------------------------------------- setup
@@ -399,6 +357,7 @@ pub(crate) fn app_with_plugins(
                 .chain(),
         );
     ambience::install(&mut app);
+    plate::install(&mut app);
     install_resolution_popup_input(&mut app);
     app.add_systems(
         PostUpdate,
@@ -762,8 +721,17 @@ fn setup(
     mut images: ResMut<Assets<Image>>,
     mut logos: ResMut<Assets<ambience::LogoMaterial>>,
 ) {
-    let font = Font::from_bytes(include_bytes!("../art/DejaVuSans.ttf").to_vec());
-    commands.insert_resource(LauncherFont(fonts.add(font)));
+    commands.insert_resource(LauncherFont {
+        display: fonts.add(Font::from_bytes(
+            include_bytes!("../art/GrenzeGotisch.ttf").to_vec(),
+        )),
+        text: fonts.add(Font::from_bytes(
+            include_bytes!("../art/Grenze.ttf").to_vec(),
+        )),
+        plain: fonts.add(Font::from_bytes(
+            include_bytes!("../art/DejaVuSans.ttf").to_vec(),
+        )),
+    });
     commands.spawn((
         Camera2d,
         MenuLetterbox,
@@ -794,9 +762,7 @@ fn setup(
                 width: Val::Percent(100.0),
                 min_width: Val::Rem(0.0),
                 height: Val::Percent(100.0),
-                align_items: AlignItems::Start,
-                justify_content: JustifyContent::Center,
-                padding: UiRect::all(Val::Rem(1.25)),
+                flex_direction: FlexDirection::Column,
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
@@ -806,26 +772,7 @@ fn setup(
             bevy::input_focus::tab_navigation::TabGroup::new(0),
         ))
         .with_children(|root| {
-            root.spawn(Node {
-                width: Val::Percent(100.0),
-                max_width: Val::Rem(68.0),
-                min_width: Val::ZERO,
-                // Wrapped text reports the height of its narrowest measurement as overflow,
-                // which would let the panel scroll far past its last card.
-                overflow: Overflow::clip_y(),
-                flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Rem(1.0),
-                ..default()
-            })
-            .with_children(|content| {
-                hero(content, ambience::logo_node(&mut images, &mut logos));
-                source_card(content, &l);
-                mode_card(content, l.mode);
-                render_card(content);
-                action_card(content);
-                log_card(content);
-            });
+            plate::build(root, &l, ambience::logo_node(&mut images, &mut logos));
         });
 
     // PeaceCraft settings precede the original menu; Main menu opens it.
@@ -833,10 +780,10 @@ fn setup(
 
 fn launcher_typeface(
     font: Res<LauncherFont>,
-    mut texts: Query<&mut TextFont, Added<LauncherText>>,
+    mut texts: Query<(&mut TextFont, &LauncherText), Added<LauncherText>>,
 ) {
-    for mut text in &mut texts {
-        text.font = bevy::text::FontSource::Handle(font.0.clone());
+    for (mut text, face) in &mut texts {
+        text.font = bevy::text::FontSource::Handle(font.face(face.0));
     }
 }
 
@@ -3971,420 +3918,21 @@ fn align_h(h: crate::menu_text::JustifyH) -> AlignItems {
     }
 }
 
-/// The opening view: logo, edition and the way into the game, over the backdrop.
-fn hero(root: &mut ChildSpawnerCommands, logo: impl Bundle) {
-    root.spawn(Node {
-        width: Val::Percent(100.0),
-        // Leaves the first settings card in view as the cue to scroll.
-        min_height: Val::Vh(68.0),
-        flex_shrink: 0.0,
-        flex_direction: FlexDirection::Column,
-        justify_content: JustifyContent::Center,
-        ..default()
-    })
-    .with_children(|hero| {
-        hero.spawn(Node {
-            width: Val::Percent(100.0),
-            max_width: Val::Rem(38.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Rem(1.25),
-            ..default()
-        })
-        .with_children(|column| {
-            column.spawn(logo);
-            column
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: Val::Rem(0.5),
-                    row_gap: Val::Rem(0.5),
-                    ..default()
-                })
-                .with_children(|editions| {
-                    choice(
-                        editions,
-                        Pick::Addon(Addon::Roc),
-                        "Reign of Chaos",
-                        "The base game.",
-                    );
-                    choice(
-                        editions,
-                        Pick::Addon(Addon::Tft),
-                        "The Frozen Throne",
-                        "The expansion.",
-                    );
-                });
-            column
-                .spawn((
-                    Button,
-                    Hovered::default(),
-                    LauncherControl,
-                    Pick::Menu,
-                    Node {
-                        width: Val::Percent(100.0),
-                        min_height: Val::Rem(4.5),
-                        padding: UiRect::axes(Val::Rem(1.5), Val::Rem(0.625)),
-                        flex_direction: FlexDirection::Column,
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: pill_radius(),
-                        ..default()
-                    },
-                    BackgroundColor(PLAY),
-                    BorderColor::all(PLAY),
-                    // The cream focus border is lost against gold, so focus rings it instead.
-                    Outline {
-                        width: Val::Px(2.0),
-                        offset: Val::Px(3.0),
-                        color: Color::NONE,
-                    },
-                ))
-                .with_children(|button| {
-                    button.spawn(tint("Play", 30.0, BG_APP));
-                    button.spawn(tint("Main menu", 14.0, BG_APP));
-                });
-        });
-    });
-}
+const RENDER_SCALE_NOTE: &str = "Higher scales render the world larger, then downsample it to your display. They use more GPU memory and processing power. Original menus and HUD stay unchanged; retained for this session.";
 
 #[derive(Component)]
 struct RenderStatus;
-
-fn render_card(root: &mut ChildSpawnerCommands) {
-    root.spawn(card()).with_children(|c| {
-        section(c, "Internal game resolution", Some("Render the world at a higher resolution, then downsample to your selected display resolution. Original menus and HUD stay unchanged."));
-        row_axis(c, "Scale", "", (1..=4).map(|factor| (
-            Pick::RenderScale(factor), format!("{factor}×"),
-            if factor == 1 { "Native rendering".into() } else { format!("{}× as many pixels", factor * factor) },
-        )).collect());
-        c.spawn((tint("Higher scales use more GPU memory and processing power. Applies to gameplay only; retained for this session.", 13.0, TEXT_DIM), RenderStatus));
-    });
-}
 
 fn render_status(
     scale: Res<crate::internal_resolution::InternalResolution>,
     mut labels: Query<&mut Text, With<RenderStatus>>,
 ) {
     for mut label in &mut labels {
-        let text = scale.error.as_deref().unwrap_or("Higher scales use more GPU memory and processing power. Applies to gameplay only; retained for this session.");
+        let text = scale.error.as_deref().unwrap_or(RENDER_SCALE_NOTE);
         if label.0 != text {
             label.0 = text.into();
         }
     }
-}
-
-fn source_card(root: &mut ChildSpawnerCommands, l: &Launcher) {
-    root.spawn(card()).with_children(|c| {
-        section(
-            c,
-            "Game files",
-            Some("Installed game directory, ISO or Battle.net folder"),
-        );
-        // The path, in a recessed field.
-        c.spawn((
-            Node {
-                width: Val::Percent(100.0),
-                min_height: Val::Rem(2.375),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
-                padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.5)),
-                border: UiRect::all(Val::Rem(0.0625)),
-                border_radius: field_radius(),
-                ..default()
-            },
-            BackgroundColor(BG_FIELD),
-            BorderColor::all(BORDER),
-        ))
-        .with_children(|f| {
-            f.spawn((
-                tint(l.source.clone(), 14.0, TEXT),
-                Node {
-                    min_width: Val::ZERO,
-                    width: Val::Percent(100.0),
-                    ..default()
-                },
-                SourcePath,
-            ));
-        });
-        c.spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            flex_wrap: FlexWrap::Wrap,
-            column_gap: Val::Rem(0.375),
-            ..default()
-        })
-        .with_children(|r| {
-            r.spawn(tint("detected as", 11.0, TEXT_FAINT));
-            r.spawn((tint("", 11.0, WARN), DetectedAs));
-        });
-        c.spawn((
-            tint("Map source configuration required", 14.0, TEXT_DIM),
-            crate::map_source_controls::SelectedMapText,
-        ));
-        c.spawn((
-            Button,
-            Hovered::default(),
-            LauncherControl,
-            crate::map_source_controls::LoadSelectedMap,
-            Node {
-                max_width: Val::Percent(100.0),
-                min_height: Val::Rem(2.375),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.5)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: pill_radius(),
-                ..default()
-            },
-            BackgroundColor(BG_PILL),
-            BorderColor::all(BORDER),
-        ))
-        .with_children(|button| {
-            button.spawn(tint("Load selected map data", 14.0, TEXT));
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            section(
-                c,
-                "Campaign chapter",
-                Some("From the selected install and edition"),
-            );
-            c.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    max_height: Val::Rem(16.0),
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-                crate::native_campaign::ChapterList,
-            ));
-        }
-    });
-}
-
-fn mode_card(root: &mut ChildSpawnerCommands, mode: GameMode) {
-    root.spawn(card()).with_children(|c| {
-        section(c, "Game mode", None);
-        for (title, options, blurb) in [
-            (
-                "Build",
-                vec![(
-                    Pick::Build(pcx_mpq::Version::V1_29),
-                    "1.29b".into(),
-                    "The classic target release.".into(),
-                )],
-                "",
-            ),
-            (
-                "Assets",
-                vec![
-                    (
-                        Pick::Assets(AssetMode::Vanilla),
-                        "Vanilla".into(),
-                        "Classic art exactly as shipped.".into(),
-                    ),
-                    (
-                        Pick::Assets(AssetMode::VanillaReforgedHd),
-                        "Classic + HD".into(),
-                        "Classic models, Reforged HD textures where they exist.".into(),
-                    ),
-                    (
-                        Pick::Assets(AssetMode::Reforged),
-                        "Reforged".into(),
-                        "Reforged art throughout. Needs CASC staging, unimplemented.".into(),
-                    ),
-                ],
-                "",
-            ),
-            (
-                "Behaviour",
-                vec![
-                    (
-                        Pick::Behaviour(Behaviour::Vanilla),
-                        "Vanilla".into(),
-                        "The classic game's behaviour, bugs included. The baseline.".into(),
-                    ),
-                    (
-                        Pick::Behaviour(Behaviour::Reforged),
-                        "Reforged".into(),
-                        "Reforged's changed behaviour wholesale. An opt-in difference.".into(),
-                    ),
-                    (
-                        Pick::Behaviour(Behaviour::ReforgedFixes),
-                        "Fixes".into(),
-                        "Selective Reforged fixes. No fix is adopted yet, so nothing changes."
-                            .into(),
-                    ),
-                ],
-                "",
-            ),
-        ] {
-            row_axis(c, title, blurb, options);
-        }
-
-        c.spawn((
-            Node {
-                width: Val::Percent(100.0),
-                flex_wrap: FlexWrap::Wrap,
-                min_width: Val::ZERO,
-                margin: UiRect::top(Val::Rem(0.25)),
-                padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.5625)),
-                column_gap: Val::Rem(0.625),
-                border: UiRect::all(Val::Rem(0.0625)),
-                border_radius: pill_radius(),
-                ..default()
-            },
-            BackgroundColor(ACCENT_SOFT),
-            BorderColor::all(BORDER_STRONG),
-        ))
-        .with_children(|s| {
-            s.spawn(tint("Selected build", 13.0, TEXT_DIM));
-            s.spawn((tint(mode.id(), 15.0, TEXT), ModeSummary));
-        });
-    });
-}
-
-/// One axis of the mode, as a labelled row of pill buttons.
-fn row_axis(
-    c: &mut ChildSpawnerCommands,
-    title: &str,
-    _blurb: &str,
-    options: Vec<(Pick, String, String)>,
-) {
-    c.spawn(Node {
-        flex_direction: FlexDirection::Row,
-        flex_wrap: FlexWrap::Wrap,
-        align_items: AlignItems::Center,
-        column_gap: Val::Rem(0.875),
-        row_gap: Val::Rem(0.375),
-        width: Val::Percent(100.0),
-        ..default()
-    })
-    .with_children(|row| {
-        row.spawn(Node {
-            width: Val::Rem(5.5),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Rem(0.0625),
-            ..default()
-        })
-        .with_children(|lbl| {
-            lbl.spawn(tint(title, 16.0, TEXT_DIM));
-            let _ = _blurb;
-        });
-        row.spawn(Node {
-            flex_direction: FlexDirection::Row,
-            column_gap: Val::Rem(0.5),
-            row_gap: Val::Rem(0.5),
-            flex_wrap: FlexWrap::Wrap,
-            flex_grow: 1.0,
-            flex_basis: Val::Rem(28.0),
-            max_width: Val::Percent(100.0),
-            min_width: Val::Rem(0.0),
-            align_items: AlignItems::Stretch,
-            ..default()
-        })
-        .with_children(|pills| {
-            for (p, name, what) in options {
-                choice(pills, p, &name, &what);
-            }
-        });
-    });
-}
-
-/// One option of an axis: its name above a line saying what it does.
-fn choice(parent: &mut ChildSpawnerCommands, pick: Pick, name: &str, what: &str) {
-    parent
-        .spawn((
-            Button,
-            Hovered::default(),
-            LauncherControl,
-            Node {
-                padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.625)),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Start,
-                row_gap: Val::Rem(0.125),
-                border: UiRect::all(Val::Rem(0.0625)),
-                border_radius: pill_radius(),
-                flex_basis: Val::Rem(10.0),
-                flex_grow: 1.0,
-                min_width: Val::ZERO,
-                max_width: Val::Percent(100.0),
-                min_height: Val::Rem(2.75),
-                ..default()
-            },
-            BackgroundColor(BG_PILL),
-            BorderColor::all(BORDER),
-            pick,
-        ))
-        .with_children(|b| {
-            b.spawn(tint(name, 15.0, TEXT));
-            // TEXT_DIM drops below 3:1 on the selected fill.
-            b.spawn(tint(what, 13.0, TEXT));
-        });
-}
-
-fn action_card(root: &mut ChildSpawnerCommands) {
-    root.spawn(card()).with_children(|c| {
-        section(c, "Stage", Some("Update checks are not available yet."));
-        c.spawn(Node {
-            flex_direction: FlexDirection::Row,
-            flex_wrap: FlexWrap::Wrap,
-            align_items: AlignItems::Center,
-            column_gap: Val::Rem(0.875),
-            row_gap: Val::Rem(0.75),
-            ..default()
-        })
-        .with_children(|r| {
-            r.spawn((
-                Button,
-                Hovered::default(),
-                LauncherControl,
-                Node {
-                    width: Val::Rem(11.0),
-                    max_width: Val::Percent(100.0),
-                    height: Val::Rem(2.75),
-                    padding: UiRect::horizontal(Val::Rem(0.75)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    column_gap: Val::Rem(0.5625),
-                    border: UiRect::all(Val::Rem(0.0625)),
-                    border_radius: pill_radius(),
-                    ..default()
-                },
-                BackgroundColor(BG_PILL),
-                BorderColor::all(BORDER_STRONG),
-                Pick::Stage,
-            ))
-            .with_children(|b| {
-                b.spawn(tint("Stage assets", 16.0, TEXT));
-            });
-            r.spawn((
-                Button,
-                InteractionDisabled,
-                LauncherControl,
-                Pick::Download,
-                Node {
-                    width: Val::Rem(11.875),
-                    height: Val::Rem(2.75),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::all(Val::Rem(0.0625)),
-                    ..default()
-                },
-                BackgroundColor(DISABLED_BG),
-                BorderColor::all(BORDER),
-            ))
-            .with_children(|b| {
-                b.spawn(tint("No update check", 14.0, DISABLED_FG));
-            });
-            r.spawn(tint(
-                "Prepare and verify your selected game assets.",
-                14.0,
-                TEXT_FAINT,
-            ));
-        });
-    });
 }
 
 /// Log lines are capped, so a long session cannot grow the text without bound.
@@ -4404,98 +3952,46 @@ impl Launcher {
     }
 }
 
-fn log_card(root: &mut ChildSpawnerCommands) {
-    root.spawn(card()).with_children(|c| {
-        section(c, "Log", None);
-        c.spawn((
-            Node {
-                width: Val::Percent(100.0),
-                min_height: Val::Rem(3.0),
-                flex_grow: 1.0,
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Rem(0.8125)),
-                row_gap: Val::Rem(0.1875),
-                border: UiRect::all(Val::Rem(0.0625)),
-                border_radius: field_radius(),
-                overflow: Overflow::scroll_y(),
-                ..default()
-            },
-            BackgroundColor(BG_FIELD),
-            BorderColor::all(BORDER),
-        ))
-        .with_children(|area| {
-            area.spawn((tint("Ready.", 13.0, TEXT_DIM), LogBody));
-        });
-    });
-}
-
 // ------------------------------------------------------------------ systems
 
-/// Paints the active option in each axis, and the disabled one as disabled.
+/// What each control reports: its selection, and how the pointer and keyboard touch it.
 type PickPaintData = (
     Entity,
     Option<&'static Pick>,
-    &'static mut BackgroundColor,
-    &'static mut BorderColor,
-    Option<&'static InteractionDisabled>,
+    &'static mut Skin,
+    Has<InteractionDisabled>,
+    Has<bevy::ui::Pressed>,
     Option<&'static Hovered>,
-    Option<&'static mut Outline>,
 );
 
 fn colour_picks(
     l: Res<Launcher>,
+    page: Res<Page>,
     scale: Option<Res<crate::internal_resolution::InternalResolution>>,
     focus: Res<bevy::input_focus::InputFocus>,
     visible: Res<bevy::input_focus::InputFocusVisible>,
     mut q: Query<PickPaintData, With<LauncherControl>>,
 ) {
-    for (entity, pick, mut bg, mut border, disabled, hovered, outline) in &mut q {
-        let active = match pick {
+    for (entity, pick, mut skin, disabled, pressed, hovered) in &mut q {
+        let selected = match pick {
             Some(Pick::Build(v)) => *v == l.mode.build,
             Some(Pick::Addon(a)) => *a == l.mode.addon,
             Some(Pick::Assets(a)) => *a == l.mode.assets,
             Some(Pick::Behaviour(b)) => *b == l.mode.behaviour,
-            Some(Pick::Stage) => true,
             Some(Pick::RenderScale(factor)) => *factor == scale.as_ref().map_or(1, |s| s.factor),
-            _ => false,
+            Some(Pick::Page(p)) => *p == *page,
+            Some(Pick::Stage | Pick::Download | Pick::Menu) | None => false,
         };
-        let disabled = disabled.is_some() || pick == Some(&Pick::Download);
-        let focused = visible.0 && focus.get() == Some(entity);
-        if pick == Some(&Pick::Menu) {
-            // Its label is ink, so even the disabled fill stays light.
-            let fill = if disabled {
-                DISABLED_FG
-            } else if hovered.is_some_and(Hovered::get) {
-                PLAY_HOVER
-            } else {
-                PLAY
-            };
-            *bg = fill.into();
-            *border = BorderColor::all(fill);
-            if let Some(mut outline) = outline {
-                outline.color = if focused && !disabled {
-                    TEXT
-                } else {
-                    Color::NONE
-                };
-            }
-            continue;
-        }
-        *bg = if disabled {
-            DISABLED_BG
-        } else if active || hovered.is_some_and(Hovered::get) {
-            ACCENT_SOFT
-        } else {
-            BG_PILL
-        }
-        .into();
-        *border = BorderColor::all(if focused && !disabled {
-            TEXT
-        } else if active && !disabled {
-            BORDER_STRONG
-        } else {
-            BORDER
-        });
+        let disabled = disabled || pick == Some(&Pick::Download);
+        let next = Skin {
+            kind: skin.kind,
+            hovered: !disabled && hovered.is_some_and(Hovered::get),
+            selected,
+            pressed: !disabled && pressed,
+            focused: !disabled && visible.0 && focus.get() == Some(entity),
+            disabled,
+        };
+        skin.set_if_neq(next);
     }
 }
 
@@ -4518,8 +4014,8 @@ fn reveal_launcher_focus(
         return;
     };
     for (panel, origin, mut scroll) in &mut panels {
-        // Main menu belongs to the hero; reveal the logo along with its button.
-        if matches!(pick, Some(Pick::Menu)) {
+        // The tabs stay in place above the page; reveal the page's heading with them.
+        if matches!(pick, Some(Pick::Page(_))) {
             scroll.0.y = 0.0;
             continue;
         }
@@ -4941,9 +4437,13 @@ fn apply_clicks(
     mut commands: Commands,
     actions: Res<crate::button_actions::ButtonActions>,
     q: Query<(&Pick, Option<&InteractionDisabled>), With<Button>>,
-    mut navigation: Option<ResMut<crate::menu_screens::Navigation>>,
+    pages: (
+        ResMut<Page>,
+        Option<ResMut<crate::menu_screens::Navigation>>,
+    ),
     mut panels: Option<ResMut<crate::menu_sprites::MenuPanels>>,
 ) {
+    let (mut page, mut navigation) = pages;
     l.constrain_menu_edition();
     for entity in &actions.entities {
         let Ok((p, disabled)) = q.get(*entity) else {
@@ -4961,6 +4461,9 @@ fn apply_clicks(
             Pick::Addon(_) => {}
             Pick::Assets(a) => l.mode.assets = *a,
             Pick::Behaviour(b) => l.mode.behaviour = *b,
+            Pick::Page(p) => {
+                page.set_if_neq(*p);
+            }
             Pick::Stage => l.staging = true,
             Pick::RenderScale(_) => {}
             Pick::Download => {}
@@ -4987,14 +4490,6 @@ fn finish_intro(mut intro: ResMut<crate::intro::Intro>, mut commands: Commands) 
     }
 }
 
-type DetectedFilter = (With<DetectedAs>, Without<LogBody>, Without<SourcePath>);
-type ModeSummaryFilter = (
-    With<ModeSummary>,
-    Without<LogBody>,
-    Without<SourcePath>,
-    Without<DetectedAs>,
-);
-
 /// The launcher panel reads the install and its log only while it is on screen.
 fn launcher_is_shown(panels: Query<&Visibility, With<LauncherPanel>>) -> bool {
     panels
@@ -5004,34 +4499,76 @@ fn launcher_is_shown(panels: Query<&Visibility, With<LauncherPanel>>) -> bool {
 
 fn refresh(
     mut l: ResMut<Launcher>,
-    mut log_q: Query<&mut Text, With<LogBody>>,
-    mut path_q: Query<&mut Text, (With<SourcePath>, Without<LogBody>)>,
-    mut det_q: Query<&mut Text, DetectedFilter>,
-    mut sum_q: Query<&mut Text, ModeSummaryFilter>,
+    scale: Option<Res<crate::internal_resolution::InternalResolution>>,
+    mut readouts: Query<(&Readout, &mut Text)>,
 ) {
     if l.staging {
         l.staging = false;
         do_stage(&mut l);
     }
-    if let Ok(mut t) = log_q.single_mut() {
-        t.0 = if l.log.is_empty() {
-            "Ready.".into()
-        } else {
-            l.log.join("\n")
+    let source = classify(&l.source);
+    let (title, status) = readiness(&l, source.as_ref().ok());
+    for (readout, mut text) in &mut readouts {
+        let value = match readout {
+            Readout::Title => title.into(),
+            Readout::Status => status.into(),
+            Readout::Art => match l.mode.assets {
+                AssetMode::Vanilla => "Vanilla",
+                AssetMode::VanillaReforgedHd => "Classic + HD",
+                AssetMode::Reforged => "Reforged",
+            }
+            .into(),
+            Readout::Behaviour => match l.mode.behaviour {
+                Behaviour::Vanilla => "Vanilla",
+                Behaviour::Reforged => "Reforged",
+                Behaviour::ReforgedFixes => "Fixes",
+            }
+            .into(),
+            Readout::Scale => format!("{}×", scale.as_ref().map_or(1, |s| s.factor)),
+            Readout::Mode => l.mode.id(),
+            Readout::Source => l.source.clone(),
+            Readout::Detected => source
+                .as_ref()
+                .map_or("No local installation detected", |s| s.label())
+                .into(),
+            Readout::Log if l.log.is_empty() => "Ready.".into(),
+            Readout::Log => l.log.join("\n"),
+        };
+        if text.0 != value {
+            text.0 = value;
+        }
+    }
+}
+
+/// The Play page's heading: whether the selected edition can start, and from what.
+fn readiness(
+    launcher: &Launcher,
+    source: Option<&crate::launch::Source>,
+) -> (&'static str, &'static str) {
+    use crate::launch::Source;
+    if cfg!(target_arch = "wasm32") {
+        return match launcher.content_editions {
+            Some(editions) if editions.preferred().is_none() => {
+                ("No game yet", "Import your game archives to begin.")
+            }
+            _ => ("Ready to play", "From the archives you imported."),
         };
     }
-    if let Ok(mut t) = path_q.single_mut() {
-        t.0 = l.source.clone();
-    }
-    if let Ok(mut t) = det_q.single_mut() {
-        let text = match classify(&l.source) {
-            Ok(s) => s.label().to_string(),
-            Err(_) => "No local installation detected".to_string(),
-        };
-        t.0 = text;
-    }
-    if let Ok(mut t) = sum_q.single_mut() {
-        t.0 = l.mode.id();
+    match source {
+        None => (
+            "No game found",
+            "Set PEACECRAFT3_INSTALL to your installed game.",
+        ),
+        Some(Source::Iso(_)) => (
+            "Not installed",
+            "A disc image was found. Play needs an installed game.",
+        ),
+        Some(_) if selected_install(launcher).is_none() => (
+            "Edition not found",
+            "The Battle.net folder has no install for this selection.",
+        ),
+        Some(Source::BattleNet(_)) => ("Ready to play", "Found in your Battle.net folder."),
+        Some(Source::Directory(_)) => ("Ready to play", "Found in your game folder."),
     }
 }
 
@@ -5099,17 +4636,18 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<Launcher>();
+        world.init_resource::<Page>();
         world.init_resource::<Assets<Font>>();
         world.init_resource::<Assets<Image>>();
         world.init_resource::<Assets<ambience::LogoMaterial>>();
         world.run_system_once(setup).unwrap();
         world.run_system_once(launcher_typeface).unwrap();
-        let font = world.resource::<LauncherFont>().0.clone();
-        for (text_font, _) in world.query::<(&TextFont, &LauncherText)>().iter(&world) {
-            assert_eq!(text_font.font, bevy::text::FontSource::Handle(font.clone()));
+        for (text_font, face) in world.query::<(&TextFont, &LauncherText)>().iter(&world) {
+            let font = world.resource::<LauncherFont>().face(face.0);
+            assert_eq!(text_font.font, bevy::text::FontSource::Handle(font));
         }
         let mut controls = world.query_filtered::<Entity, With<Button>>();
-        assert_eq!(controls.iter(&world).count(), 17);
+        assert_eq!(controls.iter(&world).count(), 21);
         for entity in controls.iter(&world) {
             assert!(world.get::<LauncherControl>(entity).is_some());
             assert!(
@@ -5126,7 +4664,7 @@ mod tests {
     }
 
     #[test]
-    fn the_launcher_scrolls_no_further_than_its_last_card() {
+    fn the_launcher_scrolls_no_further_than_its_plate() {
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -5145,8 +4683,9 @@ mod tests {
         )
         .init_resource::<Launcher>()
         .init_resource::<Assets<ambience::LogoMaterial>>()
+        .insert_resource(Page::Settings)
         .add_systems(Startup, setup)
-        .add_systems(Update, launcher_typeface);
+        .add_systems(Update, (launcher_typeface, plate::turn_page));
         app.finish();
         app.cleanup();
         for _ in 0..4 {
@@ -5157,18 +4696,15 @@ mod tests {
             .query_filtered::<(&ComputedNode, &Children), With<LauncherPanel>>()
             .single(world)
             .unwrap();
-        let (panel, column) = (*panel, children[0]);
-        let column = world.get::<ComputedNode>(column).unwrap();
+        let (content, children) = (panel.content_size().y, children.to_vec());
+        let laid_out: f32 = children
+            .iter()
+            .map(|child| world.get::<ComputedNode>(*child).unwrap().size().y)
+            .sum();
+        assert!(laid_out > 500.0, "the settings page must be laid out");
         assert!(
-            column.size().y > panel.size().y,
-            "the settings must overflow the window for this check to mean anything"
-        );
-        let padding = panel.size().y * 0.1;
-        assert!(
-            panel.content_size().y <= column.size().y + padding,
-            "content {} exceeds the laid-out settings {}",
-            panel.content_size().y,
-            column.size().y
+            content <= laid_out + 1.0,
+            "content {content} exceeds the laid-out launcher {laid_out}"
         );
     }
 
@@ -5177,6 +4713,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<Launcher>();
+        world.init_resource::<Page>();
         world.init_resource::<bevy::input_focus::InputFocus>();
         world.insert_resource(bevy::input_focus::InputFocusVisible(true));
         let entity = world
@@ -5188,24 +4725,20 @@ mod tests {
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(BG_PILL),
-                BorderColor::all(BORDER),
+                Skin::new(plate::Kind::Stone),
             ))
             .id();
         let node = world.get::<Node>(entity).unwrap().clone();
         world.run_system_once(colour_picks).unwrap();
-        assert_eq!(world.get::<BackgroundColor>(entity).unwrap().0, BG_PILL);
+        assert!(!world.get::<Skin>(entity).unwrap().selected);
         world.resource_mut::<Launcher>().mode.addon = Addon::Roc;
         world.run_system_once(colour_picks).unwrap();
-        assert_eq!(world.get::<BackgroundColor>(entity).unwrap().0, ACCENT_SOFT);
+        assert!(world.get::<Skin>(entity).unwrap().selected);
         world
             .resource_mut::<bevy::input_focus::InputFocus>()
             .set(entity, bevy::input_focus::FocusCause::Navigated);
         world.run_system_once(colour_picks).unwrap();
-        assert_eq!(
-            *world.get::<BorderColor>(entity).unwrap(),
-            BorderColor::all(TEXT)
-        );
+        assert!(world.get::<Skin>(entity).unwrap().focused);
         assert_eq!(*world.get::<Node>(entity).unwrap(), node);
     }
 
@@ -5254,7 +4787,8 @@ mod tests {
     #[test]
     fn keyboard_return_reveals_the_entire_launcher_heading() {
         for scale in [1.0, 2.0] {
-            let (mut app, panel, _) = launcher_focus_fixture(scale, Some(Pick::Menu), 15.0);
+            let (mut app, panel, _) =
+                launcher_focus_fixture(scale, Some(Pick::Page(Page::Play)), 15.0);
             app.update();
             assert_eq!(app.world().get::<ScrollPosition>(panel).unwrap().0.y, 0.0);
         }
@@ -5262,7 +4796,7 @@ mod tests {
 
     #[test]
     fn other_launcher_controls_keep_nearest_edge_scrolling() {
-        for pick in [None, Some(Pick::Stage)] {
+        for pick in [None, Some(Pick::Menu), Some(Pick::Stage)] {
             for scale in [1.0, 2.0] {
                 let (mut app, panel, _) = launcher_focus_fixture(scale, pick, 150.0);
                 app.update();
@@ -5273,7 +4807,7 @@ mod tests {
 
     #[test]
     fn launcher_reveal_preserves_pointer_and_unchanged_focus_scrolling() {
-        let (mut app, panel, _) = launcher_focus_fixture(1.0, Some(Pick::Menu), 15.0);
+        let (mut app, panel, _) = launcher_focus_fixture(1.0, Some(Pick::Page(Page::Play)), 15.0);
         app.world_mut()
             .resource_mut::<bevy::input_focus::InputFocusVisible>()
             .0 = false;
@@ -5303,54 +4837,29 @@ mod tests {
     /// This supplements visual checks with a stable contrast regression.
     #[test]
     fn the_palette_is_readable_against_its_own_backgrounds() {
-        let pairs = [
-            ("body text on a card", TEXT, BG_CARD),
-            ("dim label on a card", TEXT_DIM, BG_CARD),
-            ("faint hint on a card", TEXT_FAINT, BG_CARD),
-            ("body text on the app background", TEXT, BG_APP),
-            ("log text on a recessed field", TEXT, BG_FIELD),
-            ("warn on a recessed field", WARN, BG_FIELD),
-            ("stage button label on frame", TEXT, BG_PILL),
-        ];
-        // The backdrop behind a card is darkened to at most this linear grey.
-        let backdrop = LinearRgba::gray(0.35);
-        let card = Color::from(backdrop * (1.0 - CARD_ALPHA) + BG_CARD.to_linear() * CARD_ALPHA);
-        let pairs = pairs.into_iter().chain([
-            ("body text on a card over the backdrop", TEXT, card),
-            ("dim label on a card over the backdrop", TEXT_DIM, card),
-            ("play label", BG_APP, PLAY),
-            ("hovered play label", BG_APP, PLAY_HOVER),
-            ("disabled play label", BG_APP, DISABLED_FG),
-        ]);
-        for (what, fg, bg) in pairs {
+        // The lightest stone and enamel, and the darkest gold, that
+        // launcher_forge.wesl draws under a label.
+        let stone = Color::srgb(0.2, 0.2, 0.2);
+        let enamel = Color::srgb(0.18, 0.43, 0.25);
+        let gold = Color::srgb(0.66, 0.48, 0.17);
+        for (what, fg, bg) in [
+            ("text on stone", TEXT, stone),
+            ("dim label on stone", TEXT_DIM, stone),
+            ("warning on stone", WARN, stone),
+            (
+                "disabled label on stone",
+                DISABLED_FG,
+                Color::srgb(0.12, 0.12, 0.12),
+            ),
+            ("selected label on enamel", TEXT, enamel),
+            ("play label on gold", INK, gold),
+        ] {
             let r = contrast(fg, bg);
             assert!(
                 r >= 4.5,
                 "{what}: contrast {r:.2} is too low to read (minimum 4.5)"
             );
         }
-        // Body copy needs the stricter 4.5:1.
-        assert!(
-            contrast(TEXT, BG_CARD) >= 7.0,
-            "body text should comfortably clear 4.5:1, got {:.2}",
-            contrast(TEXT, BG_CARD)
-        );
-        // Disabled labels stay readable; the inert state is also enforced by the widget.
-        let d = contrast(DISABLED_FG, DISABLED_BG);
-        assert!(
-            d >= 4.5,
-            "disabled label contrast {d:.2} must remain readable"
-        );
-        assert!(
-            d < contrast(TEXT_DIM, BG_CARD),
-            "disabled text must be less emphatic than live secondary text"
-        );
-
-        // The selected frame must remain distinct from its inset surface.
-        assert!(
-            contrast(BORDER_STRONG, BG_PILL) >= 1.8,
-            "the selected pill must stand out from an unselected one"
-        );
     }
 
     #[test]
@@ -5564,6 +5073,7 @@ mod menu_tests {
         app.insert_resource(Launcher::default())
             .init_resource::<crate::intro::Intro>()
             .init_resource::<Assets<Image>>()
+            .init_resource::<Page>()
             .add_systems(Update, (apply_clicks, crate::button_actions::clear).chain());
         crate::button_actions::install(&mut app);
         let button = app.world_mut().spawn((Button, Pick::Stage)).id();
@@ -5590,6 +5100,7 @@ mod menu_tests {
         world.init_resource::<crate::intro::Intro>();
         world.init_resource::<crate::internal_resolution::InternalResolution>();
         world.init_resource::<crate::button_actions::ButtonActions>();
+        world.init_resource::<Page>();
         world.init_resource::<bevy::input_focus::InputFocus>();
         world.init_resource::<bevy::input_focus::InputFocusVisible>();
         let original_mode = world.resource::<Launcher>().mode.id();
@@ -5599,8 +5110,7 @@ mod menu_tests {
                     Button,
                     LauncherControl,
                     Pick::RenderScale(factor),
-                    BackgroundColor(BG_PILL),
-                    BorderColor::all(BORDER),
+                    Skin::new(plate::Kind::Stone),
                 ))
                 .id();
             world
@@ -5615,7 +5125,7 @@ mod menu_tests {
                     .factor,
                 factor
             );
-            assert_eq!(world.get::<BackgroundColor>(button).unwrap().0, ACCENT_SOFT);
+            assert!(world.get::<Skin>(button).unwrap().selected);
             assert_eq!(world.resource::<Launcher>().mode.id(), original_mode);
             assert!(!world.contains_resource::<crate::menu_screens::Navigation>());
         }
@@ -6068,6 +5578,7 @@ Frame "FRAME" "MainMenuFrame" {
         });
         world.insert_resource(Launcher::default());
         world.init_resource::<crate::menu_screens::Navigation>();
+        world.init_resource::<Page>();
         world.init_resource::<bevy::input_focus::InputFocus>();
         world.spawn((Node::default(), ControlRoot));
         world.run_system_once(build_control_layer).unwrap();
