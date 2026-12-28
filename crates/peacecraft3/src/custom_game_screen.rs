@@ -29,6 +29,9 @@ const MAX_CUSTOM_MAPS: usize = 256;
 const MAX_INVENTORY_ENTRIES: usize = pcx_play::install_source::MAX_LISTED_PATHS;
 const MAX_BYTES_PER_MAP: u64 = pcx_play::install_source::MAX_ASSET_BYTES as u64;
 const LAUNCH_BUTTON_FRAME: &str = "PlayGameButton";
+const MAP_LIST_CONTAINER_FRAME: &str = "MapListContainer";
+const MAP_LIST_BOX_FDF: &str = r"UI\FrameDef\Glue\MapListBox.fdf";
+const MAP_LIST_BOX_FRAME: &str = "MapListBox";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PanelSignature {
@@ -148,23 +151,36 @@ fn descendants(fdf: &Fdf, root: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Locate the authored map list control inside `Screen::Skirmish`'s FDF root.
+/// Locate the authored map list control or container inside `Screen::Skirmish`'s FDF root.
 ///
-/// Refuses when no `LISTBOX`/`GLUELISTBOX` frame exists or when multiple list
-/// boxes exist without a unique `"map"` name match.
+/// Legacy `Skirmish.fdf` authors no `LISTBOX`/`GLUELISTBOX`: it declares the plain
+/// `FRAME` container `"MapListContainer"`, into which `CSkirmish` (`0x55bfa3..0x55bfce`)
+/// instantiates `MapListBox.fdf`. Accepts an authored `LISTBOX`/`GLUELISTBOX` first
+/// (or refuses when multiple exist without a unique `"map"` match), then falls back
+/// to `"MapListContainer"` when it is an authored `FRAME` under `root`.
 pub(crate) fn find_map_list_frame(fdf: &Fdf, root: &str) -> Result<String, String> {
     let names = descendants(fdf, root)?;
     let lists: Vec<String> = names
-        .into_iter()
+        .iter()
         .filter(|name| {
             fdf.frame(name)
                 .is_some_and(|frame| matches!(frame.kind.as_str(), "LISTBOX" | "GLUELISTBOX"))
         })
+        .cloned()
         .collect();
     match lists.as_slice() {
-        [] => Err(format!(
-            "Skirmish FDF has no authored LISTBOX/GLUELISTBOX control under {root:?}"
-        )),
+        [] => {
+            if names.iter().any(|name| {
+                name == MAP_LIST_CONTAINER_FRAME
+                    && fdf.frame(name).is_some_and(|frame| frame.kind == "FRAME")
+            }) {
+                Ok(MAP_LIST_CONTAINER_FRAME.to_owned())
+            } else {
+                Err(format!(
+                    "Skirmish FDF has no authored LISTBOX/GLUELISTBOX control under {root:?}"
+                ))
+            }
+        }
         [single] => Ok(single.clone()),
         many => {
             let map_named: Vec<&String> = many
@@ -180,6 +196,36 @@ pub(crate) fn find_map_list_frame(fdf: &Fdf, root: &str) -> Result<String, Strin
             }
         }
     }
+}
+
+/// Loads `UI\FrameDef\Glue\MapListBox.fdf` layered over `StandardTemplates.fdf`
+/// so the map list panel receives the authored backdrop (`0x55bfa3..0x55bfce`).
+fn load_map_list_box_fdf(install: Option<&Path>) -> Option<Fdf> {
+    let install = install?;
+    let templates_bytes =
+        crate::mainmenu::art_bytes(Some(install), crate::mainmenu::STANDARD_TEMPLATES_FDF)?;
+    let box_bytes = crate::mainmenu::art_bytes(Some(install), MAP_LIST_BOX_FDF)?;
+    let templates = std::str::from_utf8(&templates_bytes).ok()?;
+    let box_fdf = std::str::from_utf8(&box_bytes).ok()?;
+    let mut fdf = Fdf::default();
+    fdf.parse_into(templates).ok()?;
+    fdf.parse_into(box_fdf).ok()?;
+    fdf.frame(MAP_LIST_BOX_FRAME)?;
+    Some(fdf)
+}
+
+fn map_list_inset(fdf: &Fdf) -> f32 {
+    fdf.string(MAP_LIST_BOX_FRAME, "ControlBackdrop")
+        .and_then(|backdrop| {
+            fdf.numbers(&backdrop, "BackdropBackgroundInsets")
+                .ok()
+                .flatten()
+        })
+        .and_then(|values| match values.as_slice() {
+            [a, b, c, d] if a == b && b == c && c == d && a.is_finite() && *a >= 0.0 => Some(*a),
+            _ => None,
+        })
+        .unwrap_or(0.0)
 }
 
 /// Locate the authored launch button frame (`PlayGameButton`) if present under `root`.
@@ -423,24 +469,42 @@ fn build_list_panel(
     maps: &[SkirmishMap],
     selected: Option<usize>,
     style: Option<&RowStyle>,
+    backdrop_fdf: Option<&Fdf>,
 ) {
     commands.entity(panel).despawn_related::<Children>();
     let viewport = commands
         .spawn((CustomGameListViewport, Pickable::IGNORE, rect_to_node(rect)))
         .id();
     commands.entity(panel).add_child(viewport);
+    let mut inset = 0.0;
+    if let Some(fdf) = backdrop_fdf {
+        inset = map_list_inset(fdf);
+        if let Err(error) = crate::glue_menu::decorate_setting(
+            commands,
+            viewport,
+            fdf,
+            MAP_LIST_BOX_FRAME,
+            Vec2::new(rect.width, rect.height),
+        ) {
+            warn!("Custom Game {MAP_LIST_BOX_FRAME} backdrop: {error}");
+            inset = 0.0;
+        }
+    }
+    let inset_x = Val::Percent(inset / crate::mainmenu::FRAME_W * 100.0);
+    let inset_y = Val::Vh(inset / crate::mainmenu::FRAME_H * 100.0);
     let scroller = commands
         .spawn((
             CustomGameListScroller,
             CustomGameScrollState::default(),
             Hovered::default(),
             ScrollPosition::default(),
+            ZIndex(1),
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Percent(0.0),
-                right: Val::Percent(0.0),
-                top: Val::Percent(0.0),
-                bottom: Val::Percent(0.0),
+                left: inset_x,
+                right: inset_x,
+                top: inset_y,
+                bottom: inset_y,
                 overflow: Overflow::scroll_y(),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Stretch,
@@ -705,6 +769,11 @@ fn render_custom_game_panel(
     if let Ok(style) = &style {
         state.row_font = Some(style.font.clone());
     }
+    let backdrop_fdf = if list_frame == MAP_LIST_CONTAINER_FRAME {
+        load_map_list_box_fdf(dir.as_deref())
+    } else {
+        None
+    };
     build_list_panel(
         &mut commands,
         panel,
@@ -712,6 +781,7 @@ fn render_custom_game_panel(
         state.maps(),
         state.selected,
         style.as_ref().ok(),
+        backdrop_fdf.as_ref(),
     );
     let selected = state.selected;
     commands.queue(move |world: &mut World| {
@@ -1085,6 +1155,34 @@ Frame "FRAME" "Skirmish" {
         )
         .unwrap();
         assert!(find_map_list_frame(&ambiguous, "Skirmish").is_err());
+    }
+
+    #[test]
+    fn find_map_list_frame_accepts_native_skirmish_map_list_container() {
+        let native = Fdf::parse(
+            "Frame \"FRAME\" \"Skirmish\" {\n\
+                 Width 0.8,\n\
+                 Height 0.6,\n\
+                 Frame \"FRAME\" \"MapListContainer\" {\n\
+                     Width 0.31675,\n\
+                     Height 0.13375,\n\
+                 }\n\
+             }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            find_map_list_frame(&native, "Skirmish").unwrap(),
+            MAP_LIST_CONTAINER_FRAME
+        );
+
+        let wrong_kind = Fdf::parse(
+            "Frame \"FRAME\" \"Skirmish\" {\n\
+                 Frame \"TEXT\" \"MapListContainer\" {\n\
+                 }\n\
+             }\n",
+        )
+        .unwrap();
+        assert!(find_map_list_frame(&wrong_kind, "Skirmish").is_err());
     }
 
     #[test]
