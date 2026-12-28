@@ -1699,7 +1699,8 @@ fn project(
             card.page = SkillPage::Main;
         }
         let page_changed = card.shown != card.page;
-        let modal_disabled = inputs.hud.as_deref().is_some_and(|hud| hud.quest_log_open);
+        let modal_disabled = inputs.camera.menu_open()
+            || inputs.hud.as_deref().is_some_and(|hud| hud.quest_log_open);
         let modal_changed = card.modal_disabled != modal_disabled;
         card.modal_disabled = modal_disabled;
         if changed || page_changed {

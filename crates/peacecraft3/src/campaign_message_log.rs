@@ -9,7 +9,7 @@
 //! jumps to the newest entry whenever one arrives.
 use super::{
     Action, CampaignControlsRoot, DialogButton, Source, UpperControls, dialog_button, global,
-    label, paint_backdrop, text_area, text_area_number,
+    label, label_with_line_height, paint_backdrop, text_area, text_area_number,
 };
 use crate::{fdf::Fdf, glue_menu, menu_text};
 use bevy::prelude::*;
@@ -272,8 +272,25 @@ fn dialog(
     if rect.width <= 2. * inset || rect.height <= 2. * inset {
         return Err(format!("{AREA}: inset consumes text area"));
     }
+    // Native `CTextArea` (`0x885c20` / `0x885320`) unconditionally subtracts
+    // `scrollbar->GetWidth()`, `2 * inset`, and `0x885cda` from wrap width.
+    let scrollbar_width = source
+        .fdf
+        .width("LogAreaScrollBar")
+        .or_else(|_| source.fdf.width("EscMenuScrollBarTemplate"))
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.)
+        .unwrap_or(0.);
     let mut node = place(rect, view);
-    node.padding = UiRect::all(Val::Vh(inset / crate::mainmenu::FRAME_H * 100.));
+    node.padding = UiRect {
+        left: Val::Vh(inset / crate::mainmenu::FRAME_H * 100.),
+        right: Val::Vh(
+            (inset + scrollbar_width + source.text_area_wrap_margin) / crate::mainmenu::FRAME_H
+                * 100.,
+        ),
+        top: Val::Vh(inset / crate::mainmenu::FRAME_H * 100.),
+        bottom: Val::Vh(inset / crate::mainmenu::FRAME_H * 100.),
+    };
     node.flex_direction = FlexDirection::Column;
     node.overflow = Overflow::scroll_y();
     // Layout clamps this to the end of the content, which is the newest entry.
@@ -287,10 +304,7 @@ fn dialog(
         .id();
     commands.entity(root).add_child(area);
     for line in lines {
-        let text = label(commands, area, (*line).into(), source, AREA)?;
-        commands
-            .entity(text)
-            .insert(bevy::text::LineHeight::RelativeToFont(line_height));
+        label_with_line_height(commands, area, (*line).into(), source, AREA, line_height)?;
     }
 
     let ok = source.message_log.ok.clone();

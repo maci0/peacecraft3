@@ -64,6 +64,8 @@ pub(crate) struct EscapeMenu {
     page: Page,
     painted: Option<Page>,
     root: Option<Entity>,
+    /// World-dim scrim below HUD panels (`GlobalZIndex(5)`) while EscapeMenu is open.
+    scrim: Option<Entity>,
     source: Option<Source>,
     attempted: bool,
     pending: Option<(String, Page, Weak<()>)>,
@@ -94,6 +96,8 @@ struct Source {
     tips_style: crate::menu_text::TextStyle,
     tips_rect: Rect,
     tips_inset: f32,
+    pause_dim_alpha: f32,
+    text_area_wrap_margin: f32,
 }
 #[derive(Component)]
 pub(crate) struct EscapeRoot;
@@ -522,17 +526,19 @@ fn load(
     let tips_text = text(&reader, r"UI\TipStrings.txt", &mut receipts)?;
     let tips = pcx_play::escape_help_tips::TipStrings::parse(&tips_text)?;
     let misc = text(&reader, r"UI\MiscUI.txt", &mut receipts)?;
-    let default_font = crate::menu_lighting::with_client_image(install, |src, image| {
-        pcx_play::escape_help_tips::DefaultFont::read(
-            image,
-            pcx_play::scripts::AssetIdentity {
+    let (default_font, pause_dim_alpha, text_area_wrap_margin) =
+        crate::menu_lighting::with_client_image(install, |src, image| {
+            let identity = pcx_play::scripts::AssetIdentity {
                 source: src.into(),
                 edition: "selected menu client".into(),
                 version: "reviewed Legacy 1.29.2.9231 escape default font".into(),
-            },
-            &misc,
-        )
-    })?;
+            };
+            Ok((
+                pcx_play::escape_help_tips::DefaultFont::read(image, identity.clone(), &misc)?,
+                pcx_play::dialog_layout::pause_dim_alpha(image, identity.clone())?,
+                pcx_play::dialog_layout::text_area_wrap_margin(image, identity)?,
+            ))
+        })?;
     let help_rect = fdf
         .rect("HelpTextArea", (layout.viewport[0], layout.viewport[1]))
         .map_err(|e| e.to_string())?;
@@ -599,6 +605,8 @@ fn load(
         tips_style,
         tips_rect,
         tips_inset: *inset,
+        pause_dim_alpha,
+        text_area_wrap_margin,
     };
     let mut decoded = HashMap::new();
     let mut seen = HashSet::new();
@@ -702,6 +710,9 @@ fn project(
         if let Some(root) = state.root.take() {
             commands.entity(root).try_despawn();
         }
+        if let Some(scrim) = state.scrim.take() {
+            commands.entity(scrim).try_despawn();
+        }
         if let Some(source) = state.source.take() {
             for font in source.fonts.into_values() {
                 fonts.remove(font.id());
@@ -759,6 +770,9 @@ fn project(
         if let Some(root) = state.root.take() {
             commands.entity(root).try_despawn();
         }
+        if let Some(scrim) = state.scrim.take() {
+            commands.entity(scrim).try_despawn();
+        }
         state.page = Page::Main;
         state.painted = None;
         state.pending = None;
@@ -789,6 +803,25 @@ fn project(
         .map(|item| item.frame.clone())
         .collect::<Vec<_>>();
     let order = crate::menu_screens::focus_order(&source.fdf, &names);
+    let new_scrim = state.scrim.is_none().then(|| {
+        // World-dim scrim matches `CWorldFrameWar3`'s pause HLIGHT (0x609692..0x6096cb).
+        commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(0.),
+                    top: Val::Percent(0.),
+                    width: Val::Percent(100.),
+                    height: Val::Percent(100.),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0., 0., 0., source.pause_dim_alpha)),
+                GlobalZIndex(5),
+                EscapeRoot,
+                CampaignHud,
+            ))
+            .id()
+    });
     let root = commands
         .spawn((
             Node {
@@ -837,6 +870,15 @@ fn project(
             .unwrap_or([0., 0.]);
         rect.left += origin[0];
         rect.bottom += origin[1];
+        // Native `CTextArea` (`0x885c20` / `0x885320`) unconditionally
+        // subtracts `scrollbar->GetWidth()`, `2 * inset`, and `0x885cda`.
+        let scrollbar_width = source
+            .fdf
+            .width("EscMenuTextAreaScrollBarTemplate")
+            .or_else(|_| source.fdf.width("EscMenuScrollBarTemplate"))
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.)
+            .unwrap_or(0.);
         let container = commands
             .spawn((
                 Node {
@@ -845,7 +887,15 @@ fn project(
                     top: percent((view[1] - rect.top()) / view[1] * 100.),
                     width: percent(rect.width / view[0] * 100.),
                     height: percent(rect.height / view[1] * 100.),
-                    padding: UiRect::all(Val::Vh(inset / view[1] * 100.)),
+                    padding: UiRect {
+                        left: Val::Vh(inset / view[1] * 100.),
+                        right: Val::Vh(
+                            (inset + scrollbar_width + source.text_area_wrap_margin) / view[1]
+                                * 100.,
+                        ),
+                        top: Val::Vh(inset / view[1] * 100.),
+                        bottom: Val::Vh(inset / view[1] * 100.),
+                    },
                     overflow: Overflow::clip(),
                     ..default()
                 },
@@ -920,6 +970,9 @@ fn project(
             focus.set(entity, bevy::input_focus::FocusCause::Auto);
         }
     });
+    if let Some(scrim) = new_scrim {
+        state.scrim = Some(scrim);
+    }
     state.painted = Some(page);
     state.last_error = None;
 }

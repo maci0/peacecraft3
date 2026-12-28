@@ -560,7 +560,8 @@ fn project(
         if node.display != display {
             node.display = display;
         }
-        let modal_disabled = inputs.hud.as_deref().is_some_and(|hud| hud.quest_log_open);
+        let modal_disabled = inputs.camera.menu_open()
+            || inputs.hud.as_deref().is_some_and(|hud| hud.quest_log_open);
         if let (Some(source), Ok(mut image_node)) =
             (state.source.as_ref(), idle_ui.images.get_mut(button))
         {

@@ -563,9 +563,6 @@ fn project(
         if let Some(log) = state.log.take() {
             commands.entity(log).despawn();
         }
-        if let Some(scrim) = state.scrim.take() {
-            commands.entity(scrim).despawn();
-        }
         state.signature.clear();
     }
     message_log::sync(
@@ -575,6 +572,17 @@ fn project(
         &images,
         &mut materials,
     );
+    // Keep the PE-derived world-dim scrim alive for both QuestDialog (F9) and
+    // LogDialog (F12); despawn when neither dialog is open.
+    if state.open || state.messages_open {
+        if state.scrim.is_none()
+            && let Some(source) = state.assets.as_ref()
+        {
+            state.scrim = Some(spawn_world_scrim(&mut commands, source.pause_dim_alpha));
+        }
+    } else if let Some(scrim) = state.scrim.take() {
+        commands.entity(scrim).despawn();
+    }
     if !state.open {
         return;
     }
@@ -654,11 +662,8 @@ fn project(
         }
     }
     match candidate {
-        Ok((root, scrim)) => {
+        Ok(root) => {
             if let Some(old) = state.log.replace(root) {
-                commands.entity(old).despawn();
-            }
-            if let Some(old) = state.scrim.replace(scrim) {
                 commands.entity(old).despawn();
             }
             state.signature = signature;
@@ -1217,6 +1222,7 @@ fn upper_button_art(
 }
 fn show_button_states(
     state: Option<Res<UpperControls>>,
+    camera: Option<Res<CampaignCamera>>,
     mut buttons: Query<(
         &UpperButtonArt,
         Has<bevy::ui::Pressed>,
@@ -1226,7 +1232,8 @@ fn show_button_states(
     mut labels: Query<(&UpperButtonLabel, &mut Node)>,
     mut roots: Query<(&UpperTextMetrics, &mut crate::hud_render::SourceTextBox)>,
 ) {
-    let modal = state.is_some_and(|s| s.open || s.messages_open);
+    let modal =
+        state.is_some_and(|s| s.open || s.messages_open) || camera.is_some_and(|c| c.menu_open());
     for (art, pressed, disabled, mut image) in &mut buttons {
         let disabled = disabled || modal;
         let rect = if disabled {
@@ -1274,6 +1281,7 @@ fn show_button_states(
 }
 fn show_hover(
     state: Option<Res<UpperControls>>,
+    camera: Option<Res<CampaignCamera>>,
     buttons: Query<
         (&bevy::picking::hover::Hovered, Has<InteractionDisabled>),
         With<UpperButtonArt>,
@@ -1281,7 +1289,8 @@ fn show_hover(
     mut layers: Query<(&UpperButtonHover, &mut Visibility), Without<UpperButtonTextState>>,
     mut labels: Query<(&UpperButtonLabel, &UpperButtonTextState, &mut Visibility)>,
 ) {
-    let modal = state.is_some_and(|s| s.open || s.messages_open);
+    let modal =
+        state.is_some_and(|s| s.open || s.messages_open) || camera.is_some_and(|c| c.menu_open());
     for (owner, mut visibility) in &mut layers {
         let active = !modal
             && buttons
@@ -1622,6 +1631,30 @@ fn row_status_key(completed: bool, failed: bool) -> Option<&'static str> {
         None
     }
 }
+fn spawn_world_scrim(commands: &mut Commands, alpha: f32) -> Entity {
+    // World-dimming scrim sits above the 3D viewport and below HUD panels
+    // (GlobalZIndex(10)) so the resource bar and bottom console keep full
+    // brightness, matching the original client. Alpha is decoded from
+    // CWorldFrameWar3's pause HLIGHT (0x609692..0x6096cb: 1 - rgb * ambient),
+    // approximating the 3D pause-light swap until light-list mode 3 lands.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(0.),
+                top: Val::Percent(0.),
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0., 0., 0., alpha)),
+            GlobalZIndex(5),
+            CampaignControlsRoot,
+            peacecraft3::campaign_presentation::CampaignHud,
+        ))
+        .id()
+}
+
 fn quest_log(
     commands: &mut Commands,
     source: &mut Source,
@@ -1630,7 +1663,7 @@ fn quest_log(
     chapter_header: Option<&(String, String)>,
     images: &Assets<Image>,
     materials: &mut Assets<BackdropImage>,
-) -> Result<(Entity, Entity), String> {
+) -> Result<Entity, String> {
     for quest in quests {
         if !quest.discovered {
             continue;
@@ -1652,27 +1685,6 @@ fn quest_log(
         .fdf
         .height("QuestDialog")
         .map_err(|e| e.to_string())?;
-    // World-dimming scrim sits above the 3D viewport and below HUD panels
-    // (GlobalZIndex(10)) so the resource bar and bottom console keep full
-    // brightness, matching the original client. Alpha is decoded from
-    // CWorldFrameWar3's pause HLIGHT (0x609692..0x6096cb: 1 - rgb * ambient),
-    // approximating the 3D pause-light swap until light-list mode 3 lands.
-    let scrim = commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(0.),
-                top: Val::Percent(0.),
-                width: Val::Percent(100.),
-                height: Val::Percent(100.),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0., 0., 0., source.pause_dim_alpha)),
-            GlobalZIndex(5),
-            CampaignControlsRoot,
-            peacecraft3::campaign_presentation::CampaignHud,
-        ))
-        .id();
     // Native 0x62827e..0x6282b3 anchors QuestDialog CENTER to parent CENTER
     // with offset (0.0, +0.064) in 0.8 x 0.6 UI space.
     const QUEST_DIALOG_CENTER_Y_OFFSET: f32 = 0.064;
@@ -2159,7 +2171,7 @@ fn quest_log(
         images,
         materials,
     )?;
-    Ok((root, scrim))
+    Ok(root)
 }
 /// A modal dialog's authored button: state art, hover glow and label, bound to
 /// `action`. `view` is the dialog's size in frame units.
