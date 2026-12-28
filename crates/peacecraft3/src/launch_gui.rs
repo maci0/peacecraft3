@@ -365,6 +365,7 @@ pub(crate) fn app_with_plugins(
                     invalidate_on_asset_revision,
                     apply_menu_clicks.in_set(MenuActions),
                     menu_navigation_keys.run_if(campaign_is_hidden),
+                    menu_arrow_and_enter_keys.run_if(campaign_is_hidden),
                 )
                     .chain(),
                 (
@@ -1210,6 +1211,82 @@ fn menu_navigation_keys(
     {
         navigation.action("CancelButton");
         queue_click();
+    }
+}
+
+type MenuOrPopupFilter = Or<(With<MenuLayer>, With<ResolutionPopup>)>;
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct MenuKeyboardFocus<'w, 's> {
+    focus: ResMut<'w, bevy::input_focus::InputFocus>,
+    visible: Option<ResMut<'w, bevy::input_focus::InputFocusVisible>>,
+    tab: bevy::input_focus::tab_navigation::TabNavigation<'w, 's>,
+    buttons: Query<'w, 's, (), (With<Button>, Without<InteractionDisabled>)>,
+    popups: Query<'w, 's, (), With<ResolutionPopup>>,
+    menus: Query<'w, 's, (), MenuOrPopupFilter>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+/// Handles `ArrowUp`/`ArrowDown` focus navigation and `Enter`/`NumpadEnter` activation
+/// for glue menus and open popups (`ResolutionMenu`, `DifficultySelect`, etc.).
+fn menu_arrow_and_enter_keys(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    navigation: Res<crate::menu_screens::Navigation>,
+    backend: Res<crate::menu_settings::Backend>,
+    mut state: MenuKeyboardFocus,
+) {
+    if backend.applying_resolution()
+        || navigation.transition_active
+        || navigation.requested.is_some()
+    {
+        return;
+    }
+    if keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ]) {
+        return;
+    }
+    let Some(focused) = state.focus.get() else {
+        return;
+    };
+    let in_menu = std::iter::once(focused)
+        .chain(state.parents.iter_ancestors(focused))
+        .any(|entity| state.menus.contains(entity));
+    if !in_menu {
+        return;
+    }
+    let popup_open = !state.popups.is_empty();
+    let allow_arrows = popup_open || navigation.screen != crate::menu_screens::Screen::Skirmish;
+    if allow_arrows {
+        let down = keys.just_pressed(KeyCode::ArrowDown);
+        let up = keys.just_pressed(KeyCode::ArrowUp);
+        if down != up {
+            let action = if down {
+                bevy::input_focus::tab_navigation::NavAction::Next
+            } else {
+                bevy::input_focus::tab_navigation::NavAction::Previous
+            };
+            if let Ok(target) = state.tab.navigate(&state.focus, action) {
+                state
+                    .focus
+                    .set(target, bevy::input_focus::FocusCause::Navigated);
+                if let Some(visible) = state.visible.as_mut() {
+                    visible.0 = true;
+                }
+            }
+            return;
+        }
+    }
+    if (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter))
+        && state.buttons.contains(focused)
+    {
+        commands.trigger(bevy::ui_widgets::Activate { entity: focused });
     }
 }
 
@@ -6537,6 +6614,77 @@ mod menu_focus_tests {
         assert_eq!(next(&mut f), Ok(f.owner));
         // InputDispatchPlugin is included; its actual keyboard message type is linked.
         assert!(f.app.world().contains_resource::<Messages<KeyboardInput>>());
+    }
+
+    #[test]
+    fn arrow_keys_navigate_modal_popup_and_enter_activates_focused_button() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut f = fixture(true, false);
+        f.app.init_resource::<crate::menu_screens::Navigation>();
+        f.app.init_resource::<crate::menu_settings::Backend>();
+        f.app
+            .init_resource::<bevy::input_focus::InputFocusVisible>();
+        let (popup, _, choice0) = popup(&mut f);
+        let choice1 = f
+            .app
+            .world_mut()
+            .spawn((Button, TabIndex(1), ChildOf(popup)))
+            .id();
+        f.app.world_mut().flush();
+        f.app
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowDown);
+        f.app
+            .world_mut()
+            .run_system_once(menu_arrow_and_enter_keys)
+            .unwrap();
+        assert_eq!(f.app.world().resource::<InputFocus>().get(), Some(choice1));
+        assert!(
+            f.app
+                .world()
+                .resource::<bevy::input_focus::InputFocusVisible>()
+                .0
+        );
+        // Modifiers suppress arrow navigation.
+        {
+            let mut keys = f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(KeyCode::ControlLeft);
+            keys.press(KeyCode::ArrowUp);
+        }
+        f.app
+            .world_mut()
+            .run_system_once(menu_arrow_and_enter_keys)
+            .unwrap();
+        assert_eq!(f.app.world().resource::<InputFocus>().get(), Some(choice1));
+        {
+            let mut keys = f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(KeyCode::ArrowUp);
+        }
+        f.app
+            .world_mut()
+            .run_system_once(menu_arrow_and_enter_keys)
+            .unwrap();
+        assert_eq!(f.app.world().resource::<InputFocus>().get(), Some(choice0));
+        let activated = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&activated);
+        f.app
+            .add_observer(move |event: On<bevy::ui_widgets::Activate>| {
+                seen.lock().unwrap().push(event.entity);
+            });
+        {
+            let mut keys = f.app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(KeyCode::NumpadEnter);
+        }
+        f.app
+            .world_mut()
+            .run_system_once(menu_arrow_and_enter_keys)
+            .unwrap();
+        f.app.world_mut().flush();
+        assert_eq!(*activated.lock().unwrap(), [choice0]);
     }
 }
 
