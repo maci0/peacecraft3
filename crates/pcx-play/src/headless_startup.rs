@@ -387,7 +387,7 @@ pub fn start_with(
     };
     let client = campaign_inputs::client_identity(&image, &exe_path.display().to_string());
     let reader = Arc::new(resolver);
-    let inputs = campaign_inputs::prepare_new_game(
+    let mut inputs = campaign_inputs::prepare_new_game(
         &context,
         &sources,
         &reader,
@@ -400,6 +400,7 @@ pub fn start_with(
         },
     )
     .map_err(StartupError::Inputs)?;
+    inputs.regular_music_volume_rules = regular_music_volume_rules(install, &exe_path, &image)?;
     // Allied shared data is retained for provenance but has no measured
     // gameplay interpretation; a map that carries it refuses startup loudly
     // with its own label rather than playing without it.
@@ -559,6 +560,44 @@ fn profile_identity(profile: Option<&[u8]>) -> String {
     )
 }
 
+fn regular_music_volume_rules(
+    install: &Path,
+    exe_path: &Path,
+    image: &[u8],
+) -> Result<Option<Result<crate::playercolor_host::RegularMusicVolumeRules, String>>, StartupError>
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let iat = match crate::playercolor_host::RegularMusicVolumeRules::backend_iat(image) {
+            Ok(iat) => iat,
+            Err(error) => return Ok(Some(Err(error))),
+        };
+        let demand =
+            match crate::client_module::ImportDemand::for_iat(image, iat, Default::default()) {
+                Ok(demand) => demand,
+                Err(error) => return Ok(Some(Err(error))),
+            };
+        match crate::client_module::pin_sibling(install, exe_path, &demand) {
+            Ok(Some(module)) => Ok(Some(
+                crate::playercolor_host::RegularMusicVolumeRules::read(
+                    image,
+                    &module.bytes,
+                    module.origin,
+                ),
+            )),
+            Ok(None) | Err(crate::client_module::PinError::Unavailable(_)) => Ok(None),
+            Err(crate::client_module::PinError::Invalid(reason)) => {
+                Err(StartupError::Inputs(reason))
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (install, exe_path, image);
+        Ok(None)
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -694,5 +733,17 @@ mod tests {
             original, changed,
             "changed catalog bytes at one path must change admission"
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn regular_music_volume_rules_reports_unqualified_image_lazily() {
+        let result = regular_music_volume_rules(
+            Path::new("."),
+            Path::new("./Warcraft III.exe"),
+            b"not-a-reviewed-image",
+        )
+        .unwrap();
+        assert!(matches!(result, Some(Err(_))));
     }
 }
