@@ -189,6 +189,31 @@ impl ObjectHost {
             .and_then(|a| a.rules.autocast.as_ref().ok())
             .is_some_and(|r| r.classes.iter().any(|c| c.on == order || c.off == order))
     }
+
+    pub(in super::super::super) fn autocast_class_on_order(&self, code: &[u8], order: i32) -> bool {
+        self.units
+            .as_ref()
+            .and_then(|u| u.heroes.as_ref())
+            .and_then(|a| a.rules.autocast.as_ref().ok())
+            .is_some_and(|r| r.classes.iter().any(|c| c.code == code && c.on == order))
+    }
+
+    pub(in super::super::super) fn set_unit_autocast_flag(
+        &mut self,
+        unit: HandleId,
+        alias: [u8; 4],
+        on: bool,
+    ) -> Result<(), Error> {
+        if let Entry::Unit { record } = self.inner.entry_mut(unit)?
+            && let Some(abilities) = record.abilities.as_mut()
+        {
+            set_autocast(abilities, alias, on);
+            if let Some(next_rev) = abilities.autocast_revision.checked_add(1) {
+                abilities.autocast_revision = next_rev;
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn autocast_native(
         &mut self,
         name: &str,
@@ -199,6 +224,9 @@ impl ObjectHost {
             return None;
         }
         Some((|| {
+            if let Some(enabled) = self.try_enable_immolation(name, args, order)? {
+                return Ok(Value::Bool(enabled));
+            }
             let Some(prepared) = self.prepare_autocast_toggle(name, args, order)? else {
                 return Ok(Value::Bool(false));
             };
@@ -489,6 +517,9 @@ impl ObjectHost {
         }
         self.autocast_ticks
             .retain(|&(u, a, _, _)| u != unit || !(a == alias || peers.contains(&a)));
+        if on.is_none() {
+            self.clear_immolation_alias(unit, alias);
+        }
         if let Some((_, first_tick, native)) = on {
             self.autocast_ticks.push((unit, alias, first_tick, native));
         }
@@ -1994,6 +2025,9 @@ impl ObjectHost {
         };
         if !self.recognizes_autocast(order) {
             return Ok(None);
+        }
+        if let Some(enabled) = self.try_enable_immolation(name, args, order)? {
+            return Ok(Some(ScriptCall::Return(Value::Bool(enabled))));
         }
         let Some(prepared) = self.prepare_autocast_toggle(name, args, order)? else {
             return Ok(Some(ScriptCall::Return(Value::Bool(false))));

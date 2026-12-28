@@ -2350,6 +2350,7 @@ impl ObjectHost {
         self.advance_reincarnations(now)?;
         self.advance_unit_expirations(now)?;
         self.advance_summoning(now)?;
+        self.advance_immolation(now)?;
         self.advance_mana_burn(now)?;
         self.advance_mass_teleport(now)?;
         // Callbacks are queued, not executed here; later deaths still require live target checks.
