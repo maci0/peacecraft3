@@ -21,8 +21,8 @@ use peacecraft3::campaign_camera::CampaignSceneCamera;
 
 /// Render isolation for the sky dome, separate from scene geometry (`campaign_camera::RENDER_LAYER`).
 pub(super) const RENDER_LAYER: usize = 2;
-/// The sky camera renders before the scene camera.
-const CAMERA_ORDER: isize = -1;
+/// The sky camera renders before the scene camera (`internal_resolution` keeps the scene at `-1`).
+const CAMERA_ORDER: isize = -2;
 /// The dome is authored in world units and no script gives it a scale. Identity is a
 /// placement choice; the source's world-to-model mapping is not separately established.
 pub(super) const MODEL_SCALE: f32 = 1.0;
@@ -389,6 +389,16 @@ fn show(
         );
         match result {
             Ok((actor, bytes, vertices)) => {
+                info!(
+                    script,
+                    geosets = actor.geosets.bound.len(),
+                    vertices,
+                    image_bytes = bytes,
+                    day_fraction = ?input.day_fraction,
+                    has_sun = sun.is_some(),
+                    ?eye,
+                    "Campaign sky dome spawned"
+                );
                 state.image_bytes += bytes;
                 state.vertices += vertices;
                 if let Some(sky) = state.sky.state.as_mut() {
@@ -709,6 +719,40 @@ mod tests {
             r"Environment\Sky\LordaeronSummerSky\LordaeronSummerSky.mdx"
         );
         assert!(item_model::model_member("Environment\\Sky\\Sky.blp").is_err());
+    }
+
+    #[test]
+    fn sky_dome_rotates_z_up_model_space_to_y_up_world_space() {
+        let state = substitute_dome();
+        let eye = Vec3::new(10.0, 20.0, 30.0);
+        let mut bytes = b"W3E!".to_vec();
+        bytes.extend(11u32.to_le_bytes());
+        bytes.push(b'L');
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(b"Ldrt");
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(b"CLdi");
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(0f32.to_le_bytes());
+        bytes.extend(0f32.to_le_bytes());
+        for _ in 0..4 {
+            bytes.extend(8232u16.to_le_bytes());
+            bytes.extend(8192u16.to_le_bytes());
+            bytes.extend([0, 0, 2]);
+        }
+        let terrain = pcx_map::Terrain::from_bytes(bytes).unwrap();
+        let visual = Visual::Sky(&state.animation, eye);
+        let transform = visual.transform(&terrain, MODEL_SCALE, 0.0).unwrap();
+        assert_eq!(transform.translation, eye);
+        assert!(
+            transform
+                .rotation
+                .mul_vec3(Vec3::Z)
+                .abs_diff_eq(Vec3::Y, 1e-5)
+        );
+        assert!(transform.to_matrix().determinant() > 0.0);
     }
 
     fn lighting_model() -> pcx_play::unit_model::Model {

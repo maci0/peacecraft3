@@ -149,6 +149,7 @@ struct Companions<'w, 's> {
         &'static UiTargetCamera,
         With<peacecraft3::campaign_presentation::CampaignHud>,
     >,
+    fog: Query<'w, 's, &'static bevy::pbr::DistanceFog, With<CampaignSceneCamera>>,
 }
 
 fn world_viewport(frame: [f32; 4], size: UVec2) -> Option<bevy::camera::Viewport> {
@@ -435,8 +436,16 @@ fn sync(
         if let Ok((mut camera, mut target)) = companions.clears.get_mut(pass.camera) {
             if hud_camera.is_some() {
                 // Clear the entire working image, including pixels outside the world viewport.
+                // In full-screen cinematics (`viewport.is_none()`), fill with the active scene
+                // fog color so uncovered horizon/sky pixels do not expose the black backing.
                 camera.order = -3;
-                camera.clear_color = ClearColorConfig::Custom(Color::NONE);
+                camera.clear_color = if pass.viewport.is_none()
+                    && let Ok(fog) = companions.fog.get(pass.scene)
+                {
+                    ClearColorConfig::Custom(fog.color)
+                } else {
+                    ClearColorConfig::Custom(Color::NONE)
+                };
                 *target = scenes.get(pass.scene).expect("live scene").2.clone();
                 commands
                     .entity(pass.camera)

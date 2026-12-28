@@ -1377,9 +1377,9 @@ impl<'a> Visual<'a> {
         height: f32,
     ) -> Result<Transform, String> {
         match self {
-            Self::Sky(_, eye) => {
-                Ok(Transform::from_translation(eye).with_scale(Vec3::splat(scale)))
-            }
+            Self::Sky(_, eye) => Ok(Transform::from_translation(eye)
+                .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(scale))),
             Self::Effect(_, transform, _) => Ok(transform),
             Self::Unit(unit, _, water) => transform_for(unit, terrain, scale, height, water),
             Self::Doodad(row, _) => doodads::transform(row),
