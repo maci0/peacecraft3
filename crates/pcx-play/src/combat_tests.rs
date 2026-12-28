@@ -4962,6 +4962,29 @@ fn missile_weapon_without_shipped_missile_speed_refuses_only_at_launch() {
 }
 
 #[test]
+fn absent_missile_speed_uses_admitted_default_missile_speed() {
+    let fields = flee_fields_with("40", "missile", "1", "8");
+    let (mut vm, a, b) = flee_fixture_with_margin(&fields, 1.0);
+    let timing = crate::unit_activity::heading::attack_timing::Rules {
+        idle_scan_period: 0.5,
+        engaged_scan_period: 1.0,
+        idle_rearm_delay: 0.05,
+        range_motion_buffer: 100.0,
+        acquire_range_min: 50.0,
+        default_missile_speed: 1500.0,
+        initial_scan_channel: 0,
+        reaction_delay_channel: 1,
+        attack_half_angle: 0.5,
+        reaction_delay: 0.0,
+    };
+    vm.host().inner.admit_attack_timing(timing).unwrap();
+    set_life(&mut vm, b, 20.0);
+    issue_attack(&mut vm, a, b);
+    step(&mut vm, 0.5);
+    assert!(life(&mut vm, b) < 20.0);
+}
+
+#[test]
 fn weapon_without_shipped_damage_point_refuses_only_at_swing() {
     // `weapsOn` enables attack 1 and `dmgpt1` is empty: creation and the
     // attack order succeed, and the swing, which needs the damage point, refuses.
@@ -6475,6 +6498,7 @@ fn attack_timing_initial_scan_and_reaction_delay_gate_auto_acquisition_only() {
         idle_rearm_delay: 0.05,
         range_motion_buffer: 100.0,
         acquire_range_min: 75.0,
+        default_missile_speed: 1500.0,
         initial_scan_channel: 0,
         reaction_delay_channel: 1,
         attack_half_angle: 0.5,
@@ -6619,6 +6643,7 @@ fn apply_native_acquire_range_enforces_decoded_floor_and_updates_acquisition() {
         idle_rearm_delay: 0.05,
         range_motion_buffer: 100.0,
         acquire_range_min: 50.0,
+        default_missile_speed: 1500.0,
         initial_scan_channel: 0,
         reaction_delay_channel: 1,
         attack_half_angle: 0.5,

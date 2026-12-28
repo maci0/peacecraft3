@@ -2293,6 +2293,19 @@ impl ObjectHost {
         feature = "profile-cpu",
         tracing::instrument(skip_all, target = "pcx_cpu", name = "simulation.combat")
     )]
+    pub(super) fn resolve_missile_speed(&self, speed: MissileSpeed) -> MissileSpeed {
+        match speed {
+            MissileSpeed::Absent => self
+                .combat
+                .as_ref()
+                .and_then(|c| c.attack_timing)
+                .map_or(MissileSpeed::Absent, |t| {
+                    MissileSpeed::Travel(t.default_missile_speed)
+                }),
+            other => other,
+        }
+    }
+
     pub(super) fn advance_combat(&mut self) -> Result<(), Error> {
         let name = "combat";
         if self.combat.is_none() {
@@ -2771,7 +2784,8 @@ impl ObjectHost {
                     }
                 }
                 Some((swung, hit_at)) if now >= hit_at => {
-                    if weapon.missile_speed == MissileSpeed::Absent {
+                    let missile_speed = self.resolve_missile_speed(weapon.missile_speed);
+                    if missile_speed == MissileSpeed::Absent {
                         return Err(self
                             .inner
                             .error(name, Failure::UnitActivity(ABSENT_MISSILE_SPEED.into())));
@@ -2786,18 +2800,18 @@ impl ObjectHost {
                     // A refused melee source consumes no RNG and leaves the swing
                     // pending; the missile impact is the incoming hit instead.
                     let orb = self.orb_for_hit(unit, swung)?;
-                    if weapon.missile_speed == MissileSpeed::Instant
+                    if missile_speed == MissileSpeed::Instant
                         && let Some(orb) = &orb
                     {
                         // The client lowers the armor first, then applies the attack damage.
                         self.orb_debuff(orb, unit, swung)?;
                     }
-                    let preflight = weapon.missile_speed == MissileSpeed::Instant
+                    let preflight = missile_speed == MissileSpeed::Instant
                         && self.campaign_flee_source_preflight(unit, swung)?;
                     let checkpoint = self.script_random_primary_checkpoint();
                     let prepared = (|| -> Result<_, Error> {
                         let (damage, base) = self.roll_damage(unit, weapon, swung)?;
-                        let damage = if weapon.missile_speed == MissileSpeed::Instant {
+                        let damage = if missile_speed == MissileSpeed::Instant {
                             self.mirror_damage(unit, swung, damage)?
                         } else {
                             damage
@@ -2834,7 +2848,7 @@ impl ObjectHost {
                         self.restore_script_random_primary(checkpoint);
                         return Err(error);
                     }
-                    match weapon.missile_speed {
+                    match missile_speed {
                         MissileSpeed::Absent => {
                             return Err(self
                                 .inner

@@ -192,7 +192,8 @@ impl ObjectHost {
                 }
             }
             Some(at) if now >= at => {
-                if weapon.missile_speed == MissileSpeed::Absent {
+                let missile_speed = self.resolve_missile_speed(weapon.missile_speed);
+                if missile_speed == MissileSpeed::Absent {
                     return Err(self
                         .inner
                         .error(NAME, Failure::UnitActivity(ABSENT_MISSILE_SPEED.into())));
@@ -201,7 +202,7 @@ impl ObjectHost {
                 if let Entry::Unit { record } = self.inner.entry_mut(unit)? {
                     record.combat.as_mut().expect("combat").ground_swing = None;
                 }
-                match weapon.missile_speed {
+                match missile_speed {
                     MissileSpeed::Absent => {
                         return Err(self
                             .inner

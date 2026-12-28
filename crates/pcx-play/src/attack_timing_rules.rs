@@ -17,6 +17,10 @@ pub struct Rules {
     /// `SetUnitAcquireRange` lower bound (`0x112d80c`, `50.0` in 1.29.2.9231); requests
     /// at or below this bound leave the unit's current acquire range unchanged (`0x69c950`).
     pub acquire_range_min: f32,
+    /// Default missile speed when `UnitProfile` omits `Missilespeed`
+    /// (`0x406ad0` -> `0x113d530`, read on absent count at `0x5c3f7a..0x5c3f89`;
+    /// `1500.0` in 1.29.2.9231).
+    pub default_missile_speed: f32,
     /// Secondary RNG channel for initial `0xd01c1` jitter (`0xb192a7`, channel `2`).
     pub initial_scan_channel: usize,
     /// Secondary RNG channel for `0xd01af` reaction delay (`0xb2524f`, channel `9`).
@@ -28,7 +32,7 @@ pub struct Rules {
 }
 
 /// Exact sum of instruction and data windows read by [`Rules::read`].
-pub const INPUT_BYTES: usize = 40 + 12 + 12 + 12 + 13 + 30 + 18 + 10 + 10 + 4 + 5 + 8;
+pub const INPUT_BYTES: usize = 40 + 12 + 12 + 12 + 13 + 30 + 18 + 10 + 10 + 4 + 5 + 8 + 18 + 13;
 
 fn word(bytes: &[u8], at: usize) -> Result<u32, String> {
     bytes
@@ -233,12 +237,34 @@ impl Rules {
         shape(&react, 2, &[0x50])?;
         call(&react, 0xb2524f, 3, 0x69a030)?;
 
+        // 0x406ad0: default missile speed = from_i32(imm32) -> [default_speed_va]
+        let default_speed_init = read(0x406ad0, 18, true)?;
+        shape(&default_speed_init, 0, &[0x68])?;
+        let default_speed_imm = word(&default_speed_init, 1)? as i32;
+        shape(&default_speed_init, 5, &[0x68])?;
+        let default_speed_va = word(&default_speed_init, 6)?;
+        call(&default_speed_init, 0x406ad0, 10, 0x9a1620)?;
+        shape(&default_speed_init, 15, &[0x83, 0xc4, 0x08])?;
+        let default_missile_speed = f32::from_bits(
+            real::from_i32(default_speed_imm)
+                .map_err(|e| format!("attack timing default missile speed: {e}"))?,
+        );
+
+        // 0x5c3f7a: absent Missilespeed fallback reads [default_speed_va]
+        let default_speed_ref = read(0x5c3f7a, 13, true)?;
+        shape(&default_speed_ref, 0, &[0x8b, 0x45, 0x08, 0x8b, 0x0d])?;
+        if word(&default_speed_ref, 5)? != default_speed_va {
+            return Err("attack timing default missile speed operand differs".into());
+        }
+        shape(&default_speed_ref, 9, &[0x5f, 0x5e, 0x89, 0x08])?;
+
         for scalar in [
             idle_scan_period,
             engaged_scan_period,
             idle_rearm_delay,
             range_motion_buffer,
             acquire_range_min,
+            default_missile_speed,
         ] {
             if !scalar.is_finite() || scalar <= 0.0 {
                 return Err("attack timing decoded scalar must be finite and positive".into());
@@ -250,6 +276,7 @@ impl Rules {
             idle_rearm_delay,
             range_motion_buffer,
             acquire_range_min,
+            default_missile_speed,
             initial_scan_channel,
             reaction_delay_channel,
             attack_half_angle,
@@ -275,6 +302,7 @@ mod tests {
         let buf_va = 0x71008_u32;
         let acq_va = 0x7100c_u32;
         let rearm_va = 0x71010_u32;
+        let default_speed_va = 0x71014_u32;
 
         let mut idle_init = Vec::new();
         idle_init.extend([0x8d, 0x45, 0xfc, 0x6a, 4, 0x50, 0xe8]);
@@ -322,6 +350,18 @@ mod tests {
         let mut react = vec![0x6a, 11, 0x50, 0xe8];
         react.extend(rel(0xb2524f, 3, 0x69a030));
 
+        let mut default_speed_init = vec![0x68];
+        default_speed_init.extend(1250_i32.to_le_bytes());
+        default_speed_init.push(0x68);
+        default_speed_init.extend(default_speed_va.to_le_bytes());
+        default_speed_init.push(0xe8);
+        default_speed_init.extend(rel(0x406ad0, 10, 0x9a1620));
+        default_speed_init.extend([0x83, 0xc4, 0x08]);
+
+        let mut default_speed_ref = vec![0x8b, 0x45, 0x08, 0x8b, 0x0d];
+        default_speed_ref.extend(default_speed_va.to_le_bytes());
+        default_speed_ref.extend([0x5f, 0x5e, 0x89, 0x08]);
+
         let memory = vec![
             (0x4166c6, idle_init),
             (0x416700, i32_init(0x416700, 2, engaged_va)),
@@ -335,6 +375,8 @@ mod tests {
             (rearm_va, 0.0625_f32.to_bits().to_le_bytes().to_vec()),
             (0xb1d8e7, buf_ref),
             (0xb2524f, react),
+            (0x406ad0, default_speed_init),
+            (0x5c3f7a, default_speed_ref),
         ];
         (memory, numeric)
     }
@@ -366,6 +408,7 @@ mod tests {
         assert_eq!(rules.idle_rearm_delay, 0.0625);
         assert_eq!(rules.range_motion_buffer, 75.0);
         assert_eq!(rules.acquire_range_min, 40.0);
+        assert_eq!(rules.default_missile_speed, 1250.0);
         assert_eq!(rules.initial_scan_channel, 5);
         assert_eq!(rules.reaction_delay_channel, 11);
         assert_eq!(rules.attack_half_angle, 0.375);
@@ -389,6 +432,8 @@ mod tests {
             (0xb22c54, 6),
             (0xb1d8e7, 1),
             (0xb2524f, 4),
+            (0x406ad0, 6),
+            (0x5c3f7a, 5),
         ] {
             let (mut mutated, numeric) = fixture();
             mutated.iter_mut().find(|(b, _)| *b == va).unwrap().1[at] ^= 1;
@@ -409,6 +454,7 @@ mod tests {
         assert_eq!(rules.idle_rearm_delay, 0.01);
         assert_eq!(rules.range_motion_buffer, 100.0);
         assert_eq!(rules.acquire_range_min, 50.0);
+        assert_eq!(rules.default_missile_speed, 1500.0);
         assert_eq!(rules.initial_scan_channel, 2);
         assert_eq!(rules.reaction_delay_channel, 9);
         assert_eq!(rules.attack_half_angle, 0.5);
