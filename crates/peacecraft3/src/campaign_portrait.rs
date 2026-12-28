@@ -431,14 +431,19 @@ fn project(
                 state.palette.as_ref().unwrap(),
                 state.parameters.as_ref().unwrap(),
             )?;
+            let mask = if key.transmission {
+                None
+            } else {
+                let rect = rules.portrait.rect(viewport[0] / viewport[1])?;
+                Some(frame(rect, viewport))
+            };
             spawn(
                 &mut commands,
                 &mut assets,
                 plan,
                 key.clone(),
                 parent,
-                viewport,
-                &rules.portrait,
+                mask,
                 state.parameters.as_ref().unwrap().cutout_reference,
             )
         })();
@@ -684,20 +689,41 @@ fn pose(pose: pcx_gfx::mdx_camera::Pose) -> Result<Transform, String> {
     transform.rotation *= Quat::from_rotation_z(pose.roll);
     Ok(transform)
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one spawn combines the accepted scene and console bindings"
-)]
+/// Spawns the portrait scene and its console image, or nothing on refusal.
+///
+/// `mask` is the authored console frame; without one the image fills `parent`.
 fn spawn(
     commands: &mut Commands,
     assets: &mut DrawAssets,
     mut plan: Plan,
     key: Key,
     parent: Entity,
-    viewport: [f32; 2],
-    layout: &Portrait,
+    mask: Option<Node>,
     cutout: f32,
 ) -> Result<Scene, String> {
+    // Everything that can refuse comes before the first entity.
+    let projection = model_scene::MenuCameraProjection::checked(
+        plan.camera.field_of_view,
+        [1., 1.],
+        plan.camera.near,
+        plan.camera.far,
+    )
+    .map_err(str::to_owned)?;
+    let camera_pose = pose(
+        plan.camera_plan
+            .sample(plan.interval[0], 0)
+            .map_err(str::to_owned)?,
+    )?;
+    let billboard =
+        pcx_gfx::mdx_billboard::CameraPosePlan::checked(&plan.runtime.joints, Quat::IDENTITY)
+            .map_err(str::to_owned)?;
+    // Deterministic rarity-weighted idle for cycle zero. Invalid weights refuse
+    // in `prepare` planning via `weighted_idle`; source order is the fallback
+    // only when the model carries a single idle variant.
+    let idle_pos = weighted_idle(&plan.idle_weights, key.unit, 0).unwrap_or(0);
+    if let Some(seq) = plan.idle.get(idle_pos) {
+        plan.animation.select_index(*seq, 0.)?;
+    }
     let mdl = pcx_mdl::Mdlx::parse(&plan.source.bytes).map_err(|e| e.to_string())?;
     let source = model_scene::GeosetSource {
         m: &mdl,
@@ -734,7 +760,10 @@ fn spawn(
             RenderLayers::layer(LAYER),
         ),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| {
+        commands.entity(root).despawn();
+        e.to_string()
+    })?;
     plan.lighting.bind(&geosets.bound, &assets.materials);
     plan.textures.clear();
     let target = assets.images.add(Image::new_target_texture(
@@ -743,13 +772,6 @@ fn spawn(
         TextureFormat::Rgba8UnormSrgb,
         None,
     ));
-    let projection = model_scene::MenuCameraProjection::checked(
-        plan.camera.field_of_view,
-        [1., 1.],
-        plan.camera.near,
-        plan.camera.far,
-    )
-    .map_err(str::to_owned)?;
     let camera_entity = commands
         .spawn((
             Camera3d::default(),
@@ -766,19 +788,15 @@ fn spawn(
             },
             RenderTarget::Image(target.clone().into()),
             Projection::custom(projection),
-            pose(
-                plan.camera_plan
-                    .sample(plan.interval[0], 0)
-                    .map_err(str::to_owned)?,
-            )?,
+            camera_pose,
             Tonemapping::None,
             DebandDither::Disabled,
             RenderLayers::layer(LAYER),
             ChildOf(root),
         ))
         .id();
-    let mask = if key.transmission {
-        commands
+    let mask = match mask {
+        None => commands
             .spawn((
                 Node {
                     overflow: Overflow::clip(),
@@ -790,20 +808,18 @@ fn spawn(
                 Pickable::IGNORE,
                 ChildOf(parent),
             ))
-            .id()
-    } else {
-        let rect = layout.rect(viewport[0] / viewport[1])?;
+            .id(),
         // Rectangular mask composition: the authored portrait rectangle clips the
         // stretched render target. The mask node owns the authored frame; the image
         // fills it so a later sourced mask-texture swap keeps the same layout.
         // No circular model/texture is admitted today (see the camera comment
         // above); this rectangular clip is the observed backing behaviour, not a
         // fitted screenshot default.
-        commands
+        Some(frame) => commands
             .spawn((
                 Node {
                     overflow: Overflow::clip(),
-                    ..frame(rect, viewport)
+                    ..frame
                 },
                 PortraitMask,
                 CampaignInterface,
@@ -811,7 +827,7 @@ fn spawn(
                 ZIndex(-1),
                 ChildOf(parent),
             ))
-            .id()
+            .id(),
     };
     let overlay = assets.overlays.add(crate::menu_composition::RenderedImage {
         image: target.clone(),
@@ -832,23 +848,11 @@ fn spawn(
         image_entity.insert(CampaignInterface);
     }
     let image_node = image_entity.id();
-    // Deterministic rarity-weighted idle for cycle zero. Invalid weights refuse
-    // in `prepare` planning via `weighted_idle`; source order is the fallback
-    // only when the model carries a single idle variant.
-    let idle_pos = weighted_idle(&plan.idle_weights, key.unit, 0).unwrap_or(0);
-    if let Some(seq) = plan.idle.get(idle_pos) {
-        plan.animation
-            .select_index(*seq, 0.)
-            .map_err(|e| e.to_string())?;
-    }
     let compiled_rig = pcx_gfx::CompiledRig::new(
         &plan.model,
         plan.runtime.joints.joints(),
         plan.runtime.joints.pivots(),
     );
-    let billboard =
-        pcx_gfx::mdx_billboard::CameraPosePlan::checked(&plan.runtime.joints, Quat::IDENTITY)
-            .map_err(str::to_owned)?;
     Ok(Scene {
         key,
         parent,
@@ -982,10 +986,10 @@ fn advance(
         .map_err(str::to_owned)?;
     scene.hidden.clear();
     for (geoset, entity, handle) in &scene.geosets.bound {
-        let Some(current) = assets.materials.get(handle) else {
-            scene.hidden.push(false);
-            continue;
-        };
+        let current = assets
+            .materials
+            .get(handle)
+            .ok_or("portrait: geoset material ownership was lost")?;
         let alpha = scene
             .plan
             .opacity
@@ -1485,8 +1489,7 @@ mod tests {
                     plan.take().unwrap(),
                     key.take().unwrap(),
                     parent,
-                    [1., 1.],
-                    &layout,
+                    Some(frame(layout.rect(1.).unwrap(), [1., 1.])),
                     parameters.cutout_reference,
                 )
                 .unwrap();
@@ -1544,6 +1547,175 @@ mod tests {
         );
         assert!(app.world().resource::<Assets<Image>>().get(&keep).is_some());
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
+    }
+
+    /// A portrait with one joint, one idle sequence and no geosets.
+    fn plan(joint_flags: u32) -> Plan {
+        use pcx_gfx::mdx_runtime::{RuntimeInput, RuntimePlan};
+        let interval = [0, 100u32];
+        let mut sequence = vec![0; pcx_mdl::SEQUENCE_SIZE];
+        sequence[..8].copy_from_slice(b"Portrait");
+        sequence[84..88].copy_from_slice(&interval[1].to_le_bytes());
+        let mut bytes = b"MDLXVERS".to_vec();
+        bytes.extend(4u32.to_le_bytes());
+        bytes.extend(800u32.to_le_bytes());
+        for (tag, chunk) in [(b"MODL", vec![0; pcx_mdl::MODL_SIZE]), (b"SEQS", sequence)] {
+            bytes.extend(tag);
+            bytes.extend((chunk.len() as u32).to_le_bytes());
+            bytes.extend(chunk);
+        }
+        let source = Arc::new(
+            pcx_play::unit_model::Model::read(
+                pcx_play::scripts::AssetIdentity {
+                    source: "synthetic".into(),
+                    edition: "fixture".into(),
+                    version: "fixture".into(),
+                },
+                "synthetic.mdx".into(),
+                bytes.into(),
+                4096,
+            )
+            .unwrap(),
+        );
+        let runtime = RuntimePlan::checked(RuntimeInput {
+            bones: vec![pcx_mdl::Bone {
+                offset: 0,
+                span: 104,
+                name: "joint".into(),
+                object_id: 0,
+                parent_id: -1,
+                flags: joint_flags,
+                tracks: vec![],
+                geoset_id: -1,
+                geoset_anim_id: -1,
+            }],
+            helpers: vec![],
+            pivots: pcx_mdl::Pivots(vec![[0.; 3]]),
+            geosets: vec![],
+            geoset_animations: vec![],
+            materials: vec![],
+            textures: vec![],
+            texture_animations: vec![],
+            global_sequences: vec![],
+        })
+        .unwrap();
+        let camera = pcx_mdl::Camera {
+            offset: 0,
+            size: 120,
+            name: "synthetic camera".into(),
+            eye: [7., 4., 9.],
+            target: [1., 0., 0.],
+            field_of_view: 0.7,
+            near: 1.,
+            far: 97.,
+            tracks: vec![],
+        };
+        Plan {
+            animation: pcx_play::unit_model::Animation::new(source.clone(), 0.).unwrap(),
+            source,
+            model: pcx_gfx::LoadedModel {
+                name: "synthetic".into(),
+                minimum_extent: [0.; 3],
+                maximum_extent: [0.; 3],
+                meshes: vec![],
+                bone_names: vec!["joint".into()],
+                bone_parents: vec![-1],
+                sequences: vec![],
+            },
+            textures: vec![],
+            layers: vec![],
+            interval,
+            opacity: pcx_gfx::mdx_opacity::OpacityPlan::checked(&runtime, interval).unwrap(),
+            selection: model_scene::texture_selection(&runtime, interval, "synthetic").unwrap(),
+            uv: pcx_gfx::mdx_uv_translation::UvTranslationPlan::from_runtime(
+                &runtime,
+                interval,
+                "synthetic",
+            )
+            .unwrap(),
+            camera_plan: pcx_gfx::mdx_camera::CameraPlan::checked(&camera, interval, &[]).unwrap(),
+            camera,
+            lighting: crate::menu_lighting::tests::lighting(),
+            tint: [1.; 3],
+            receipts: vec![],
+            idle: vec![0],
+            idle_weights: vec![0.],
+            talk: None,
+            runtime,
+        }
+    }
+
+    fn try_spawn(world: &mut World, joint_flags: u32) -> Result<Scene, String> {
+        use bevy::ecs::system::RunSystemOnce;
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<MenuMaterial>>();
+        world.init_resource::<Assets<crate::menu_composition::RenderedImage>>();
+        let parent = world.spawn_empty().id();
+        let key = Key {
+            unit: pcx_script::HandleId::new(std::num::NonZeroU64::MIN),
+            model: "synthetic.mdx".into(),
+            color: 0,
+            transmission: true,
+        };
+        world
+            .run_system_once(move |mut commands: Commands, mut assets: DrawAssets| {
+                let plan = plan(joint_flags);
+                spawn(
+                    &mut commands,
+                    &mut assets,
+                    plan,
+                    key.clone(),
+                    parent,
+                    None,
+                    0.5,
+                )
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_refused_portrait_leaves_nothing_spawned() {
+        // A camera-facing joint, alone and with an inheritance flag this renderer refuses.
+        for (joint_flags, admitted) in [(0x8, true), (0x8 | 0x1, false)] {
+            let mut world = World::new();
+            let spawned = try_spawn(&mut world, joint_flags);
+            assert_eq!(spawned.is_ok(), admitted, "{:?}", spawned.err());
+            let left = world
+                .query_filtered::<(), Or<(With<Transform>, With<Node>)>>()
+                .iter(&world)
+                .count();
+            // Root, camera, mask and image.
+            assert_eq!(left, if admitted { 4 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn a_portrait_without_its_material_is_refused() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut scene = try_spawn(&mut world, 0).unwrap();
+        scene
+            .geosets
+            .bound
+            .push((0, Entity::PLACEHOLDER, Handle::default()));
+        let error = world
+            .run_system_once(
+                move |mut assets: DrawAssets,
+                      mut visibility: Query<&mut Visibility>,
+                      mut transforms: Query<&mut Transform>| {
+                    advance(
+                        &mut scene,
+                        &mut assets,
+                        &mut visibility,
+                        &mut transforms,
+                        false,
+                    )
+                },
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("material ownership"), "{error}");
     }
 
     #[test]
