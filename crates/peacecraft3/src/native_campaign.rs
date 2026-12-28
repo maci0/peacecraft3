@@ -1381,12 +1381,22 @@ fn spawn_campaign_button(
 /// `CampaignButtonTemplate` geometry; each item is rendered with the shared
 /// `GlueButton` renderer so its art and offsets come from source. See
 /// `docs/re-notes/menu-entry.md`.
+fn campaign_icon_path(skin: &crate::menu_skin::SkinTable, key: &str) -> Option<String> {
+    let raw =
+        crate::campaign_hud::upper_buttons::skin_file(skin, &["Default".to_string()], key).ok()?;
+    Some(
+        raw.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(&raw)
+            .to_string(),
+    )
+}
+
 fn campaign_icon_backdrop(
     skin: &crate::menu_skin::SkinTable,
     key: &str,
 ) -> Option<crate::glue_menu::Backdrop> {
-    let path =
-        crate::campaign_hud::upper_buttons::skin_file(skin, &["Default".to_string()], key).ok()?;
+    let path = campaign_icon_path(skin, key)?;
     Some(crate::glue_menu::Backdrop {
         background: Some(path),
         tile: false,
@@ -1402,15 +1412,11 @@ fn campaign_icon_button(skin: &crate::menu_skin::SkinTable) -> crate::glue_menu:
     // 0.032x0.032 CGlueButton and binds CampaignButtonMission{,Down,Disabled}
     // directly with CampaignButtonHighlight (additive mode 3) — no
     // CampaignArrowButtonTemplate 0.007 inset or second overlay.
-    let mouse_over = crate::campaign_hud::upper_buttons::skin_file(
-        skin,
-        &["Default".to_string()],
-        "CampaignButtonHighlight",
-    )
-    .ok()
-    .map(|file| crate::glue_menu::Highlight {
-        file,
-        additive: true,
+    let mouse_over = campaign_icon_path(skin, "CampaignButtonHighlight").map(|file| {
+        crate::glue_menu::Highlight {
+            file,
+            additive: true,
+        }
     });
     crate::glue_menu::Button {
         normal: campaign_icon_backdrop(skin, "CampaignButtonMission"),
@@ -3748,10 +3754,10 @@ pub(crate) mod tests {
     fn campaign_icon_button_uses_native_mission_keys_without_inset() {
         let skin = crate::menu_skin::SkinTable::parse(
             "[Default]\n\
-             CampaignButtonMission=UI\\Widgets\\Glues\\Arrow.blp\n\
-             CampaignButtonMissionDown=UI\\Widgets\\Glues\\Arrow-Down.blp\n\
+             CampaignButtonMission=\"UI\\Widgets\\Glues\\Arrow.blp\"\n\
+             CampaignButtonMissionDown=\"UI\\Widgets\\Glues\\Arrow-Down.blp\"\n\
              CampaignButtonMissionDisabled=UI\\Widgets\\Glues\\Arrow-Disabled.blp\n\
-             CampaignButtonHighlight=UI\\Widgets\\BattleNet\\Highlight.blp\n",
+             CampaignButtonHighlight=\"UI\\Widgets\\BattleNet\\Highlight.blp\"\n",
         )
         .unwrap();
         let btn = campaign_icon_button(&skin);
