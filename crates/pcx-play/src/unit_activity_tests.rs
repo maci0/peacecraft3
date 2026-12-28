@@ -2964,3 +2964,12 @@ fn route_segment_lookahead_uses_route_work_and_stops_on_exhaustion() {
         0
     );
 }
+
+#[test]
+fn point_order_cancels_static_timed_heading_and_restores_on_failure() {
+    let mut h = host(4);
+    let Value::Handle(a) = position_create(&mut h, 16., 16.).unwrap() else {
+        panic!("unit");
+    };
+    h.test_static_heading_point_order_roundtrip(a);
+}

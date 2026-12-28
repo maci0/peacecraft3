@@ -342,6 +342,137 @@ impl ObjectHost {
         Ok(())
     }
 
+    /// Native `0x800140` writes the static timed-facing target into the same
+    /// heading slot (`[unit+0x26c]`) that movement/point-order steering
+    /// (`0x8b00a3`) overwrites. Clear `Target::Static` before dispatching a
+    /// well-formed `IssuePointOrder*` (and let the caller restore `previous` if
+    /// the order does not return `Ok(Bool(true))`).
+    pub(crate) fn clear_static_heading_for_point_order(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Option<(HandleId, Heading)> {
+        self.clear_static_heading_for_point_order_inner(name, args, self.native_clock_driving())
+    }
+
+    fn clear_static_heading_for_point_order_inner(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        clock_driving: bool,
+    ) -> Option<(HandleId, Heading)> {
+        if !matches!(
+            name,
+            "IssuePointOrder"
+                | "IssuePointOrderById"
+                | "IssuePointOrderLoc"
+                | "IssuePointOrderByIdLoc"
+        ) || self.inner.program.natives().get(name).is_none()
+            || !clock_driving
+        {
+            return None;
+        }
+        let Some(Value::Handle(unit)) = args.first() else {
+            return None;
+        };
+        let unit = *unit;
+        let order_shape_ok = match args.get(1) {
+            Some(Value::Int(_)) => name.contains("ById"),
+            Some(Value::Str(_)) => !name.contains("ById"),
+            _ => false,
+        };
+        let point_ok = if name.ends_with("Loc") {
+            args.len() == 3 && self.location_point(&args[2], name).is_ok()
+        } else {
+            matches!(args, [_, _, Value::Real(x), Value::Real(y)] if x.is_finite() && y.is_finite())
+        };
+        if !order_shape_ok || !point_ok {
+            return None;
+        }
+        if let Ok(Entry::Unit { record }) = self.inner.entry_mut(unit)
+            && let Some(heading) = record.activity.as_mut().and_then(|a| a.heading.as_mut())
+            && matches!(heading.target, Some(Target::Static(_)))
+        {
+            let previous = *heading;
+            heading.target = None;
+            Some((unit, previous))
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_static_heading_point_order_roundtrip(&mut self, unit: HandleId) {
+        let static_heading = Heading {
+            state: heading::visual::State {
+                logical: 0.0,
+                angle: 0.0,
+                velocity: 0.0,
+            },
+            velocity: [0.0, 0.0],
+            speed: 1.0,
+            window: 0.25,
+            selector: 0,
+            target: Some(Target::Static(heading::timed::Target {
+                point: [16.01, 16.0],
+                speed: 1.0,
+            })),
+        };
+        self.commit_native_heading_target(unit, static_heading);
+        let has_static = |h: &Self| {
+            h.executed_unit(unit)
+                .ok()
+                .and_then(|r| r.activity.as_ref())
+                .and_then(|a| a.heading)
+                .is_some_and(|hd| matches!(hd.target, Some(Target::Static(_))))
+        };
+        assert!(has_static(self));
+        // Malformed point order leaves Target::Static untouched.
+        assert!(
+            self.clear_static_heading_for_point_order_inner(
+                "IssuePointOrder",
+                &[
+                    Value::Handle(unit),
+                    Value::Str("move".into()),
+                    Value::Real(f32::NAN),
+                    Value::Real(16.0),
+                ],
+                true,
+            )
+            .is_none()
+        );
+        assert!(has_static(self));
+        // Well-formed IssuePointOrder clears Target::Static and is not refused.
+        assert!(
+            self.check_static_heading_transition(
+                "IssuePointOrder",
+                &[
+                    Value::Handle(unit),
+                    Value::Str("move".into()),
+                    Value::Real(48.0),
+                    Value::Real(16.0),
+                ],
+            )
+            .is_ok()
+        );
+        let saved = self
+            .clear_static_heading_for_point_order_inner(
+                "IssuePointOrder",
+                &[
+                    Value::Handle(unit),
+                    Value::Str("move".into()),
+                    Value::Real(48.0),
+                    Value::Real(16.0),
+                ],
+                true,
+            )
+            .expect("saved static heading");
+        assert!(!has_static(self));
+        // Restoring after a rejected/false order reinstates Target::Static.
+        self.commit_native_heading_target(saved.0, saved.1);
+        assert!(has_static(self));
+    }
+
     pub(crate) fn check_static_heading_transition(
         &self,
         name: &str,
@@ -390,9 +521,8 @@ impl ObjectHost {
             "IssuePointOrder"
             | "IssuePointOrderById"
             | "IssuePointOrderLoc"
-            | "IssuePointOrderByIdLoc"
-            | "IssueBuildOrder"
-            | "IssueBuildOrderById" => {
+            | "IssuePointOrderByIdLoc" => false,
+            "IssueBuildOrder" | "IssueBuildOrderById" => {
                 order_shape(args.get(1))
                     && if name.ends_with("Loc") {
                         args.len() == 3 && self.location_point(&args[2], name).is_ok()

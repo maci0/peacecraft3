@@ -1153,7 +1153,14 @@ impl ObjectHost {
         args: &[Value],
         strings: Option<&pcx_script::text::NativeStringLookup<'_>>,
     ) -> Result<Value, String> {
-        let result = self.dispatch_native_with_strings(name, args, strings)?;
+        let saved_static_heading = self.clear_static_heading_for_point_order(name, args);
+        let result = self.dispatch_native_with_strings(name, args, strings);
+        if !matches!(&result, Ok(Value::Bool(true)))
+            && let Some((unit, previous)) = saved_static_heading
+        {
+            self.commit_native_heading_target(unit, previous);
+        }
+        let result = result?;
         self.observe_region_mutation(name, args, &result)
             .map_err(|e| e.to_string())?;
         Ok(result)

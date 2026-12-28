@@ -504,7 +504,12 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   stale `Target::Static` when another active host subsystem owns the heading
   slot (`motion`, `turn`, `follow`, `patrol`, nonzero order, combat, harvest,
   morph, construction, training, or curse relation; unblocking `Human09
-  [counter]` `t=498/512` `hkni` and `Human04` `t=1390` `hfoo`).
+  [counter]` `t=498/512` `hkni` and `Human04` `t=1390` `hfoo`). Well-formed
+  `IssuePointOrder*` dispatches (`IssuePointOrder`, `IssuePointOrderById`,
+  `IssuePointOrderLoc`, `IssuePointOrderByIdLoc`) likewise clear any pending
+  `Target::Static` before steering (restoring it if the order does not return
+  `Ok(Bool(true))`), unblocking `Undead03` `t=2095`; `unit_curse_tests.rs:3640`
+  `mode=5` (`IssuePointOrder`) reflects the superseded pre-audit refusal.
 - Pre-step waypoint advance and non-snapping arrival (`0x8b0022` -> `0x8a5760`
   -> `0x8a57e0`, native-code on 1.29.2.9231): before `0x8b00a3` computes the
   steering angle and runs `0x8b0b90`/`0x8b01c0`, `0x8a57e0` converts `pos` and
