@@ -25,6 +25,11 @@ pub struct CampaignHud;
 #[require(bevy::camera::CompositingSpace = bevy::camera::CompositingSpace::Srgb)]
 pub struct CampaignUiCamera;
 
+/// Render order of [`CampaignUiCamera`]. Anything that must draw over the
+/// gameplay HUD on the window (the in-game Options panel) sits above it;
+/// sharing an order is ambiguous.
+pub const CAMPAIGN_UI_CAMERA_ORDER: isize = 1;
+
 /// Application composition order: gameplay suppression stays below modal controls
 /// and the existing cinematic filter. This is not a source asset operand.
 pub const CAMPAIGN_CONTROL_BARRIER_LAYER: i32 = i32::MAX - 3;
@@ -219,7 +224,7 @@ fn project(
                 Camera2d,
                 CampaignUiCamera,
                 Camera {
-                    order: 1,
+                    order: CAMPAIGN_UI_CAMERA_ORDER,
                     clear_color: ClearColorConfig::None,
                     ..default()
                 },
