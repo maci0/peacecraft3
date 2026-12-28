@@ -94,7 +94,7 @@ pub(super) struct Players {
     tech: Option<RecordLimits>,
     research: Option<RecordLimits>,
     alliance: Option<RecordLimits>,
-    initial_alliances: Option<StartupAlliances>,
+    initial_alliances: Option<Box<StartupAlliances>>,
     state_requests: Option<RecordLimits>,
     resources: Option<Resources>,
     experience_handicap: Option<crate::player_handicap::Rules>,
@@ -118,6 +118,8 @@ struct StartupAlliances {
     rules: crate::player_alliance_rules::Rules,
     slots: usize,
     values: Vec<bool>,
+    /// `ALLIANCE_HELP_RESPONSE` startup matrix (`0x47ce82` self, `0x51bfc0` same allied force).
+    help_response: Option<Vec<bool>>,
 }
 const RESOURCE_GLOBALS: [&str; 7] = [
     "PLAYER_STATE_RESOURCE_GOLD",
@@ -699,12 +701,111 @@ impl ObjectHost {
         self.players
             .as_mut()
             .ok_or_else(|| fail("players not admitted"))?
-            .initial_alliances = Some(StartupAlliances {
+            .initial_alliances = Some(Box::new(StartupAlliances {
             rules,
             slots,
             values,
-        });
+            help_response: None,
+        }));
         Ok(())
+    }
+
+    /// Initializes the native `ALLIANCE_HELP_RESPONSE` (`0x47ce82`, `0x51bfc0`) startup matrix
+    /// from the post-`config` team assignments and `war3map.w3i` force flags.
+    #[inline(never)]
+    pub(crate) fn admit_startup_help_responses(
+        &mut self,
+        context: &Arc<ParsedMapContext>,
+        normal_slots: usize,
+    ) -> Result<(), Error> {
+        let fail = |reason| self.inner.error(SET_ALLIANCE, Failure::PlayerState(reason));
+        let players = self
+            .players
+            .as_ref()
+            .ok_or_else(|| fail("players not admitted"))?;
+        if !Arc::ptr_eq(players.source.context(), context) {
+            return Err(fail("startup alliance context differs"));
+        }
+        let initial = players
+            .initial_alliances
+            .as_ref()
+            .ok_or_else(|| fail("startup alliances not admitted"))?;
+        if initial.help_response.is_some() {
+            return Err(fail("startup help-response alliances already admitted"));
+        }
+        if normal_slots > initial.slots {
+            return Err(fail("startup help-response slot domain differs"));
+        }
+        let info = &context.world.info;
+        // `Warcraft III.exe` 1.29.2.9231: `0x51c5c2` tests `w3i.flags & 0x40` (`USE_CUSTOM_FORCES`);
+        // `0x51c6f5` tests `force[team].flags & 0x1` (`FORCE_ALLIED`) for normal players `< 0x18`.
+        let custom_forces = (info.flags & 0x40) != 0;
+        let forces = info.forces();
+        let slots = initial.slots;
+        let mut teams = Vec::new();
+        teams
+            .try_reserve_exact(slots)
+            .map_err(|_| self.inner.error(SET_ALLIANCE, Failure::Capacity))?;
+        teams.resize(slots, None);
+        for row in &players.rows {
+            if let Ok(index) = usize::try_from(row.number)
+                && let Some(slot) = teams.get_mut(index)
+            {
+                *slot = row.team;
+            }
+        }
+        let size = slots
+            .checked_mul(slots)
+            .ok_or_else(|| self.inner.error(SET_ALLIANCE, Failure::Capacity))?;
+        let mut matrix = Vec::new();
+        matrix
+            .try_reserve_exact(size)
+            .map_err(|_| self.inner.error(SET_ALLIANCE, Failure::Capacity))?;
+        for (a, team_a) in teams.iter().enumerate() {
+            for (b, team_b) in teams.iter().enumerate() {
+                let enabled = if a == b {
+                    true
+                } else if a < normal_slots && b < normal_slots {
+                    match (team_a, team_b) {
+                        (Some(ta), Some(tb)) if ta == tb && *ta >= 0 => {
+                            !custom_forces
+                                || usize::try_from(*ta)
+                                    .ok()
+                                    .and_then(|idx| forces.get(idx))
+                                    .is_some_and(|force| (force.flags & 0x1) != 0)
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                matrix.push(enabled);
+            }
+        }
+        self.players
+            .as_mut()
+            .ok_or_else(|| fail("players not admitted"))?
+            .initial_alliances
+            .as_mut()
+            .ok_or_else(|| fail("startup alliances not admitted"))?
+            .help_response = Some(matrix);
+        Ok(())
+    }
+
+    pub(crate) fn initial_help_response(
+        &self,
+        caster: &PlayerSettings,
+        victim: &PlayerSettings,
+    ) -> Option<bool> {
+        let initial = self.players.as_ref()?.initial_alliances.as_ref()?;
+        let matrix = initial.help_response.as_ref()?;
+        let (Ok(a), Ok(b)) = (
+            usize::try_from(caster.number),
+            usize::try_from(victim.number),
+        ) else {
+            return None;
+        };
+        (a < initial.slots && b < initial.slots).then(|| matrix[a * initial.slots + b])
     }
 
     pub(crate) fn initial_alliance_kind(&self) -> Option<i32> {

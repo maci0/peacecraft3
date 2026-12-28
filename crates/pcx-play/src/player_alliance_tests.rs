@@ -585,3 +585,185 @@ fn get_player_alliance_reads_startup_defaults_self_control_and_overrides() {
             .is_err()
     );
 }
+
+fn fixture_with_forces(
+    common: &str,
+    flags: u32,
+    forces: Vec<pcx_map::info::Force>,
+) -> (Arc<ParsedMapContext>, ObjectHost) {
+    // Version-18 `war3map.w3i` layout matching `neutral_player_test_fixtures::info`.
+    let mut bytes = Vec::new();
+    for word in [18u32, 0, 301] {
+        bytes.extend(word.to_le_bytes());
+    }
+    bytes.extend([0; 4]); // Four NUL strings.
+    bytes.extend([0; 32 + 16 + 8]); // Camera and bounds.
+    bytes.extend(flags.to_le_bytes());
+    bytes.push(0); // Tileset byte.
+    bytes.extend(0u32.to_le_bytes()); // Loading word.
+    bytes.extend([0; 3]);
+    bytes.extend(0u32.to_le_bytes()); // Prologue word.
+    bytes.extend([0; 3]);
+    bytes.extend(0u32.to_le_bytes()); // Players count.
+    bytes.extend(u32::try_from(forces.len()).unwrap().to_le_bytes());
+    for force in &forces {
+        bytes.extend(force.flags.to_le_bytes());
+        bytes.extend(force.mask.to_le_bytes());
+        bytes.extend(force.name.as_bytes());
+        bytes.push(0);
+    }
+    bytes.extend([0; 12]); // Upgrades, techs, random groups (all empty).
+    let ctx = crate::neutral_player::tests::context_with_info(
+        bytes,
+        common,
+        "// map",
+        "synthetic-help-response",
+        None,
+    );
+    assert_eq!(ctx.world.info.flags, flags);
+    assert_eq!(ctx.world.info.forces, forces);
+    let enums = EnumHost::checked_selected(
+        ctx.scripts.shared_program(),
+        &ctx.map_digest.label,
+        &[
+            "ConvertPlacement",
+            "ConvertPlayerColor",
+            "ConvertRacePref",
+            "ConvertMapControl",
+            "ConvertAllianceType",
+            "ConvertOtherAlliance",
+        ],
+        Limits {
+            max_handles: 32,
+            admission_steps: 2000,
+            expression_depth: 16,
+            expression_work: 2000,
+        },
+    )
+    .unwrap();
+    let host = ObjectHost::checked(enums)
+        .unwrap()
+        .with_players(Arc::clone(&ctx), slots_rule(301, -3, 9), budget())
+        .unwrap()
+        .with_player_alliances(PlayerAllianceBudget { max_records: 8 })
+        .unwrap();
+    (ctx, host)
+}
+
+#[test]
+fn startup_help_response_follows_custom_force_allied_flag_and_excludes_virtual_slots() {
+    let common = common().replacen(
+        "globals\n",
+        "globals\nconstant mapcontrol Active = ConvertMapControl(93)\n",
+        1,
+    );
+    let forces = vec![
+        pcx_map::info::Force {
+            flags: 0x0b, // FORCE_ALLIED set
+            mask: 0x3,
+            name: "Allied".into(),
+        },
+        pcx_map::info::Force {
+            flags: 0x00, // FORCE_ALLIED clear
+            mask: 0xc,
+            name: "Unallied".into(),
+        },
+    ];
+    let (ctx, mut host) = fixture_with_forces(&common, 0x40, forces);
+    let slots = host.player_slots().unwrap();
+    assert!(slots >= 5, "fixture needs normal + virtual slots");
+    let p = |host: &mut ObjectHost, slot: i32| host.native("Player", &[Value::Int(slot)]).unwrap();
+    let p0 = p(&mut host, 0);
+    let p1 = p(&mut host, 1);
+    let p2 = p(&mut host, 2);
+    let p3 = p(&mut host, 3);
+    let virtual_slot = i32::try_from(slots - 1).unwrap();
+    let pv = p(&mut host, virtual_slot);
+    // Assign teams matching config InitCustomTeams; even matching team on virtual slot stays excluded.
+    for (player, team) in [(&p0, 0), (&p1, 0), (&p2, 1), (&p3, 1), (&pv, 0)] {
+        host.native("SetPlayerTeam", &[player.clone(), Value::Int(team)])
+            .unwrap();
+    }
+    let mut controls = Vec::new();
+    for slot in 0..slots {
+        let code = if slot == 0 { 91 } else { 93 }; // p0 is neutral controller; passive != help response
+        let control = host
+            .native("ConvertMapControl", &[Value::Int(code)])
+            .unwrap();
+        controls.push((i32::try_from(slot).unwrap(), id(&control)));
+    }
+    let rules = crate::player_alliance_rules::tests::fixture([91, 92], 93, (-17_i8) as u8).unwrap();
+    host.admit_startup_alliances(&ctx, rules, &controls)
+        .unwrap();
+    let query = |host: &ObjectHost, a: &Value, b: &Value| {
+        host.initial_help_response(
+            host.player_settings(id(a)).unwrap(),
+            host.player_settings(id(b)).unwrap(),
+        )
+    };
+    // Before help-response admission, initial state remains unknown (None).
+    assert_eq!(query(&host, &p0, &p1), None);
+    let normal_slots = slots - 1;
+    assert!(
+        host.admit_startup_help_responses(&ctx, slots + 1).is_err(),
+        "normal_slots exceeding slots must refuse"
+    );
+    host.admit_startup_help_responses(&ctx, normal_slots)
+        .unwrap();
+    assert!(
+        host.admit_startup_help_responses(&ctx, normal_slots)
+            .is_err(),
+        "duplicate admission must refuse"
+    );
+    // Self starts true for every slot including virtual slots (`0x47ce82`).
+    for player in [&p0, &p1, &p2, &p3, &pv] {
+        assert_eq!(query(&host, player, player), Some(true));
+    }
+    // Same FORCE_ALLIED force -> true symmetrically.
+    assert_eq!(query(&host, &p0, &p1), Some(true));
+    assert_eq!(query(&host, &p1, &p0), Some(true));
+    // Same force without FORCE_ALLIED -> false (and passive alliance does not leak).
+    assert_eq!(query(&host, &p2, &p3), Some(false));
+    assert_eq!(query(&host, &p3, &p2), Some(false));
+    // Different forces -> false even though p0 is neutral controller (passive = true).
+    assert_eq!(query(&host, &p0, &p2), Some(false));
+    assert_eq!(query(&host, &p2, &p0), Some(false));
+    // Virtual/neutral slot never joins force help-response (`0x51c66a`).
+    assert_eq!(query(&host, &pv, &p0), Some(false));
+    assert_eq!(query(&host, &p0, &pv), Some(false));
+
+    // Without USE_CUSTOM_FORCES (0x40), matching teams start allied even with force flags == 0.
+    let (ctx2, mut host2) = fixture_with_forces(
+        &common,
+        0x00,
+        vec![pcx_map::info::Force {
+            flags: 0x00,
+            mask: 0xf,
+            name: "NoCustom".into(),
+        }],
+    );
+    let q0 = host2.native("Player", &[Value::Int(0)]).unwrap();
+    let q1 = host2.native("Player", &[Value::Int(1)]).unwrap();
+    for player in [&q0, &q1] {
+        host2
+            .native("SetPlayerTeam", &[player.clone(), Value::Int(0)])
+            .unwrap();
+    }
+    let mut controls2 = Vec::new();
+    for slot in 0..slots {
+        let control = host2
+            .native("ConvertMapControl", &[Value::Int(93)])
+            .unwrap();
+        controls2.push((i32::try_from(slot).unwrap(), id(&control)));
+    }
+    let rules2 =
+        crate::player_alliance_rules::tests::fixture([91, 92], 93, (-17_i8) as u8).unwrap();
+    host2
+        .admit_startup_alliances(&ctx2, rules2, &controls2)
+        .unwrap();
+    host2
+        .admit_startup_help_responses(&ctx2, normal_slots)
+        .unwrap();
+    assert_eq!(query(&host2, &q0, &q1), Some(true));
+    assert_eq!(query(&host2, &q1, &q0), Some(true));
+}

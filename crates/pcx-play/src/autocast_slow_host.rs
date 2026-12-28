@@ -163,6 +163,9 @@ impl ObjectHost {
         if caster.identity == victim.identity {
             return Ok(true);
         }
+        if let Some(value) = self.initial_help_response(caster, victim) {
+            return Ok(value);
+        }
         Err(self.curse_error("Slow victim Help Response initial state is unqualified"))
     }
 

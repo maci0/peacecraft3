@@ -90,6 +90,8 @@ impl MapStartupHost {
         if let Some(rules) = &roles.initial_alliances {
             self.objects_mut()
                 .admit_startup_alliances(context, rules.clone(), &controllers)?;
+            self.objects_mut()
+                .admit_startup_help_responses(context, normal)?;
         }
         Ok(ResolvedObservations {
             new_game: None,

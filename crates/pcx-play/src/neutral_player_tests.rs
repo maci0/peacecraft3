@@ -42,6 +42,15 @@ fn context_with_wts(
 ) -> Arc<ParsedMapContext> {
     let mut info = fixtures::info().canonical_bytes();
     info[8..12].copy_from_slice(&word.to_le_bytes());
+    context_with_info(info, common, map_source, label, wts)
+}
+fn context_with_info(
+    info: Vec<u8>,
+    common: &str,
+    map_source: &str,
+    label: &str,
+    wts: Option<&[u8]>,
+) -> Arc<ParsedMapContext> {
     let mut files = vec![
         ("war3map.w3e", fixtures::terrain_bytes(2, 1)),
         ("war3map.wpm", fixtures::pathing_bytes(4, 2)),
