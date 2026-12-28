@@ -1777,30 +1777,22 @@ fn timed_controller_armed_zero_refuses_before_guard_or_captain_mutation() {
             .acquire,
         0.
     );
-    let units = h
-        .executed_units()
-        .map(|(id, r)| (id, r.clone()))
-        .collect::<Vec<_>>();
     let clock = format!("{:?}", h.test_native_clock_state());
     let guard = format!("{:?}", h.guard_state().unwrap().get(unit));
     let members = h.fixture_captain_members(4, false).to_vec();
-    let error = h
-        .native(
+    // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) performs no weapon-acquire check.
+    assert_eq!(
+        h.native(
             "SetUnitFacingTimed",
             &[Value::Handle(unit), Value::Real(135.), Value::Real(1.)],
         )
-        .unwrap_err();
-    assert!(error.contains("qualified stationary unit"), "{error}");
-    assert_eq!(
-        h.executed_units()
-            .map(|(id, r)| (id, r.clone()))
-            .collect::<Vec<_>>(),
-        units
+        .unwrap(),
+        Value::Null
     );
+    assert!(h.require_no_static_heading(unit, "probe").is_err());
     assert_eq!(format!("{:?}", h.test_native_clock_state()), clock);
     assert_eq!(format!("{:?}", h.guard_state().unwrap().get(unit)), guard);
     assert_eq!(h.fixture_captain_members(4, false), members);
-    assert!(h.require_no_static_heading(unit, "probe").is_ok());
     assert!(h.take_fired_event().is_none());
     assert!(h.add_ai_defenders(4, 1, kind).unwrap());
     assert_eq!(h.fixture_captain_members(4, false), &[unit]);

@@ -3373,19 +3373,21 @@ fn counter_timed_controller_acquisition_and_activity_admission_preserves_state_o
             mode == 0 || mode == 4
         );
         let clock = format!("{:?}", objects.test_native_clock_state());
-        let error = session
+        // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) performs no unit-state
+        // refusals; mode 2 (moving order) skips storing a stale Target::Static.
+        session
             .call_function(
                 function,
                 &[Value::Handle(caster), Value::Real(135.), Value::Real(1.)],
             )
-            .expect_err(&format!("mode {mode}: timed facing unexpectedly admitted"))
-            .to_string();
-        assert!(
-            error.contains("qualified stationary unit"),
-            "mode {mode}: {error}"
-        );
+            .unwrap_or_else(|error| panic!("mode {mode}: timed facing refused: {error}"));
         let objects = session.host().unwrap().objects();
-        assert_eq!(objects.executed_unit(caster).unwrap(), &before);
+        if mode == 2 {
+            assert!(objects.require_no_static_heading(caster, "probe").is_ok());
+            assert_eq!(objects.executed_unit(caster).unwrap(), &before);
+        } else {
+            assert!(objects.require_no_static_heading(caster, "probe").is_err());
+        }
         assert_eq!(format!("{:?}", objects.test_native_clock_state()), clock);
         assert!(
             session
@@ -4157,20 +4159,16 @@ fn counter_armed_timed_preexisting_range_override_refuses_without_mutation() {
         .function_id("TimedFacing")
         .unwrap();
     let objects = session.host().unwrap().objects();
-    let before = objects.executed_unit(caster).unwrap().clone();
     let clock = format!("{:?}", objects.test_native_clock_state());
-    assert!(
-        session
-            .call_function(
-                function,
-                &[Value::Handle(caster), Value::Real(135.), Value::Real(3.)]
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("qualified stationary unit")
-    );
+    // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) performs no acquire-range check.
+    session
+        .call_function(
+            function,
+            &[Value::Handle(caster), Value::Real(135.), Value::Real(3.)],
+        )
+        .unwrap();
     let objects = session.host().unwrap().objects();
-    assert_eq!(objects.executed_unit(caster).unwrap(), &before);
+    assert!(objects.require_no_static_heading(caster, "probe").is_err());
     assert_eq!(format!("{:?}", objects.test_native_clock_state()), clock);
 }
 

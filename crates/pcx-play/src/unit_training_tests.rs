@@ -5219,13 +5219,17 @@ fn timed_controller_internal_ai_training_research_and_both_upgrade_modes_refuse_
             );
             let before = h.executed_unit(producer).unwrap().clone();
             let queue = h.unit_training_queue(producer).unwrap();
-            let error = h
-                .native(
+            // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) does not refuse
+            // active producers; the host skips installing a stale Target::Static while training.
+            assert_eq!(
+                h.native(
                     "SetUnitFacingTimed",
                     &[Value::Handle(producer), Value::Real(270.), Value::Real(1.)],
                 )
-                .unwrap_err();
-            assert!(error.contains("qualified stationary unit"), "{error}");
+                .unwrap(),
+                Value::Null
+            );
+            assert!(h.require_no_static_heading(producer, "probe").is_ok());
             assert_eq!(h.executed_unit(producer).unwrap(), &before);
             assert_eq!(h.unit_training_queue(producer).unwrap(), queue);
         }
