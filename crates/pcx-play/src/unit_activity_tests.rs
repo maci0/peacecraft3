@@ -2882,3 +2882,53 @@ fn untracked_sessions_cost_no_owner() {
     tick(&mut vm, 1.);
     assert!(crate::spatial_pool::live_pool(&vm.host().inner).is_none());
 }
+
+#[test]
+fn deferred_route_start_probe_uses_route_work_not_physics_step_budget() {
+    let mut h = host(4);
+    let Value::Handle(a) = position_create(&mut h, 16., 16.).unwrap() else {
+        panic!("unit");
+    };
+    let goal = [80., 80.];
+    let heading_rules = crate::unit_activity::heading::Rules {
+        period: 0.03,
+        window: 0.25,
+        tolerance: 0.03125,
+        half_turn: 6.,
+        full_turn: 12.,
+        waypoint_radius_cells: 0.5,
+        replan_cooldown_ticks: 10,
+        block_wait_dist_sq: 144.0,
+        block_wait_solo_ticks: 2,
+        block_wait_crowd_base_ticks: 7,
+        block_wait_crowd_span: 2,
+        astar_cardinal_cost: 15,
+        astar_diagonal_cost: 21,
+        astar_heuristic_scale: 15,
+        visual: None,
+        profile: None,
+        timed: None,
+    };
+    // route_work=4 forces PartialBudget well below the diagonal path cost.
+    let (saw_blocked, path) =
+        h.test_probe_route_start_blocked(a, [16., 16.], goal, 0.0, &heading_rules, 4);
+    assert_eq!(saw_blocked, Some(false));
+    assert_eq!(path, vec![goal]);
+
+    // Passing step_work=0 leaves the deferred check pending.
+    let (deferred_flag, deferred_path) =
+        h.test_probe_route_start_blocked(a, [16., 16.], goal, 0.0, &heading_rules, 0);
+    assert_eq!(deferred_flag, None);
+    assert_eq!(deferred_path, vec![goal]);
+
+    // With sufficient route_work and a blocked cell along the diagonal, the probe detours.
+    h.test_set_route_work(4096);
+    position_create(&mut h, 48., 48.).unwrap();
+    let (blocked_flag, detour) =
+        h.test_probe_route_start_blocked(a, [16., 16.], goal, 0.0, &heading_rules, 4);
+    assert_eq!(blocked_flag, Some(true));
+    assert!(
+        detour.len() > 1,
+        "expected multi-waypoint detour: {detour:?}"
+    );
+}

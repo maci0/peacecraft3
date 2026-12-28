@@ -943,6 +943,82 @@ impl ObjectHost {
         }
     }
 
+    /// Run the deferred route-start A* check once when the order-time straight-segment
+    /// shortcut bypassed `[pathfinder+0xcd]`. Uses `activity.route_work` (matching
+    /// `unit_activity_host.rs` order-time searches) so one long open-map route cannot
+    /// drain the shared physics step budget (`step_work`).
+    fn probe_route_start_blocked(
+        &self,
+        unit: HandleId,
+        from: [f32; 2],
+        next_motion: &mut Motion,
+        radius: f32,
+        rules: &heading::Rules,
+        step_work: usize,
+    ) {
+        if step_work == 0 {
+            return;
+        }
+        let Some(placement) = self.unit_placement.as_ref() else {
+            return;
+        };
+        let mut search_work = self
+            .unit_activity
+            .as_ref()
+            .map_or(step_work, |state| state.route_work);
+        let astar_costs = Some(crate::unit_placement::AstarCosts {
+            cardinal: rules.astar_cardinal_cost,
+            diagonal: rules.astar_diagonal_cost,
+            scale: rules.astar_heuristic_scale,
+        });
+        match placement.route_search_with_blocked(
+            unit,
+            from,
+            next_motion.goal,
+            radius,
+            0.0,
+            astar_costs,
+            &mut search_work,
+        ) {
+            Ok((crate::unit_placement::RouteOutcome::Reached(path), saw_blocked))
+                if saw_blocked && path.len() > 1 =>
+            {
+                next_motion.path = path;
+                next_motion.saw_blocked = Some(true);
+            }
+            Ok(_) | Err(_) => {
+                next_motion.saw_blocked = Some(false);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_probe_route_start_blocked(
+        &self,
+        unit: HandleId,
+        from: [f32; 2],
+        goal: [f32; 2],
+        radius: f32,
+        rules: &heading::Rules,
+        step_work: usize,
+    ) -> (Option<bool>, Vec<[f32; 2]>) {
+        let mut motion = Motion {
+            goal,
+            reach: 0.0,
+            path: vec![goal],
+            budget_partial: false,
+            saw_blocked: None,
+            wait_ticks: 0,
+            next: 0,
+            base: from,
+            prefix: 0.,
+            last_distance: 0.,
+            started: 0.,
+        };
+        self.probe_route_start_blocked(unit, from, &mut motion, radius, rules, step_work);
+        (motion.saw_blocked, motion.path)
+    }
+
     pub(crate) fn begin_native_physics(
         &mut self,
         at: Point,
@@ -1133,43 +1209,19 @@ impl ObjectHost {
                         && next_motion.reach == 0.0
                         && next_motion.path.len() == 1
                         && !record.activity.as_ref().is_some_and(|a| a.pathing_off)
-                        && let Some(placement) = self.unit_placement.as_ref()
                         && *work > 0
                     {
                         let radius = record
                             .collision_radius
                             .map_err(|e| self.heading_error(e.to_string()))?;
-                        let mut search_work = *work;
-                        let astar_costs = Some(crate::unit_placement::AstarCosts {
-                            cardinal: rules.astar_cardinal_cost,
-                            diagonal: rules.astar_diagonal_cost,
-                            scale: rules.astar_heuristic_scale,
-                        });
-                        match placement.route_search_with_blocked(
+                        self.probe_route_start_blocked(
                             unit,
                             from,
-                            next_motion.goal,
+                            &mut next_motion,
                             radius,
-                            0.0,
-                            astar_costs,
-                            &mut search_work,
-                        ) {
-                            Ok((
-                                crate::unit_placement::RouteOutcome::Reached(path),
-                                saw_blocked,
-                            )) if saw_blocked && path.len() > 1 => {
-                                *work = search_work;
-                                next_motion.path = path;
-                                next_motion.saw_blocked = Some(true);
-                            }
-                            Ok(_) => {
-                                *work = search_work;
-                                next_motion.saw_blocked = Some(false);
-                            }
-                            Err(_) => {
-                                next_motion.saw_blocked = Some(false);
-                            }
-                        }
+                            rules,
+                            *work,
+                        );
                     }
                     // Native `0x8a6e39..0x8a6e56` starts at `wp1` (`path.len - 2`) when
                     // `0x8bd560` hit any blocked cell (`[pathfinder+0xcd] != 0`, set by
