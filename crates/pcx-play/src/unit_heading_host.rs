@@ -284,110 +284,35 @@ impl ObjectHost {
             return Ok(heading);
         };
         let activity = record.activity.as_ref().expect("timed activity");
-        let mut reasons = Vec::new();
-        if let Some(weapon) = record.combat.as_ref().and_then(|c| c.weapon) {
-            if record.acquire_range.is_some() {
-                reasons.push("acquire_range_override");
-            }
-            if !weapon.acquire.is_finite() || weapon.acquire <= 0.0 {
-                reasons.push("invalid_weapon_acquire");
-            }
-            if !weapon.range.is_finite() || weapon.range <= 0.0 {
-                reasons.push("invalid_weapon_range");
-            }
-        }
-        // shortcut: acquire overrides, moving requests and paused relations require further qualification.
-        if !record.shown {
-            reasons.push("hidden");
-        }
-        if !activity.movable() {
-            reasons.push("immovable");
-        }
         let current_order = self.current_unit_order(unit)?;
-        let attack_move = record
-            .combat
-            .as_ref()
-            .is_some_and(|c| c.attack_destination.is_some())
-            && self.is_attack_order(current_order);
-        let moving_only = activity.motion.is_some()
-            && current_order != 0
-            && (Some(current_order) == self.activity_movement_order() || attack_move);
-        if current_order != 0 && !moving_only {
-            reasons.push("nonzero_current_order");
-        }
-        if self.campaign_ai.captain_member_role(unit).is_some() {
-            reasons.push("captain_member");
-        }
-        if self.harvest_owns_unit(unit) {
-            reasons.push("harvest_owner");
-        }
-        if self.curse_has_form_relation(unit) {
-            reasons.push("curse_form_relation");
-        }
-        if record.morph.is_some() {
-            reasons.push("morph_active");
-        }
-        if record.construction.is_some() {
-            reasons.push("construction_active");
-        }
-        if record.paused_since.is_some() {
-            reasons.push("paused");
-        }
-        if let Some(combat) = record.combat.as_ref() {
-            if combat.dead {
-                reasons.push("dead");
-            }
-            if combat.target.is_some() {
-                reasons.push("combat_target");
-            }
-            if combat.attack_destination.is_some() && !moving_only {
-                reasons.push("attack_destination");
-            }
-            if combat.ground_target.is_some() {
-                reasons.push("ground_target");
-            }
-            if combat.swing.is_some() {
-                reasons.push("combat_swing");
-            }
-        }
-        // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) does not refuse
-        // held units; Target::Static runs the stationary heading branch in
-        // begin_native_physics without clearing activity.held.
-        if activity.motion.is_some() && !moving_only {
-            reasons.push("moving");
-        }
-        if activity.turn.is_some() {
-            reasons.push("turning");
-        }
-        if activity.follow.is_some() {
-            reasons.push("following");
-        }
-        if activity.patrol.is_some() {
-            reasons.push("patrolling");
-        }
-        if record.admitted_order.is_some_and(|(_, active)| active) {
-            reasons.push("admitted_order_active");
-        }
-        if !self.queued_orders(unit).is_empty() {
-            reasons.push("queued_orders");
-        }
-        if self.producer_has_training(unit) {
-            reasons.push("active_training");
-        }
-        if self.autocast_has_curse_phase(unit) {
-            reasons.push("autocast_curse_phase");
-        }
-        if !reasons.is_empty() {
-            return Err(self.heading_error(timed_facing_refusal_message(
-                unit,
-                record.definition.rawcode,
-                &reasons,
-            )));
-        }
-        // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) accepts moving units without
-        // refusing; movement steering (0x8b00a3 / walking_advance) owns the heading target slot
-        // on subsequent physics ticks, so skip storing a stale Target::Static on a moving unit.
-        if moving_only {
+        // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) performs zero
+        // unit-state refusals (no acquire-range, weapon, hidden, movable, paused, dead,
+        // order, combat, captain, harvest, morph, construction, or training checks): it
+        // computes `delta / duration` and installs a facing task on `[unit+0x26c]`.
+        // Skip storing a stale Target::Static only when another host subsystem currently
+        // owns the heading slot or would trip `begin_native_physics` /
+        // `require_no_static_heading` (e.g. moving, turning, active order, combat,
+        // harvest, morph, construction, training, or curse relation).
+        let active_owner = activity.motion.is_some()
+            || activity.turn.is_some()
+            || activity.follow.is_some()
+            || activity.patrol.is_some()
+            || current_order != 0
+            || self.harvest_owns_unit(unit)
+            || self.curse_has_form_relation(unit)
+            || record.morph.is_some()
+            || record.construction.is_some()
+            || record.admitted_order.is_some_and(|(_, active)| active)
+            || !self.queued_orders(unit).is_empty()
+            || self.producer_has_training(unit)
+            || self.autocast_has_curse_phase(unit)
+            || record.combat.as_ref().is_some_and(|combat| {
+                combat.target.is_some()
+                    || combat.attack_destination.is_some()
+                    || combat.ground_target.is_some()
+                    || combat.swing.is_some()
+            });
+        if active_owner {
             return Ok(heading);
         }
         heading.target = Some(Target::Static(target));
@@ -1754,6 +1679,7 @@ impl ObjectHost {
     }
 }
 
+#[cfg(test)]
 fn timed_facing_refusal_message(unit: HandleId, rawcode: [u8; 4], reasons: &[&str]) -> String {
     let rawcode = String::from_utf8_lossy(&rawcode);
     format!(

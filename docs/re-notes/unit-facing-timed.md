@@ -489,15 +489,22 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   not refuse moving units or nonzero current orders; `0x800140` writes the
   static target point (`pos + (cos(angle), sin(angle)) * 0.01f`) into the
   heading target slot that movement steering (`0x8b00a3`) overwrites on the
-  next physics tick. `prepare_native_timed_facing` therefore accepts pure
-  moving-order units (`activity.motion.is_some()` and `current_order == move`)
-  and attack-move units (`attack_destination.is_some()` and `is_attack_order`)
-  without installing a stale `Target::Static` (unblocks `Human09 [counter]`
-  `t=498/512` `hkni` and `Human04` `t=1390` `hfoo`). It likewise does not refuse
-  held units (`activity.held`),
-  so `prepare_native_timed_facing` installs `Target::Static` and runs the
-  stationary heading branch without clearing `activity.held` (unblocks
-  `Human01` `t=636` `hfoo`).
+  next physics tick. A full audit of `0x4ab450..0x4ab594 -> 0x800140` confirms
+  it performs zero unit-state refusals: no acquire-range override or weapon
+  validation (`Human04` `t=1594` `Hjai`), no hidden/movable/paused/dead check,
+  and no order/combat/captain/harvest/morph/construction/training/curse check.
+  `0x800140` resolves the unit via `0x4707f0`, checks global `[0x115e9ec]`,
+  allocates a facing task (`0x7fc930`), computes a synthetic point at distance
+  `[0x10db058]` along `(cos(angle), sin(angle))`, configures it via
+  `0x8adbf0`/`0x8ad880`/`0x8a9490`/`0x8add40`/`0x8abd40`, and installs it on
+  `[unit+0x26c]` (`vtable[0x14]`). `prepare_native_timed_facing` therefore
+  removes all artificial refusal errors, installs `Target::Static` on idle/held/
+  acquire-override/hidden/immovable/paused/dead/captain units (unblocking
+  `Human01` `t=636` `hfoo` and `Human04` `t=1594` `Hjai`), and skips storing a
+  stale `Target::Static` when another active host subsystem owns the heading
+  slot (`motion`, `turn`, `follow`, `patrol`, nonzero order, combat, harvest,
+  morph, construction, training, or curse relation; unblocking `Human09
+  [counter]` `t=498/512` `hkni` and `Human04` `t=1390` `hfoo`).
 - Pre-step waypoint advance and non-snapping arrival (`0x8b0022` -> `0x8a5760`
   -> `0x8a57e0`, native-code on 1.29.2.9231): before `0x8b00a3` computes the
   steering angle and runs `0x8b0b90`/`0x8b01c0`, `0x8a57e0` converts `pos` and
