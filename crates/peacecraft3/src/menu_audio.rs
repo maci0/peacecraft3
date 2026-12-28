@@ -14,6 +14,17 @@ pub(crate) struct SourceAudioUpdate;
 #[derive(Resource, Default)]
 pub(crate) struct PendingMenuClick(pub(crate) bool);
 
+#[cfg(not(target_arch = "wasm32"))]
+/// Native audio fade timer period (`Warcraft III.exe` 1.29.2.9231 `0x5dbe60..0x5dbe83`:
+/// `0x3dcccccd = 0.1f s`).
+const MUSIC_FADE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+#[cfg(not(target_arch = "wasm32"))]
+/// Native `PlayMusic` fade-out step on the `0..127` stream volume scale
+/// (`0x5d91e2..0x5d91f6`, `0x5bf930`). `fade_in_step` is `127` (one tick).
+const MUSIC_FADE_OUT_STEP: i32 = 10;
+#[cfg(not(target_arch = "wasm32"))]
+const MUSIC_VOLUME_MAX: i32 = 127;
+
 pub fn install(app: &mut App) {
     app.init_resource::<PendingMenuClick>();
     #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +47,7 @@ pub fn install(app: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     app.add_systems(
         Update,
-        pause_for_movie
+        (pause_for_movie, fade_menu_music_out)
             .after(peacecraft3::campaign_camera::CampaignCameraSet)
             .before(apply_user_volume)
             .after(crate::intro::IntroUpdate)
@@ -220,6 +231,50 @@ struct ClickSound;
 #[derive(Component)]
 pub(crate) struct MenuMusic;
 
+/// Fade-out state for `StopMusic(fadeOut=1)` on an empty `GlueMusic` key, matching
+/// `Warcraft III.exe` 1.29.2.9231 `0x586240..0x586310` -> `0x5bf930` / `0x5dbe60`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Component, Debug, PartialEq)]
+pub(crate) struct MenuMusicFadeOut {
+    volume: i32,
+    elapsed: std::time::Duration,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MenuMusicFadeOut {
+    fn from_authored(authored: f32) -> Self {
+        Self {
+            volume: (authored.clamp(0.0, 1.0) * MUSIC_VOLUME_MAX as f32).round() as i32,
+            elapsed: std::time::Duration::ZERO,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fade_menu_music_out(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut fading: Query<(Entity, &mut MenuMusicFadeOut, &mut AuthoredVolume), With<MenuMusic>>,
+) {
+    let dt = time.delta();
+    if dt.is_zero() {
+        return;
+    }
+    for (entity, mut fade, mut authored) in &mut fading {
+        fade.elapsed = fade.elapsed.saturating_add(dt);
+        while fade.elapsed >= MUSIC_FADE_TICK {
+            fade.elapsed -= MUSIC_FADE_TICK;
+            if fade.volume >= MUSIC_FADE_OUT_STEP {
+                fade.volume -= MUSIC_FADE_OUT_STEP;
+                authored.0 = fade.volume as f32 / MUSIC_VOLUME_MAX as f32;
+            } else {
+                commands.entity(entity).despawn();
+                break;
+            }
+        }
+    }
+}
+
 /// One campaign music track on the user's music volume. It keeps playing under the
 /// campaign camera, unlike [`MenuMusic`].
 #[derive(Component)]
@@ -270,13 +325,19 @@ fn sync_menu_music(
 }
 
 /// Edition-to-skin-key translation is recreation glue; the member path is source data.
+/// Returns `Ok(None)` when `GlueMusic_V*` is explicitly authored empty (`StopMusic(fadeOut=1)`
+/// in `Warcraft III.exe` 1.29.2.9231 `0x586240..0x586310`).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn music_path(
+pub(crate) fn music_selection(
     skin: &crate::menu_skin::SkinTable,
     expansion: bool,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let key = format!("GlueMusic_V{}", u32::from(expansion));
-    let path = skin.unique_file(&key).map_err(|e| e.to_string())?.file;
+    let path = match skin.unique_file(&key) {
+        Ok(binding) => binding.file,
+        Err(crate::menu_skin::SkinError::EmptyValue { .. }) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
     let mut entries = path.split(';');
     let first = entries
         .next()
@@ -288,7 +349,20 @@ pub(crate) fn music_path(
         ));
     }
     // Repeating one authored file is equivalent to the existing menu loop.
-    Ok(first.to_owned())
+    Ok(Some(first.to_owned()))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn music_path(
+    skin: &crate::menu_skin::SkinTable,
+    expansion: bool,
+) -> Result<String, String> {
+    music_selection(skin, expansion)?.ok_or_else(|| {
+        format!(
+            "GlueMusic_V{}: empty or unsupported music entry",
+            u32::from(expansion)
+        )
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -304,6 +378,19 @@ fn member(set: &mut pcx_mpq::MpqSet, path: &str, limit: usize) -> Result<Vec<u8>
 type MenuVoice = Or<(With<MenuMusic>, With<ClickSound>)>;
 
 #[cfg(not(target_arch = "wasm32"))]
+type MenuVoiceQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Has<MenuMusic>,
+        Option<&'static AuthoredVolume>,
+        Has<MenuMusicFadeOut>,
+    ),
+    MenuVoice,
+>;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct NativeAudio<'w, 's> {
     assets: ResMut<'w, Assets<AudioSource>>,
@@ -314,7 +401,7 @@ pub(crate) struct NativeAudio<'w, 's> {
     intro: Res<'w, crate::intro::Intro>,
     epoch: Option<ResMut<'w, crate::regular_music_epoch::Epoch>>,
     chapters: Option<Res<'w, crate::native_campaign::Chapters>>,
-    voices: Query<'w, 's, Entity, MenuVoice>,
+    voices: MenuVoiceQuery<'w, 's>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -417,7 +504,7 @@ pub(crate) fn load(
     };
     enum MusicCandidate {
         Selected(crate::menu_skin::SkinTable),
-        Legacy(AudioSource),
+        Legacy(Option<AudioSource>),
     }
     let music = (|| {
         let skin = read(crate::mainmenu::SKIN_TABLE, 8 * 1024 * 1024)?;
@@ -428,10 +515,12 @@ pub(crate) fn load(
         if qualified.is_some() {
             return Ok::<_, String>(MusicCandidate::Selected(skin));
         }
-        let path = music_path(&skin, expansion)?;
-        Ok(MusicCandidate::Legacy(AudioSource {
+        let Some(path) = music_selection(&skin, expansion)? else {
+            return Ok(MusicCandidate::Legacy(None));
+        };
+        Ok(MusicCandidate::Legacy(Some(AudioSource {
             bytes: read(&path, 64 * 1024 * 1024)?.into(),
-        }))
+        })))
     })();
     let click = (|| {
         let script = read(r"Scripts\Blizzard.j", 2 * 1024 * 1024)?;
@@ -463,13 +552,49 @@ pub(crate) fn load(
             return;
         }
     };
+    let store_click = |sounds: &mut MenuSounds,
+                       assets: &mut Assets<AudioSource>,
+                       click: Option<(Vec<u8>, f32, bool)>| {
+        sounds.click = click.map(|(bytes, volume, no_duplicates)| {
+            sounds.click_volume = volume;
+            sounds.no_duplicates = no_duplicates;
+            assets.add(AudioSource {
+                bytes: bytes.into(),
+            })
+        });
+    };
+    if matches!(music, MusicCandidate::Legacy(None)) {
+        if let Err(error) =
+            crate::menu_settings::activate_source_audio(&mut nav, &mut settings, seed, &launcher)
+        {
+            nav.notice = format!("Selected menu music unavailable: {error}");
+            warn!("{}", nav.notice);
+            return;
+        }
+        for (voice, is_music, authored, already_fading) in &voices {
+            if is_music {
+                if !already_fading {
+                    let base = authored.map_or(1.0, |v| v.0);
+                    commands
+                        .entity(voice)
+                        .insert(MenuMusicFadeOut::from_authored(base));
+                }
+            } else {
+                commands.entity(voice).despawn();
+            }
+        }
+        sounds.music_origin = None;
+        store_click(&mut sounds, &mut assets, click);
+        return;
+    }
     let publish = |music: AudioSource, looping: bool| -> Result<Entity, String> {
         if looping && qualified.is_some() && loop_assets.is_none() {
             return Err("menu loop backend assets are unavailable".into());
         }
         crate::menu_settings::activate_source_audio(&mut nav, &mut settings, seed, &launcher)?;
         // Prepared music, explicit click capability and settings publish together.
-        for voice in &voices {
+        // Replacing a track stops the previous one immediately (0x5d8d4c StopMusic(0)).
+        for (voice, _, _, _) in &voices {
             commands.entity(voice).despawn();
         }
         let playback = (if qualified.is_some() {
@@ -509,17 +634,12 @@ pub(crate) fn load(
                 ))
                 .id()
         };
-        sounds.click = click.map(|(bytes, volume, no_duplicates)| {
-            sounds.click_volume = volume;
-            sounds.no_duplicates = no_duplicates;
-            assets.add(AudioSource {
-                bytes: bytes.into(),
-            })
-        });
+        store_click(&mut sounds, &mut assets, click);
         Ok(entity)
     };
     let result = match music {
-        MusicCandidate::Legacy(source) => publish(source, true).map(|_| ()),
+        MusicCandidate::Legacy(Some(source)) => publish(source, true).map(|_| ()),
+        MusicCandidate::Legacy(None) => unreachable!("handled before publish"),
         MusicCandidate::Selected(skin) => {
             let (reader, edition) = qualified.as_ref().unwrap();
             let mut receipt = None;
@@ -1017,6 +1137,77 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn empty_glue_music_key_selects_fade_out_without_breaking_music_path() {
+        let empty = crate::menu_skin::SkinTable::parse("[Default]\nGlueMusic_V0=\n").unwrap();
+        assert_eq!(music_selection(&empty, false).unwrap(), None);
+        assert!(music_path(&empty, false).is_err());
+        let valid =
+            crate::menu_skin::SkinTable::parse("[Default]\nGlueMusic_V0=base.mp3\n").unwrap();
+        assert_eq!(
+            music_selection(&valid, false).unwrap().as_deref(),
+            Some("base.mp3")
+        );
+        for text in [
+            "[Default]\nGlueMusic_V0=a,b\n",
+            "[Default]\nGlueMusic_V0=a;b\n",
+            "[Default]\nGlueMusic_V0=a\nGlueMusic_V0=b\n",
+            "[Default]\nGlueMusic_V1=only-expansion.mp3\n",
+        ] {
+            assert!(
+                music_selection(&crate::menu_skin::SkinTable::parse(text).unwrap(), false).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn glue_music_fade_out_steps_10_per_100ms_and_despawns_on_tick_13() {
+        let mut world = World::new();
+        let mut time = Time::<()>::default();
+        world.insert_resource(time);
+        let mut settings = crate::menu_settings::Backend::default();
+        settings.audio.music_gain = 0.5;
+        world.insert_resource(settings);
+        let entity = world
+            .spawn((
+                MenuMusic,
+                AuthoredVolume(1.0),
+                MenuMusicFadeOut::from_authored(1.0),
+                PlaybackSettings::LOOP,
+            ))
+            .id();
+        let mut step = |world: &mut World, millis: u64| {
+            time.advance_by(std::time::Duration::from_millis(millis));
+            world.insert_resource(time);
+            world.run_system_once(fade_menu_music_out).unwrap();
+            world.run_system_once(apply_user_volume).unwrap();
+        };
+        // Sub-tick deltas accumulate without stepping early.
+        step(&mut world, 40);
+        step(&mut world, 40);
+        assert_eq!(world.get::<MenuMusicFadeOut>(entity).unwrap().volume, 127);
+        // Tick 1 crosses 100ms (127 -> 117), leaving 20ms carry.
+        step(&mut world, 40);
+        assert_eq!(world.get::<MenuMusicFadeOut>(entity).unwrap().volume, 117);
+        assert_eq!(
+            world.get::<PlaybackSettings>(entity).unwrap().volume,
+            bevy::audio::Volume::Linear((117.0 / 127.0) * 0.5)
+        );
+        // Ticks 2..=12 step 117 -> 7 (including a multi-tick delta of 200ms).
+        step(&mut world, 200);
+        assert_eq!(world.get::<MenuMusicFadeOut>(entity).unwrap().volume, 97);
+        for expected in [87, 77, 67, 57, 47, 37, 27, 17, 7] {
+            step(&mut world, 100);
+            assert_eq!(
+                world.get::<MenuMusicFadeOut>(entity).unwrap().volume,
+                expected
+            );
+        }
+        // Tick 13 sees 7 < 10 and despawns (StopStream).
+        step(&mut world, 100);
+        assert!(world.get_entity(entity).is_err());
     }
 }
 
