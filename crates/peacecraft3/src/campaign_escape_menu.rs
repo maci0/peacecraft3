@@ -102,6 +102,8 @@ struct Source {
 #[derive(Component)]
 pub(crate) struct EscapeRoot;
 #[derive(Component)]
+pub(crate) struct EscapePanelRoot;
+#[derive(Component)]
 struct EscapeButton {
     frame: String,
     key: Option<char>,
@@ -177,6 +179,8 @@ struct KeyboardInputs<'w, 's> {
     actions: Res<'w, crate::button_actions::ButtonActions>,
     options_buttons:
         Query<'w, 's, &'static crate::glue_menu::GlueButton, Without<InteractionDisabled>>,
+    popups: Query<'w, 's, (), With<crate::launch_gui::ResolutionPopup>>,
+    backend: Option<Res<'w, crate::menu_settings::Backend>>,
     route: Option<ResMut<'w, crate::campaign_in_game_options::InGameOptionsRoute>>,
     nav: Option<ResMut<'w, crate::menu_screens::Navigation>>,
     presentation: Option<Res<'w, peacecraft3::campaign_presentation::CampaignPresentation>>,
@@ -194,6 +198,18 @@ fn keyboard(
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
+        // Defer Escape to menu_navigation_keys while an Options popup or
+        // resolution confirmation is active above in-game Options.
+        if keys_in.route.as_deref().is_some_and(|r| r.is_open())
+            && (!keys_in.popups.is_empty()
+                || keys_in
+                    .backend
+                    .as_deref()
+                    .is_some_and(|b| b.applying_resolution()))
+        {
+            events.clear();
+            return;
+        }
         keys.clear_just_pressed(KeyCode::Escape);
         // In-game Options is open *above* the escape panels while the live
         // campaign keeps `menu_open`. `menu_navigation_keys` is gated on
@@ -270,12 +286,13 @@ fn keyboard(
     }
 }
 fn enabled(frame: &str) -> bool {
-    // Escape controls that dispatch in `act`. `OptionsButton` stays disabled:
-    // its route reaches the front-end Options screen, which is hidden while a
-    // campaign plays, and the in-game `EscMenuOptionsPanel` is not rendered.
+    // Escape controls that dispatch in `act`. `OptionsButton` reuses the
+    // existing `OptionsMenu` panels over the dimmed campaign scene via
+    // `InGameOptionsRoute`; `EscMenuOptionsPanel.fdf` (TFT-only) is deferred.
     matches!(
         frame,
         "ReturnButton"
+            | "OptionsButton"
             | "EndGameButton"
             | "PreviousButton"
             | "QuitButton"
@@ -315,8 +332,8 @@ fn act(
         "ReturnButton" => inputs.view.set_menu_open(false),
         "OptionsButton" => {
             // Admitted-session witness; keep CampaignCamera menu open (pause)
-            // while Options route is active. The escape root stays mounted so
-            // Back/Escape-close can unwind; this slice does not add OK/Cancel.
+            // while Options route is active. The escape root stays mounted
+            // (hidden under the Options panel) so OK/Cancel/Escape unwind.
             let Some(witness) = inputs.session.session_witness() else {
                 return;
             };
@@ -700,6 +717,7 @@ fn project(
     mut fonts: ResMut<Assets<Font>>,
     mut images: ResMut<glue_menu::GlueImages>,
     launcher: Option<Res<crate::launch_gui::Launcher>>,
+    mut panel_roots: Query<&mut Visibility, With<EscapePanelRoot>>,
 ) {
     let witness = inputs.session.session_witness();
     let same = match (&witness, &state.witness) {
@@ -708,6 +726,9 @@ fn project(
         _ => false,
     };
     if !same {
+        if let (Some(route), Some(nav)) = (inputs.route.as_deref_mut(), inputs.nav.as_deref_mut()) {
+            crate::campaign_in_game_options::reset_stale(route, nav);
+        }
         if let Some(root) = state.root.take() {
             commands.entity(root).try_despawn();
         }
@@ -768,6 +789,9 @@ fn project(
         }
     }
     if !inputs.view.menu_open() {
+        if let (Some(route), Some(nav)) = (inputs.route.as_deref_mut(), inputs.nav.as_deref_mut()) {
+            crate::campaign_in_game_options::reset_stale(route, nav);
+        }
         if let Some(root) = state.root.take() {
             commands.entity(root).try_despawn();
         }
@@ -778,6 +802,17 @@ fn project(
         state.painted = None;
         state.pending = None;
         return;
+    }
+    let options_open = inputs.route.as_deref().is_some_and(|r| r.is_open());
+    let desired_panel_vis = if options_open {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut vis in &mut panel_roots {
+        if *vis != desired_panel_vis {
+            *vis = desired_panel_vis;
+        }
     }
     if state.painted == Some(state.page) {
         return;
@@ -832,6 +867,8 @@ fn project(
                 ..default()
             },
             EscapeRoot,
+            EscapePanelRoot,
+            desired_panel_vis,
             bevy::input_focus::tab_navigation::TabGroup::modal(),
             CampaignHud,
             GlobalZIndex(i32::MAX),
@@ -1188,10 +1225,7 @@ mod tests {
         assert_eq!(Page::Help.back(), Some(Page::Main));
         assert!(enabled("HelpButton"));
         assert!(enabled("HelpOKButton"));
-        assert!(
-            !enabled("OptionsButton"),
-            "no in-game options panel is rendered"
-        );
+        assert!(enabled("OptionsButton"));
     }
     #[test]
     fn tips_page_maps_to_tips_panel_and_backs_to_main() {
@@ -1625,14 +1659,12 @@ Frame "BACKDROP" "EscMenuBackdrop" {{
             );
         }
         assert!(app.world().resource::<CampaignCamera>().menu_open());
+        let nav = app.world().resource::<crate::menu_screens::Navigation>();
         assert_eq!(
-            app.world()
-                .resource::<crate::menu_screens::Navigation>()
-                .requested,
-            Some(crate::menu_screens::Screen::Options(
-                crate::menu_screens::Page::Unselected
-            ))
+            nav.screen,
+            crate::menu_screens::Screen::Options(crate::menu_screens::Page::Unselected)
         );
+        assert!(nav.requested.is_none());
         // Escape, then a click on the mounted Cancel frame, each cancel the
         // open in-game Options (draft := applied) and keep the escape menu
         // and its pause open.

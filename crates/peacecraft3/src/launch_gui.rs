@@ -327,8 +327,8 @@ pub(crate) fn app_with_plugins(
                     poll_asset_revision,
                     invalidate_on_asset_revision,
                     apply_menu_clicks.in_set(MenuActions),
-                    menu_navigation_keys.run_if(campaign_is_hidden),
-                    menu_arrow_and_enter_keys.run_if(campaign_is_hidden),
+                    menu_navigation_keys.run_if(menu_actions_allowed),
+                    menu_arrow_and_enter_keys.run_if(menu_actions_allowed),
                 )
                     .chain(),
                 (
@@ -441,9 +441,15 @@ pub(crate) fn app_with_plugins(
     peacecraft3::campaign_presentation::install(&mut app);
     app.configure_sets(
         Update,
-        (LauncherInput, MenuActions)
+        LauncherInput
             .after(peacecraft3::campaign_presentation::CampaignPresentationSet)
             .run_if(campaign_is_hidden),
+    );
+    app.configure_sets(
+        Update,
+        MenuActions
+            .after(peacecraft3::campaign_presentation::CampaignPresentationSet)
+            .run_if(menu_actions_allowed),
     );
     // Scheduling granularity/work budgets are application policy, not original game rules.
     peacecraft3::campaign_runtime::install(
@@ -2283,7 +2289,9 @@ type MenuUiCameraFilter = (
 struct MenuUiCameraState<'w, 's> {
     commands: Commands<'w, 's>,
     campaign: Option<Res<'w, peacecraft3::campaign_camera::CampaignCamera>>,
-    menu_nodes: Query<'w, 's, &'static mut Node, With<MenuLayer>>,
+    route: Option<Res<'w, crate::campaign_in_game_options::InGameOptionsRoute>>,
+    menu_nodes:
+        Query<'w, 's, (Entity, &'static mut Node, Option<&'static GlobalZIndex>), With<MenuLayer>>,
     cameras:
         Query<'w, 's, (Entity, &'static mut Camera, Has<MenuColourCamera>), MenuUiCameraFilter>,
 }
@@ -2324,19 +2332,27 @@ fn show_menu_or_launcher(
     let MenuUiCameraState {
         mut commands,
         campaign,
+        route,
         mut menu_nodes,
         cameras: mut ui_cameras,
     } = ui;
     let playing = campaign.as_ref().is_some_and(|camera| camera.active());
+    let show_options =
+        crate::campaign_in_game_options::active(route.as_deref(), campaign.as_deref());
     // An inactive UI camera alone does not remove its nodes from picking.
-    for mut node in &mut menu_nodes {
-        let display = if playing {
+    for (entity, mut node, z) in &mut menu_nodes {
+        let display = if playing && !show_options {
             Display::None
         } else {
             Display::Grid
         };
         if node.display != display {
             node.display = display;
+        }
+        if show_options && z.map(|g| g.0) != Some(10) {
+            commands.entity(entity).insert(GlobalZIndex(10));
+        } else if !show_options && z.is_some() {
+            commands.entity(entity).remove::<GlobalZIndex>();
         }
     }
     // The original CFrame renderer has a centered 4:3 branch. Its main-menu
@@ -2390,13 +2406,13 @@ fn show_menu_or_launcher(
         }
     }
     // Without an active scene camera, UI must clear the previous screen itself.
-    let clear = if !menu.is_empty() && !cameras.is_empty() {
+    let clear = if show_options || (!menu.is_empty() && !cameras.is_empty()) {
         bevy::camera::ClearColorConfig::None
     } else {
         bevy::camera::ClearColorConfig::Custom(BG_APP)
     };
     for (entity, mut camera, working) in &mut ui_cameras {
-        camera.is_active = !playing;
+        camera.is_active = !playing || show_options;
         if !menu.is_empty() && !working {
             commands.entity(entity).insert(MenuColourCamera);
         } else if menu.is_empty() && working {
@@ -2439,6 +2455,14 @@ pub(crate) fn campaign_is_hidden(
     camera: Option<Res<peacecraft3::campaign_camera::CampaignCamera>>,
 ) -> bool {
     !camera.as_ref().is_some_and(|camera| camera.active())
+}
+
+pub(crate) fn menu_actions_allowed(
+    camera: Option<Res<peacecraft3::campaign_camera::CampaignCamera>>,
+    route: Option<Res<crate::campaign_in_game_options::InGameOptionsRoute>>,
+) -> bool {
+    !camera.as_deref().is_some_and(|c| c.active())
+        || crate::campaign_in_game_options::active(route.as_deref(), camera.as_deref())
 }
 
 /// The imported menu's frame and text sources.
@@ -4218,6 +4242,15 @@ pub(crate) struct MenuClickQueries<'w, 's> {
     popups: Query<'w, 's, Entity, With<ResolutionPopup>>,
     roots: Query<'w, 's, Entity, With<ControlRoot>>,
     cache: Res<'w, MenuArtCache>,
+    route: Option<ResMut<'w, crate::campaign_in_game_options::InGameOptionsRoute>>,
+    session: Option<
+        Res<
+            'w,
+            peacecraft3::map_script_session::MapScriptSession<
+                pcx_play::map_startup_host::MapStartupHost,
+            >,
+        >,
+    >,
     #[cfg(target_arch = "wasm32")]
     diagnostic: Option<ResMut<'w, MenuActionSnapshot>>,
     _main_thread: bevy::ecs::system::NonSendMarker,
@@ -4262,10 +4295,13 @@ pub(crate) fn apply_menu_clicks(
         popups,
         roots,
         cache,
+        mut route,
+        session,
         #[cfg(target_arch = "wasm32")]
             diagnostic: _,
         _main_thread: _,
     } = queries;
+    let in_game_options = route.as_deref().is_some_and(|r| r.is_open());
     for entity in &actions.entities {
         if backend.applying_resolution() {
             if q.get(*entity).is_ok_and(|(button, _)| {
@@ -4333,6 +4369,32 @@ pub(crate) fn apply_menu_clicks(
                 "Custom campaigns require The Frozen Throne game files and edition.".into();
             continue;
         }
+        if in_game_options {
+            if button.frame == crate::campaign_in_game_options::OPTIONS_CANCEL_BUTTON {
+                if let (Some(route), Some(witness)) = (
+                    route.as_deref_mut(),
+                    session.as_deref().and_then(|s| s.session_witness()),
+                ) {
+                    crate::campaign_in_game_options::route_cancel_options(
+                        route,
+                        &mut navigation,
+                        &witness,
+                    );
+                }
+                continue;
+            }
+            if matches!(
+                button.frame.as_str(),
+                "OptionsButton"
+                    | "SinglePlayerButton"
+                    | "MultiPlayerButton"
+                    | "LocalAreaNetworkButton"
+                    | "ExitButton"
+                    | "EditionButton"
+            ) {
+                continue;
+            }
+        }
         if navigation.action(&button.frame) {
             continue;
         }
@@ -4381,7 +4443,21 @@ pub(crate) fn apply_menu_clicks(
                         &launcher,
                     ) {
                         Ok(crate::menu_settings::ApplyOutcome::Complete) => {
-                            navigation.open(crate::menu_screens::Screen::Main)
+                            if in_game_options {
+                                if let (Some(route), Some(witness)) = (
+                                    route.as_deref_mut(),
+                                    session.as_deref().and_then(|s| s.session_witness()),
+                                ) {
+                                    crate::campaign_in_game_options::route_ok_options(
+                                        route,
+                                        &mut navigation,
+                                        &witness,
+                                        Ok(()),
+                                    );
+                                }
+                            } else {
+                                navigation.open(crate::menu_screens::Screen::Main)
+                            }
                         }
                         Ok(crate::menu_settings::ApplyOutcome::Pending) => {}
                         Err(error) => navigation.notice = error,
@@ -7045,5 +7121,26 @@ mod notice_scope_tests {
         assert!(should_clamp_spaced_text_width(None));
         assert!(should_clamp_spaced_text_width(Some(&nowrap)));
         assert!(!should_clamp_spaced_text_width(Some(&word_boundary)));
+    }
+
+    #[test]
+    fn menu_actions_allowed_only_when_hidden_or_in_game_options_open() {
+        let mut world = World::new();
+        assert!(world.run_system_once(menu_actions_allowed).unwrap());
+        world.insert_resource(
+            peacecraft3::campaign_camera::CampaignCamera::active_for_test(Entity::PLACEHOLDER),
+        );
+        world.insert_resource(crate::campaign_in_game_options::InGameOptionsRoute::default());
+        assert!(!world.run_system_once(menu_actions_allowed).unwrap());
+        // Open route without paused campaign menu_open stays blocked.
+        world
+            .resource_mut::<crate::campaign_in_game_options::InGameOptionsRoute>()
+            .state = crate::campaign_in_game_options::InGameRoute::Options;
+        assert!(!world.run_system_once(menu_actions_allowed).unwrap());
+        // Active + menu_open + route open allows Options interaction.
+        world
+            .resource_mut::<peacecraft3::campaign_camera::CampaignCamera>()
+            .set_menu_open(true);
+        assert!(world.run_system_once(menu_actions_allowed).unwrap());
     }
 }

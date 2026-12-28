@@ -25,8 +25,38 @@ use bevy::prelude::Resource;
 
 use crate::menu_screens::{Navigation, Page, Screen};
 
-/// Authored Options-menu cancel button.
+/// Authored Options-menu cancel and OK buttons.
 pub const OPTIONS_CANCEL_BUTTON: &str = "CancelButton";
+#[allow(dead_code)]
+pub const OPTIONS_OK_BUTTON: &str = "OKButton";
+
+/// True when the in-game Options modal is open over a live, paused campaign.
+pub fn active(
+    route: Option<&InGameOptionsRoute>,
+    campaign: Option<&peacecraft3::campaign_camera::CampaignCamera>,
+) -> bool {
+    campaign.is_some_and(|c| c.active() && c.menu_open()) && route.is_some_and(|r| r.is_open())
+}
+
+fn switch_immediate(nav: &mut Navigation, screen: Screen) {
+    nav.requested = None;
+    nav.transition_active = false;
+    nav.screen = screen;
+    nav.built = None;
+    nav.notice.clear();
+}
+
+/// Clears any open in-game Options route when the escape menu closes.
+pub fn reset_stale(route: &mut InGameOptionsRoute, nav: &mut Navigation) {
+    if !route.is_open() {
+        return;
+    }
+    nav.draft = nav.applied.clone();
+    nav.selected_offer = None;
+    route.state = InGameRoute::Escape;
+    route.session = None;
+    switch_immediate(nav, Screen::Main);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InGameRoute {
@@ -86,7 +116,7 @@ pub fn route_open_escape_options(
     nav.selected_offer = None;
     route.session = Some(witness.clone());
     route.state = InGameRoute::Options;
-    nav.open(Screen::Options(Page::Unselected));
+    switch_immediate(nav, Screen::Options(Page::Unselected));
     true
 }
 
@@ -104,7 +134,7 @@ fn close_to_escape(
     }
     route.state = InGameRoute::Escape;
     route.session = None;
-    nav.open(Screen::Main);
+    switch_immediate(nav, Screen::Main);
     true
 }
 
@@ -213,6 +243,8 @@ mod tests {
     fn ok_only_transitions_after_successful_caller_commit() {
         let (mut route, mut nav, w) = setup();
         route_open_escape_options(&mut route, &mut nav, &w);
+        assert_eq!(nav.screen, Screen::Options(Page::Unselected));
+        assert!(nav.requested.is_none());
         nav.draft.toggles.insert("TooltipsCheckBox".into(), false);
         // Failed commit: helper refuses; Options, draft, applied intact.
         assert!(!route_ok_options(
@@ -231,5 +263,20 @@ mod tests {
         assert!(route_ok_options(&mut route, &mut nav, &w, Ok(())));
         assert!(!nav.applied.toggles["TooltipsCheckBox"]);
         assert_eq!(route.state, InGameRoute::Escape);
+        assert_eq!(nav.screen, Screen::Main);
+        assert!(nav.requested.is_none());
+    }
+
+    #[test]
+    fn reset_stale_restores_draft_and_closes_route() {
+        let (mut route, mut nav, w) = setup();
+        route_open_escape_options(&mut route, &mut nav, &w);
+        nav.draft.toggles.insert("TooltipsCheckBox".into(), false);
+        reset_stale(&mut route, &mut nav);
+        assert!(!route.is_open());
+        assert_eq!(route.state, InGameRoute::Escape);
+        assert!(nav.draft.toggles["TooltipsCheckBox"]);
+        assert_eq!(nav.screen, Screen::Main);
+        assert!(nav.requested.is_none());
     }
 }

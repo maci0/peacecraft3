@@ -2103,6 +2103,7 @@ pub fn advance(
 
 pub fn follow_ui_viewport(
     menu: Query<(), With<crate::launch_gui::MenuLayer>>,
+    campaign: Option<Res<peacecraft3::campaign_camera::CampaignCamera>>,
     ui: Query<&Camera, (With<bevy::ui::IsDefaultUiCamera>, Without<PanelCamera>)>,
     mut panels: Query<&mut Camera, With<PanelCamera>>,
 ) {
@@ -2112,11 +2113,12 @@ pub fn follow_ui_viewport(
     let key = |v: &Option<bevy::camera::Viewport>| {
         v.as_ref().map(|v| (v.physical_position, v.physical_size))
     };
+    let playing = campaign.as_deref().is_some_and(|c| c.active());
     for mut camera in &mut panels {
         if key(&camera.viewport) != key(&ui.viewport) {
             camera.viewport = ui.viewport.clone();
         }
-        let active = !menu.is_empty() && ui.is_active;
+        let active = !menu.is_empty() && ui.is_active && !playing;
         if camera.is_active != active {
             camera.is_active = active;
         }
