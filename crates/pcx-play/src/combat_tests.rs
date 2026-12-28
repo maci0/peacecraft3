@@ -2712,7 +2712,15 @@ fn holy_tables_with(edits: &[(&str, &str)]) -> DefaultTables {
     holy_tables_profile(edits, false)
 }
 
+fn holy_tables_scout() -> DefaultTables {
+    holy_tables_full(&[], false, true)
+}
+
 fn holy_tables_profile(edits: &[(&str, &str)], mirror: bool) -> DefaultTables {
+    holy_tables_full(edits, mirror, false)
+}
+
+fn holy_tables_full(edits: &[(&str, &str)], mirror: bool, scout: bool) -> DefaultTables {
     let mut headers = vec![
         "alias",
         "code",
@@ -2746,7 +2754,7 @@ fn holy_tables_profile(edits: &[(&str, &str)], mirror: bool) -> DefaultTables {
         "Area3",
     ];
     let targs = "air,ground,organic,notself,invu,vuln,nonancient";
-    let mut rows: [Vec<&str>; 3] = [
+    let mut rows: Vec<Vec<&str>> = vec![
         vec![
             "AHhb", "AHhb", "3", "1", "0", "1", "200", "400", "600", "65", "65", "65", "5", "5",
             "5", "60", "60", "60", targs, targs, targs,
@@ -2780,6 +2788,13 @@ fn holy_tables_profile(edits: &[(&str, &str)], mirror: bool) -> DefaultTables {
             "11", "17",
         ],
     ];
+    if scout {
+        rows.push(vec![
+            "AEst", "AEst", "3", "1", "0", "1", "1", "1", "1", "11", "13", "15", "4.0", "6.0",
+            "8.0", "_", "_", "_", "_", "_", "_", "5.0", "7.0", "9.0", "u001", "u002", "u003", "12",
+            "12", "12",
+        ]);
+    }
     for &(column, value) in edits {
         let index = headers
             .iter()
@@ -2966,7 +2981,15 @@ fn holy_tables_profile(edits: &[(&str, &str)], mirror: bool) -> DefaultTables {
         ],
         &[(
             "Units\\HumanAbilityFunc.txt",
-            format!("{profile}\r\n[AHwe]\r\nOrder=gamma\r\nHotkey=W\r\n").as_bytes(),
+            format!(
+                "{profile}\r\n[AHwe]\r\nOrder=gamma\r\nHotkey=W\r\n{}",
+                if scout {
+                    "[AEst]\r\nOrder=delta\r\n"
+                } else {
+                    ""
+                }
+            )
+            .as_bytes(),
         )],
         pcx_objects::editor::EditorReadLimits {
             max_listed_paths: 4,

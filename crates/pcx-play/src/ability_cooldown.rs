@@ -67,10 +67,10 @@ impl ObjectHost {
                             .holy_light
                             .as_ref()
                             .and_then(|h| h.ready_at.get(&unit).copied()),
-                        b"AHwe" => self
+                        b"AHwe" | b"AEst" => self
                             .summoning
                             .as_ref()
-                            .and_then(|s| s.ready.get(&unit).copied()),
+                            .and_then(|s| s.ready_for(ability).get(&unit).copied()),
                         b"AHds" => self
                             .divine_shield
                             .rules
@@ -108,6 +108,7 @@ impl ObjectHost {
         }
         if let Some(summoning) = &mut self.summoning {
             summoning.ready.remove(&unit);
+            summoning.scout_ready.remove(&unit);
         }
         if let Some(shield) = &mut self.divine_shield.rules {
             shield.ready_at.remove(&unit);
@@ -194,7 +195,7 @@ impl ObjectHost {
         // Visibility, death and player availability do not replace the wrapper's unit/ability gate.
         let admitted = match &ability {
             b"AHhb" => self.holy_light.is_some(),
-            b"AHwe" => self.summoning.is_some(),
+            b"AHwe" | b"AEst" => self.summon_ability_admitted(ability),
             b"AHds" => self.divine_shield.rules.is_some(),
             _ => false,
         };
@@ -213,8 +214,12 @@ impl ObjectHost {
                     ready.get(&unit).copied()
                 }
             }
-            b"AHwe" => {
-                let ready = &mut self.summoning.as_mut().expect("checked").ready;
+            b"AHwe" | b"AEst" => {
+                let ready = self
+                    .summoning
+                    .as_mut()
+                    .expect("checked")
+                    .ready_for_mut(ability);
                 if end {
                     ready.remove(&unit)
                 } else {
@@ -525,7 +530,7 @@ impl ObjectHost {
         }
         if !match &ability {
             b"AHhb" => self.holy_light.is_some(),
-            b"AHwe" => self.summoning.is_some(),
+            b"AHwe" | b"AEst" => self.summon_ability_admitted(ability),
             b"AHds" => self.divine_shield.rules.is_some(),
             _ => false,
         } && !self.chain_alias_is_bound(ability)

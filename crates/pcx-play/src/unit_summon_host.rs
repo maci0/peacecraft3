@@ -5,13 +5,46 @@ use pcx_script::{HandleId, Value};
 use std::collections::BTreeMap;
 
 pub(super) const ABILITY: [u8; 4] = *b"AHwe";
+/// Night Elf Priestess of the Moon Scout (`CAbilityScout` subclasses
+/// `CAbilityWaterElemental` and shares summon loop `0xba69a0..0xba6abd` in
+/// Legacy `Warcraft III.exe` 1.29.2.9231; recast replacement inside
+/// `0x470870`/`0x68ab70` is unverified and omitted rather than guessed).
+pub(super) const SCOUT: [u8; 4] = *b"AEst";
 const NATIVE: &str = "IssueImmediateOrder";
 
 pub(super) struct State {
     order: i32,
+    scout_order: Option<i32>,
     pub(super) ready: BTreeMap<HandleId, f64>,
-    pending: BTreeMap<HandleId, f64>,
+    pub(super) scout_ready: BTreeMap<HandleId, f64>,
+    pending: BTreeMap<HandleId, ([u8; 4], f64)>,
     animations: BTreeMap<HandleId, (usize, f64)>,
+}
+
+impl State {
+    fn order_for(&self, ability: [u8; 4]) -> i32 {
+        if ability == SCOUT {
+            self.scout_order.expect("scout admitted")
+        } else {
+            self.order
+        }
+    }
+
+    pub(super) fn ready_for(&self, ability: [u8; 4]) -> &BTreeMap<HandleId, f64> {
+        if ability == SCOUT {
+            &self.scout_ready
+        } else {
+            &self.ready
+        }
+    }
+
+    pub(super) fn ready_for_mut(&mut self, ability: [u8; 4]) -> &mut BTreeMap<HandleId, f64> {
+        if ability == SCOUT {
+            &mut self.scout_ready
+        } else {
+            &mut self.ready
+        }
+    }
 }
 
 struct Spell {
@@ -81,13 +114,31 @@ impl ObjectHost {
             .ok_or_else(|| {
                 self.summon_error(format!("summoning order {name:?} is not registered"))
             })?;
+        let scout_order = self
+            .hero_ability_profile(SCOUT, "Order")
+            .ok()
+            .and_then(|scout_name| {
+                self.order_registry
+                    .as_ref()
+                    .and_then(|r| r.id(&scout_name))
+                    .filter(|id| *id != -1 && *id != order)
+            });
         self.summoning = Some(State {
             order,
+            scout_order,
             ready: BTreeMap::new(),
+            scout_ready: BTreeMap::new(),
             pending: BTreeMap::new(),
             animations: BTreeMap::new(),
         });
         Ok(())
+    }
+
+    pub(super) fn summon_ability_admitted(&self, ability: [u8; 4]) -> bool {
+        let Some(state) = &self.summoning else {
+            return false;
+        };
+        ability == ABILITY || (ability == SCOUT && state.scout_order.is_some())
     }
 
     /// The learned ability's source hotkey and registered immediate order.
@@ -98,7 +149,7 @@ impl ObjectHost {
         let Some(state) = &self.summoning else {
             return Ok(None);
         };
-        if self.summon_spell(unit)?.is_none() {
+        if self.summon_spell(unit, ABILITY)?.is_none() {
             return Ok(None);
         }
         let hotkey = self
@@ -122,7 +173,7 @@ impl ObjectHost {
         let Some(state) = self.summoning.as_ref() else {
             return Ok(None);
         };
-        let Some(spell) = self.summon_spell(unit)? else {
+        let Some(spell) = self.summon_spell(unit, ABILITY)? else {
             return Ok(None);
         };
         let now = self
@@ -191,28 +242,28 @@ impl ObjectHost {
         Ok(())
     }
 
-    fn summon_spell(&self, caster: HandleId) -> Result<Option<Spell>, Error> {
+    fn summon_spell(&self, caster: HandleId, ability: [u8; 4]) -> Result<Option<Spell>, Error> {
         let Some(unit) = self.live(caster) else {
             return Ok(None);
         };
-        if !self.unit_ability_available(caster, ABILITY)? {
+        if !self.unit_ability_available(caster, ability)? {
             return Ok(None);
         }
         let rank = unit
             .abilities
             .as_ref()
-            .map_or(0, |abilities| abilities.level(ABILITY));
+            .map_or(0, |abilities| abilities.level(ability));
         if rank <= 0 {
             return Ok(None);
         }
         let levels = self
-            .hero_ability_number(ABILITY, "levels")
+            .hero_ability_number(ability, "levels")
             .map_err(|e| self.summon_error(e))?;
         if rank > levels {
             return Err(self.summon_error("summoning rank exceeds selected ability levels"));
         }
         let text = |stem, kind| {
-            self.hero_ability_level_cell(ABILITY, stem, rank, kind)
+            self.hero_ability_level_cell(ability, stem, rank, kind)
                 .map_err(|e| self.summon_error(e))
         };
         let number = |stem, kind| -> Result<f64, Error> {
@@ -244,7 +295,7 @@ impl ObjectHost {
         Ok(Some(Spell {
             cost,
             area: number("Area", FieldKind::Unreal)? as f32,
-            cooldown: f64::from(self.ability_cooldown_duration(caster, ABILITY, rank)?),
+            cooldown: f64::from(self.ability_cooldown_duration(caster, ability, rank)?),
             duration,
             count,
             unit,
@@ -258,7 +309,7 @@ impl ObjectHost {
     }
 
     pub(super) fn resume_summon_cast(&mut self, caster: HandleId, elapsed: f64) {
-        if let Some(due) = self
+        if let Some((_, due)) = self
             .summoning
             .as_mut()
             .and_then(|s| s.pending.get_mut(&caster))
@@ -282,9 +333,13 @@ impl ObjectHost {
             ("IssueImmediateOrderById", Value::Int(id)) => *id,
             _ => return None,
         };
-        if order != state.order {
+        let ability = if order == state.order {
+            ABILITY
+        } else if state.scout_order == Some(order) {
+            SCOUT
+        } else {
             return None;
-        }
+        };
         Some((|| {
             let caster = match unit {
                 Value::Null => return Ok(Value::Bool(false)),
@@ -294,7 +349,7 @@ impl ObjectHost {
             if matches!(self.inner.entry(caster)?, Entry::RemovedUnit { .. }) {
                 return Ok(Value::Bool(false));
             }
-            let Some(spell) = self.summon_spell(caster)? else {
+            let Some(spell) = self.summon_spell(caster, ability)? else {
                 return Ok(Value::Bool(false));
             };
             let now = self
@@ -306,7 +361,7 @@ impl ObjectHost {
                 spell.cost,
                 self.summoning
                     .as_ref()
-                    .and_then(|s| s.ready.get(&caster).copied()),
+                    .and_then(|s| s.ready_for(ability).get(&caster).copied()),
                 now,
             )
             .ready()
@@ -354,16 +409,17 @@ impl ObjectHost {
                 .as_mut()
                 .expect("admitted")
                 .pending
-                .insert(caster, now + delay);
+                .insert(caster, (ability, now + delay));
             Ok(Value::Bool(true))
         })())
     }
 
     pub(super) fn summon_current_order(&self, caster: HandleId) -> Option<i32> {
-        self.summoning
-            .as_ref()
-            .filter(|s| s.pending.contains_key(&caster))
-            .map(|s| s.order)
+        let state = self.summoning.as_ref()?;
+        state
+            .pending
+            .get(&caster)
+            .map(|(ability, _)| state.order_for(*ability))
     }
 
     #[cfg(test)]
@@ -396,10 +452,10 @@ impl ObjectHost {
             .expect("admitted")
             .pending
             .iter()
-            .filter(|(_, due)| **due <= now)
-            .map(|(caster, _)| *caster)
+            .filter(|(_, (_, due))| *due <= now)
+            .map(|(caster, (ability, _))| (*caster, *ability))
             .collect();
-        for caster in due {
+        for (caster, ability) in due {
             let Some(record) = self.live(caster) else {
                 self.cancel_summon_cast(caster);
                 continue;
@@ -407,7 +463,7 @@ impl ObjectHost {
             if record.paused_since.is_some() {
                 continue;
             }
-            let Some(spell) = self.summon_spell(caster)? else {
+            let Some(spell) = self.summon_spell(caster, ability)? else {
                 self.cancel_summon_cast(caster);
                 continue;
             };
@@ -470,7 +526,9 @@ impl ObjectHost {
             {
                 let state = self.summoning.as_mut().expect("admitted");
                 state.pending.remove(&caster);
-                state.ready.insert(caster, now + spell.cooldown);
+                state
+                    .ready_for_mut(ability)
+                    .insert(caster, now + spell.cooldown);
             }
             for &unit in &spawned {
                 self.unit_expirations.insert(unit, now + spell.duration);

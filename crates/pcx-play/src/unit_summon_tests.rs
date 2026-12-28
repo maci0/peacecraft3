@@ -477,3 +477,70 @@ fn summoning_refuses_short_mana_and_replacement_order_cancels_without_spending()
     assert_eq!(holy_mana(&mut vm, caster), 6.);
     assert_eq!(vm.host().inner.executed_units().count(), before);
 }
+
+#[test]
+fn scout_summons_unit_with_separate_cooldown_and_expiration() {
+    let (mut vm, [caster, _, _, _]) = holy_open_with_inputs(
+        "",
+        "",
+        "AHwe,AEst",
+        HOLY_ART_END_MS,
+        None,
+        holy_tables_scout(),
+        pcx_objects::editor::Overlay::default(),
+    );
+    vm.host().inner.admit_water_elemental().unwrap();
+    vm.call("learn", &[Value::Int(i32::from_be_bytes(*b"AHwe"))])
+        .unwrap();
+    vm.call("learn", &[Value::Int(i32::from_be_bytes(*b"AEst"))])
+        .unwrap();
+    vm.call("prime", &[]).unwrap();
+    let before = vm.host().inner.executed_units().count();
+    let start_mana = holy_mana(&mut vm, caster);
+
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(caster), Value::Str("delta".into())],
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    step(&mut vm, 0.25);
+    assert_eq!(vm.host().inner.executed_units().count(), before + 1);
+    assert_eq!(holy_mana(&mut vm, caster), start_mana - 11.);
+    // Scout is on its own 4.0s cooldown; Water Elemental remains ready.
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(caster), Value::Str("delta".into())],
+            )
+            .unwrap(),
+        Value::Bool(false)
+    );
+    assert!(cast(&mut vm, caster));
+    step(&mut vm, 0.5);
+    assert_eq!(vm.host().inner.executed_units().count(), before + 2);
+    assert_eq!(holy_mana(&mut vm, caster), start_mana - 18.);
+
+    let owl = vm.host().inner.executed_units().nth(before).unwrap().0;
+    // Scout expires at 0.25 + 5.0 = 5.25s; Water Elemental expires at 0.5 + 3.5 = 4.0s.
+    let life_state = vm.global("UNIT_STATE_LIFE");
+    let owl_life = |vm: &mut Vm| match vm
+        .host()
+        .inner
+        .native("GetUnitState", &[Value::Handle(owl), life_state.clone()])
+        .unwrap()
+    {
+        Value::Real(life) => life,
+        other => panic!("unexpected life: {other:?}"),
+    };
+    step(&mut vm, 5.15);
+    assert!(owl_life(&mut vm) > 0.);
+    step(&mut vm, 5.35);
+    assert_eq!(owl_life(&mut vm), 0.);
+}
