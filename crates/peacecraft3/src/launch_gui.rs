@@ -1167,10 +1167,17 @@ fn menu_navigation_keys(
     mut navigation: ResMut<crate::menu_screens::Navigation>,
     popups: Query<Entity, With<ResolutionPopup>>,
     mut backend: ResMut<crate::menu_settings::Backend>,
+    mut pending_click: Option<ResMut<crate::menu_audio::PendingMenuClick>>,
 ) {
+    let mut queue_click = || {
+        if let Some(pending) = pending_click.as_deref_mut() {
+            pending.0 = true;
+        }
+    };
     if backend.applying_resolution() {
         if keys.just_pressed(KeyCode::Escape) {
             backend.cancel_resolution();
+            queue_click();
         }
         return;
     }
@@ -1182,11 +1189,13 @@ fn menu_navigation_keys(
             commands.entity(entity).despawn();
         }
         focus_resolution_control(&mut commands);
+        queue_click();
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && navigation.screen != crate::menu_screens::Screen::Main
     {
         navigation.action("CancelButton");
+        queue_click();
     }
 }
 

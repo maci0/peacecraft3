@@ -11,7 +11,11 @@ pub(crate) const MENU_MUSIC_PATH: &str = r"Sound\Music\mp3Music\War3XMainScreen.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SourceAudioUpdate;
 
+#[derive(Resource, Default)]
+pub(crate) struct PendingMenuClick(pub(crate) bool);
+
 pub fn install(app: &mut App) {
+    app.init_resource::<PendingMenuClick>();
     #[cfg(not(target_arch = "wasm32"))]
     app.init_resource::<MenuSounds>().add_systems(
         Update,
@@ -61,13 +65,16 @@ extern "C" {
 fn feedback(
     intro: Res<crate::intro::Intro>,
     actions: Res<crate::button_actions::ButtonActions>,
+    mut pending: ResMut<PendingMenuClick>,
     enabled: Query<(), (With<Button>, Without<InteractionDisabled>)>,
 ) {
+    let queued = std::mem::take(&mut pending.0);
     if !intro.playing()
-        && actions
-            .entities
-            .iter()
-            .any(|entity| enabled.contains(*entity))
+        && (queued
+            || actions
+                .entities
+                .iter()
+                .any(|entity| enabled.contains(*entity)))
     {
         browser_click();
     }
@@ -552,6 +559,7 @@ pub(crate) fn load(
 struct AudioContext<'w> {
     launcher: Res<'w, crate::launch_gui::Launcher>,
     settings: Res<'w, crate::menu_settings::Backend>,
+    pending: ResMut<'w, PendingMenuClick>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -564,13 +572,19 @@ fn feedback(
     enabled: Query<(), (With<Button>, Without<InteractionDisabled>)>,
     context: AudioContext,
 ) {
-    let AudioContext { launcher, settings } = context;
+    let AudioContext {
+        launcher,
+        settings,
+        mut pending,
+    } = context;
+    let queued = std::mem::take(&mut pending.0);
     if !settings.source_matches(&launcher)
         || intro.playing()
-        || !actions
-            .entities
-            .iter()
-            .any(|entity| enabled.contains(*entity))
+        || !(queued
+            || actions
+                .entities
+                .iter()
+                .any(|entity| enabled.contains(*entity)))
         || (sounds.no_duplicates && !active.is_empty())
     {
         return;
@@ -599,6 +613,9 @@ pub(crate) fn retire_source_audio(world: &mut World) {
         .collect();
     for entity in voices {
         world.despawn(entity);
+    }
+    if let Some(mut pending) = world.get_resource_mut::<PendingMenuClick>() {
+        pending.0 = false;
     }
     if let Some(mut sounds) = world.get_resource_mut::<MenuSounds>() {
         if let Some((path, origin)) = sounds.music_origin.take() {
@@ -898,6 +915,7 @@ mod tests {
     fn disabled_and_held_clicks_do_not_repeat_feedback() {
         let mut world = World::new();
         world.init_resource::<crate::intro::Intro>();
+        world.init_resource::<PendingMenuClick>();
         world.init_resource::<crate::menu_settings::Backend>();
         world.insert_resource(MenuSounds {
             click: Some(Handle::default()),
@@ -938,6 +956,59 @@ mod tests {
         world.insert_resource(crate::button_actions::ButtonActions {
             entities: vec![disabled],
         });
+        world.run_system_once(feedback).unwrap();
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<ClickSound>>()
+                .iter(&world)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn queued_escape_click_plays_once_and_clears_when_blocked() {
+        let mut world = World::new();
+        world.init_resource::<crate::intro::Intro>();
+        world.init_resource::<crate::button_actions::ButtonActions>();
+        world.insert_resource(PendingMenuClick(true));
+        world.init_resource::<crate::menu_settings::Backend>();
+        world.insert_resource(MenuSounds {
+            click: Some(Handle::default()),
+            click_volume: 1.0,
+            no_duplicates: true,
+            ..default()
+        });
+        let launcher =
+            crate::launch_gui::Launcher::test_source("synthetic-missing-install".into(), true);
+        let match_launcher =
+            crate::launch_gui::Launcher::test_source("synthetic-missing-install".into(), true);
+        world.insert_resource(launcher);
+        // Source mismatch consumes the pending flag without playing a stale click.
+        world.run_system_once(feedback).unwrap();
+        assert!(!world.resource::<PendingMenuClick>().0);
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<ClickSound>>()
+                .iter(&world)
+                .count(),
+            0
+        );
+        // Matched source plays once and respects no_duplicates on repeated triggers.
+        world
+            .resource_mut::<crate::menu_settings::Backend>()
+            .set_test_source(&match_launcher);
+        world.resource_mut::<PendingMenuClick>().0 = true;
+        world.run_system_once(feedback).unwrap();
+        assert!(!world.resource::<PendingMenuClick>().0);
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<ClickSound>>()
+                .iter(&world)
+                .count(),
+            1
+        );
+        world.resource_mut::<PendingMenuClick>().0 = true;
         world.run_system_once(feedback).unwrap();
         assert_eq!(
             world
