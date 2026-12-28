@@ -304,9 +304,14 @@ impl ObjectHost {
             reasons.push("immovable");
         }
         let current_order = self.current_unit_order(unit)?;
+        let attack_move = record
+            .combat
+            .as_ref()
+            .is_some_and(|c| c.attack_destination.is_some())
+            && self.is_attack_order(current_order);
         let moving_only = activity.motion.is_some()
             && current_order != 0
-            && Some(current_order) == self.activity_movement_order();
+            && (Some(current_order) == self.activity_movement_order() || attack_move);
         if current_order != 0 && !moving_only {
             reasons.push("nonzero_current_order");
         }
@@ -335,7 +340,7 @@ impl ObjectHost {
             if combat.target.is_some() {
                 reasons.push("combat_target");
             }
-            if combat.attack_destination.is_some() {
+            if combat.attack_destination.is_some() && !moving_only {
                 reasons.push("attack_destination");
             }
             if combat.ground_target.is_some() {

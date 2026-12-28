@@ -491,8 +491,10 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   heading target slot that movement steering (`0x8b00a3`) overwrites on the
   next physics tick. `prepare_native_timed_facing` therefore accepts pure
   moving-order units (`activity.motion.is_some()` and `current_order == move`)
+  and attack-move units (`attack_destination.is_some()` and `is_attack_order`)
   without installing a stale `Target::Static` (unblocks `Human09 [counter]`
-  `t=498/512` `hkni`). It likewise does not refuse held units (`activity.held`),
+  `t=498/512` `hkni` and `Human04` `t=1390` `hfoo`). It likewise does not refuse
+  held units (`activity.held`),
   so `prepare_native_timed_facing` installs `Target::Static` and runs the
   stationary heading branch without clearing `activity.held` (unblocks
   `Human01` `t=636` `hfoo`).
