@@ -1382,12 +1382,268 @@ fn spawn_campaign_button(
 /// `CampaignButtonTemplate` geometry; each item is rendered with the shared
 /// `GlueButton` renderer so its art and offsets come from source. See
 /// `docs/re-notes/menu-entry.md`.
+struct CampaignAssets<'a> {
+    fonts: &'a mut Assets<Font>,
+    images: &'a mut Assets<Image>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct PanelAssets<'w> {
+    fonts: ResMut<'w, Assets<Font>>,
+    images: ResMut<'w, Assets<Image>>,
+}
+
+fn argb_colour(argb: u32) -> Color {
+    let [a, r, g, b] = argb.to_be_bytes();
+    crate::menu_composition::colour_u8(r, g, b, a)
+}
+
+fn misc_ui_font_height(install: &std::path::Path, key: &str) -> Result<f32, String> {
+    let bytes = crate::mainmenu::art_bytes(Some(install), r"UI\MiscUI.txt")
+        .ok_or_else(|| "missing UI\\MiscUI.txt".to_string())?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let table = crate::menu_skin::SkinTable::parse(text).map_err(|e| e.to_string())?;
+    let values = table
+        .sections()
+        .iter()
+        .filter(|s| s.name.eq_ignore_ascii_case("FontHeights"))
+        .flat_map(|s| s.entries.iter())
+        .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v)
+        .collect::<Vec<_>>();
+    let [value] = values.as_slice() else {
+        return Err(format!("missing or ambiguous UI\\MiscUI.txt height {key}"));
+    };
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .ok_or_else(|| format!("invalid UI\\MiscUI.txt height {key}"))
+}
+
+fn load_campaign_font(
+    install: &std::path::Path,
+    skin_text: &str,
+    font_key: &str,
+    fonts: &mut Assets<Font>,
+) -> Result<Handle<Font>, String> {
+    let binding = crate::mainmenu::menu_font_file(skin_text, font_key)
+        .map_err(|e| format!("campaign label font {font_key:?}: {e}"))?;
+    let served = crate::mainmenu::served_font_name(&binding.file)
+        .ok_or_else(|| format!("campaign label font has no served name: {:?}", binding.file))?;
+    let bytes = crate::mainmenu::art_bytes_named(Some(install), &binding.file, &served)
+        .ok_or_else(|| format!("campaign label font bytes unavailable: {:?}", binding.file))?;
+    Ok(fonts.add(Font::from_bytes(bytes)))
+}
+
+fn load_campaign_image(
+    install: &std::path::Path,
+    skin: &crate::menu_skin::SkinTable,
+    key: &str,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    let path =
+        crate::campaign_hud::upper_buttons::skin_file(skin, &["Default".to_string()], key).ok()?;
+    let bytes = crate::mainmenu::art_bytes(Some(install), &path)?;
+    let decoded = pcx_gfx::load_image_bounded(&bytes, &path, 4 << 20).ok()?;
+    let mut image = crate::menu_composition::image(&decoded);
+    image.sampler = bevy::image::ImageSampler::Descriptor(
+        crate::campaign_hud::upper_buttons::image_sampler(false),
+    );
+    Some(images.add(image))
+}
+
+/// Renders native `CCampaignListBox` / `CCampaignListBoxItem` rows
+/// (`0x557f69..0x557fc6`, `0x52b97d`, `0x52fa9b..0x52fdba`) with transparent
+/// backgrounds, `0.032x0.032` hexagonal blue-arrow play icons, gold `Header`,
+/// and light-grey `Name` — hiding locked `DefaultOpen=0` campaigns.
+fn spawn_native_campaign_rows(
+    commands: &mut Commands,
+    panel: Entity,
+    fdf: &crate::fdf::Fdf,
+    install: &std::path::Path,
+    assets: &mut CampaignAssets<'_>,
+    campaigns: &[Campaign],
+) -> Result<(f32, f32, f32), String> {
+    let layout = crate::menu_lighting::with_client_image(Some(install), |label, image| {
+        let identity = pcx_play::campaign_inputs::client_identity(image, label);
+        pcx_play::dialog_layout::campaign_list_layout(image, identity)
+    })?;
+    let skin_bytes = crate::mainmenu::art_bytes(Some(install), crate::mainmenu::SKIN_TABLE)
+        .ok_or_else(|| "missing menu skin table".to_string())?;
+    let skin_text = std::str::from_utf8(&skin_bytes).map_err(|e| e.to_string())?;
+    let skin = crate::menu_skin::SkinTable::parse(skin_text).map_err(|e| e.to_string())?;
+    let header_h = misc_ui_font_height(install, &layout.header_height_key)?;
+    let name_h = misc_ui_font_height(install, &layout.name_height_key)?;
+    let face = load_campaign_font(install, skin_text, &layout.font_key, assets.fonts)?;
+    let arrow_icon = load_campaign_image(install, &skin, "CampaignButtonCampaign", assets.images);
+    let open: Vec<(usize, &Campaign)> = campaigns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.default_open)
+        .collect();
+    let row_pitch = 2.0 * (layout.row_height + layout.row_gap);
+    let campaign_left = crate::mainmenu::FRAME_W + layout.list_offset[0] - layout.list_width;
+    let center_y = crate::mainmenu::FRAME_H * 0.5 - layout.list_offset[1];
+    let total_h = open.len() as f32 * row_pitch;
+    let top_start = (center_y - total_h * 0.5).max(center_y - layout.list_height * 0.5);
+    let icon_w = layout.icon_size[0];
+    let icon_h = layout.icon_size[1];
+    let icon_top = (row_pitch - icon_h) * 0.5;
+    let header_col = argb_colour(layout.header_colour);
+    let name_col = argb_colour(layout.name_colour);
+    let shadow_col = argb_colour(layout.shadow_colour);
+    let shadow_off = Vec2::from(layout.shadow_offset);
+    let has_arrow_template = fdf.frame("CampaignArrowButtonTemplate").is_some();
+    for (row_idx, (orig_idx, campaign)) in open.into_iter().enumerate() {
+        let row_top = top_start + row_idx as f32 * row_pitch;
+        let row = commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(campaign_left / crate::mainmenu::FRAME_W * 100.0),
+                    top: Val::Percent(row_top / crate::mainmenu::FRAME_H * 100.0),
+                    width: Val::Percent(layout.list_width / crate::mainmenu::FRAME_W * 100.0),
+                    height: Val::Percent(row_pitch / crate::mainmenu::FRAME_H * 100.0),
+                    ..default()
+                },
+                Button,
+                Hovered::default(),
+                CampaignButton(orig_idx),
+                crate::menu_screens::CampaignAction,
+                bevy::input_focus::tab_navigation::TabIndex::default(),
+                ChildOf(panel),
+            ))
+            .id();
+        let icon_rect = crate::fdf::Rect {
+            left: layout.icon_offset_x,
+            bottom: row_pitch - icon_top - icon_h,
+            width: icon_w,
+            height: icon_h,
+        };
+        if has_arrow_template
+            && let Ok(btn) = crate::glue_menu::button(fdf, "CampaignArrowButtonTemplate")
+        {
+            let item = crate::glue_menu::Item {
+                frame: "CampaignArrowButtonTemplate".to_string(),
+                rect: icon_rect,
+                kind: crate::glue_menu::Kind::Button(Box::new(btn)),
+            };
+            let socket = commands
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                    ChildOf(row),
+                ))
+                .id();
+            crate::glue_menu::spawn_in(
+                commands,
+                socket,
+                std::slice::from_ref(&item),
+                [layout.list_width, row_pitch],
+            );
+            commands.queue(move |world: &mut World| {
+                let Some(children) = world.get::<Children>(socket) else {
+                    return;
+                };
+                let Some(target) = children.iter().find(|child| {
+                    world
+                        .get::<Name>(*child)
+                        .is_some_and(|name| name.as_str() == "CampaignArrowButtonTemplate")
+                }) else {
+                    return;
+                };
+                crate::glue_menu::detach_source_positioning(world, target);
+                crate::glue_menu::delegate_button_to_row(world, target, row);
+            });
+        }
+        if let Some(handle) = arrow_icon.clone() {
+            commands.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(layout.icon_offset_x / layout.list_width * 100.0),
+                    top: Val::Percent(icon_top / row_pitch * 100.0),
+                    width: Val::Percent(icon_w / layout.list_width * 100.0),
+                    height: Val::Percent(icon_h / row_pitch * 100.0),
+                    ..default()
+                },
+                ImageNode::new(handle).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
+                ZIndex(1),
+                Pickable::IGNORE,
+                ChildOf(row),
+            ));
+        }
+        let text_left = layout.icon_offset_x + icon_w + layout.header_offset[0];
+        let text_top = icon_top - layout.header_offset[1];
+        let text_col = commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(text_left / layout.list_width * 100.0),
+                    top: Val::Percent(text_top / row_pitch * 100.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                ZIndex(1),
+                Pickable::IGNORE,
+                ChildOf(row),
+            ))
+            .id();
+        if !campaign.header.is_empty() {
+            commands.spawn((
+                Text::new(campaign.header.clone()),
+                TextFont {
+                    font: bevy::text::FontSource::Handle(face.clone()),
+                    font_size: bevy::text::FontSize::Vh(
+                        header_h / crate::mainmenu::FRAME_H * 100.0,
+                    ),
+                    ..default()
+                },
+                bevy::text::LineHeight::RelativeToFont(1.0),
+                TextColor(header_col),
+                TextLayout::new(bevy::text::Justify::Left, bevy::text::LineBreak::NoWrap),
+                TextShadow {
+                    offset: Vec2::ZERO,
+                    color: shadow_col,
+                },
+                crate::glue_menu::FrameShadow(shadow_off),
+                Pickable::IGNORE,
+                ChildOf(text_col),
+            ));
+        }
+        commands.spawn((
+            Text::new(campaign.title.clone()),
+            TextFont {
+                font: bevy::text::FontSource::Handle(face.clone()),
+                font_size: bevy::text::FontSize::Vh(name_h / crate::mainmenu::FRAME_H * 100.0),
+                ..default()
+            },
+            bevy::text::LineHeight::RelativeToFont(1.0),
+            TextColor(name_col),
+            TextLayout::new(bevy::text::Justify::Left, bevy::text::LineBreak::NoWrap),
+            TextShadow {
+                offset: Vec2::ZERO,
+                color: shadow_col,
+            },
+            crate::glue_menu::FrameShadow(shadow_off),
+            Pickable::IGNORE,
+            ChildOf(text_col),
+        ));
+    }
+    Ok((campaign_left, top_start, row_pitch))
+}
+
 fn build_campaign_panel(
     commands: &mut Commands,
     panel: Entity,
     fdf: &crate::fdf::Fdf,
     install: Option<&std::path::Path>,
-    fonts: &mut Assets<Font>,
+    assets: &mut CampaignAssets<'_>,
     campaigns: &[Campaign],
     selected: Option<usize>,
 ) -> Result<(), String> {
@@ -1411,46 +1667,58 @@ fn build_campaign_panel(
     const CAMPAIGN_LIST_RIGHT_OFFSET: f32 = -0.010;
     const CAMPAIGN_LIST_CENTER_Y_OFFSET: f32 = 0.0125;
     let gap = button_h * 0.25;
-    let campaign_left = crate::mainmenu::FRAME_W + CAMPAIGN_LIST_RIGHT_OFFSET - CAMPAIGN_LIST_WIDTH;
-    let mission_left = (campaign_left - button_w - gap).max(crate::mainmenu::FRAME_W * 0.04);
+    let default_left = crate::mainmenu::FRAME_W + CAMPAIGN_LIST_RIGHT_OFFSET - CAMPAIGN_LIST_WIDTH;
     let center_y = crate::mainmenu::FRAME_H * 0.5 - CAMPAIGN_LIST_CENTER_Y_OFFSET;
     let total_h =
         campaigns.len() as f32 * button_h + campaigns.len().saturating_sub(1) as f32 * gap;
-    let top_start = (center_y - total_h * 0.5).max(center_y - CAMPAIGN_LIST_HEIGHT * 0.5);
-    let row = |index: usize, left: f32| crate::fdf::Rect {
-        left,
-        bottom: crate::mainmenu::FRAME_H
-            - top_start
-            - (index as f32 + 1.0) * button_h
-            - index as f32 * gap,
-        width: button_w,
-        height: button_h,
-    };
+    let default_top = (center_y - total_h * 0.5).max(center_y - CAMPAIGN_LIST_HEIGHT * 0.5);
     commands.entity(panel).despawn_related::<Children>();
-    // One source-styled prototype per panel; rows clone it and replace only the
-    // text, so the font asset is loaded and registered once.
-    let prototype = campaign_label_prototype(install, fdf, fonts, inner_width_pct)?;
-    for (index, campaign) in campaigns.iter().enumerate() {
-        let rect = row(index, campaign_left);
-        let mut label = prototype.clone();
-        label.text = Text(campaign.title.clone());
-        spawn_campaign_button(
-            commands,
-            panel,
-            fdf,
-            rect,
-            label,
-            CampaignButton(index),
-            SpawnOptions {
-                enabled: campaign.default_open,
-                fill: false,
-            },
-        )?;
-    }
+    let native = match install.filter(|_| fdf.frame("CampaignArrowButtonTemplate").is_some()) {
+        Some(dir) => Some(spawn_native_campaign_rows(
+            commands, panel, fdf, dir, assets, campaigns,
+        )?),
+        None => None,
+    };
+    let (campaign_left, top_start) = match native {
+        Some((left, top, _)) => (left, top),
+        None => {
+            // One source-styled prototype per panel; rows clone it and replace only the
+            // text, so the font asset is loaded and registered once.
+            let prototype = campaign_label_prototype(install, fdf, assets.fonts, inner_width_pct)?;
+            for (index, campaign) in campaigns.iter().enumerate() {
+                let rect = crate::fdf::Rect {
+                    left: default_left,
+                    bottom: crate::mainmenu::FRAME_H
+                        - default_top
+                        - (index as f32 + 1.0) * button_h
+                        - index as f32 * gap,
+                    width: button_w,
+                    height: button_h,
+                };
+                let mut label = prototype.clone();
+                label.text = Text(campaign.title.clone());
+                spawn_campaign_button(
+                    commands,
+                    panel,
+                    fdf,
+                    rect,
+                    label,
+                    CampaignButton(index),
+                    SpawnOptions {
+                        enabled: campaign.default_open,
+                        fill: false,
+                    },
+                )?;
+            }
+            (default_left, default_top)
+        }
+    };
+    let mission_left = (campaign_left - button_w - gap).max(crate::mainmenu::FRAME_W * 0.04);
     if let Some(sel) = selected
         && let Some(campaign) = campaigns.get(sel)
         && !campaign.missions.is_empty()
     {
+        let prototype = campaign_label_prototype(install, fdf, assets.fonts, inner_width_pct)?;
         // The FDF declares no mission list region, so the missions column is a
         // bounded, clipped viewport (recreation geometry) whose rows scroll. All
         // missions stay reachable through wheel and keyboard focus navigation.
@@ -1721,7 +1989,7 @@ fn render_campaign_panel(
     mut navigation: ResMut<crate::menu_screens::Navigation>,
     mut chapters: ResMut<Chapters>,
     mut state: ResMut<CampaignMenuState>,
-    mut fonts: ResMut<Assets<Font>>,
+    mut panel_assets: PanelAssets,
     surfaces: (
         Query<Entity, With<crate::launch_gui::MenuLayer>>,
         Query<Entity, With<CampaignPanel>>,
@@ -1783,12 +2051,16 @@ fn render_campaign_panel(
         commands.entity(layer).add_child(panel);
         panel
     };
+    let mut assets = CampaignAssets {
+        fonts: &mut panel_assets.fonts,
+        images: &mut panel_assets.images,
+    };
     if let Err(error) = build_campaign_panel(
         &mut commands,
         panel,
         &fdf,
         Some(&dir),
-        &mut fonts,
+        &mut assets,
         &chapters.campaigns,
         state.selected_campaign,
     ) {

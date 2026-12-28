@@ -336,6 +336,152 @@ fn decode_text_area_wrap_margin(
     Ok(val)
 }
 
+/// Native `CCampaignListBox` / `CCampaignListBoxItem` geometry and text style
+/// decoded from Legacy 1.29.2.9231 (`0x557f69..0x557fc6`, `0x52b97d..0x52b996`,
+/// `0x52fa9b..0x52fdba`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CampaignListLayout {
+    pub list_width: f32,
+    pub list_height: f32,
+    pub list_offset: [f32; 2],
+    pub row_height: f32,
+    pub row_gap: f32,
+    pub icon_size: [f32; 2],
+    pub icon_offset_x: f32,
+    pub header_offset: [f32; 2],
+    pub font_key: String,
+    pub header_height_key: String,
+    pub name_height_key: String,
+    pub header_colour: u32,
+    pub name_colour: u32,
+    pub shadow_colour: u32,
+    pub shadow_offset: [f32; 2],
+}
+
+pub fn campaign_list_layout(
+    image: &[u8],
+    origin: AssetIdentity,
+) -> Result<CampaignListLayout, String> {
+    let fail = |why: &str| format!("campaign list layout {}: {why}", origin.source);
+    if image.len() > 32 << 20
+        || sha256(image) != crate::menu_lighting::REVIEWED_IMAGE
+        || [&origin.source, &origin.edition, &origin.version]
+            .iter()
+            .any(|s| s.trim().is_empty())
+    {
+        return Err(fail("unsupported client identity"));
+    }
+    let pe = Pe::parse(
+        image,
+        RuleInputBudget {
+            image_bytes: 32 << 20,
+            profile_bytes: 64 << 10,
+            sections: 96,
+        },
+    )
+    .map_err(|e| fail(&e.to_string()))?;
+    decode_campaign_list_layout(|va, len, code| {
+        pe.read_from(va, code)
+            .map_err(|e| e.to_string())?
+            .get(..len)
+            .ok_or_else(|| "truncated campaign list instruction/data record".into())
+            .map(<[u8]>::to_vec)
+    })
+    .map_err(|e| fail(&e))
+}
+
+fn decode_campaign_list_layout(
+    mut read: impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+) -> Result<CampaignListLayout, String> {
+    let f32_at = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+                  va: u32,
+                  prefix: &[u8]|
+     -> Result<f32, String> {
+        let bytes = read(va, prefix.len() + 4, true)?;
+        if !bytes.starts_with(prefix) {
+            return Err(format!("unsupported instruction at {va:#x}"));
+        }
+        let val = f32::from_le_bytes(bytes[prefix.len()..].try_into().unwrap());
+        if !val.is_finite() {
+            return Err(format!("non-finite operand at {va:#x}"));
+        }
+        Ok(val)
+    };
+    let cstr_at = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+                   va: u32|
+     -> Result<String, String> {
+        let ins = read(va, 5, true)?;
+        if ins[0] != 0x68 {
+            return Err(format!("unsupported push string instruction at {va:#x}"));
+        }
+        let ptr = u32::from_le_bytes(ins[1..5].try_into().unwrap());
+        let raw = read(ptr, 64, false)?;
+        let end = raw
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| format!("unterminated string at {ptr:#x}"))?;
+        String::from_utf8(raw[..end].to_vec())
+            .map_err(|_| format!("invalid utf-8 string at {ptr:#x}"))
+    };
+    let argb_at = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+                   va: u32|
+     -> Result<u32, String> {
+        let ins = read(va, 5, true)?;
+        if ins[0] != 0x68 {
+            return Err(format!("unsupported push colour instruction at {va:#x}"));
+        }
+        let ptr = u32::from_le_bytes(ins[1..5].try_into().unwrap());
+        Ok(u32::from_le_bytes(read(ptr, 4, false)?.try_into().unwrap()))
+    };
+    let list_width = f32_at(&mut read, 0x557f69, &[0xc7, 0x04, 0x24])?;
+    let list_height = f32_at(&mut read, 0x557f82, &[0xc7, 0x04, 0x24])?;
+    let list_offset_y = f32_at(&mut read, 0x557f9d, &[0xc7, 0x44, 0x24, 0x04])?;
+    let list_offset_x = f32_at(&mut read, 0x557fa7, &[0xc7, 0x04, 0x24])?;
+    let row_height = f32_at(&mut read, 0x52b97d, &[0xc7, 0x86, 0x40, 0x02, 0x00, 0x00])?;
+    let row_gap = f32_at(&mut read, 0x52b98c, &[0xc7, 0x86, 0x44, 0x02, 0x00, 0x00])?;
+    let icon_width = f32_at(&mut read, 0x52fa9b, &[0xc7, 0x04, 0x24])?;
+    let icon_height = f32_at(&mut read, 0x52fab2, &[0xc7, 0x04, 0x24])?;
+    let icon_offset_x = f32_at(&mut read, 0x52fadf, &[0xc7, 0x04, 0x24])?;
+    let header_offset_y = f32_at(&mut read, 0x52fc15, &[0xc7, 0x44, 0x24, 0x04])?;
+    let header_offset_x = f32_at(&mut read, 0x52fc1f, &[0xc7, 0x04, 0x24])?;
+    let header_height_key = cstr_at(&mut read, 0x52fc3e)?;
+    let font_key = cstr_at(&mut read, 0x52fc6c)?;
+    let shadow_offset_x = f32_at(&mut read, 0x52fc88, &[0xc7, 0x45, 0xec])?;
+    let shadow_offset_y = f32_at(&mut read, 0x52fc93, &[0xc7, 0x45, 0xf0])?;
+    let shadow_bytes = read(0x52fc9a, 6, true)?;
+    if shadow_bytes[..2] != [0xc7, 0x00] {
+        return Err("unsupported campaign shadow colour instruction".into());
+    }
+    let shadow_colour = u32::from_le_bytes(shadow_bytes[2..6].try_into().unwrap());
+    let header_colour = argb_at(&mut read, 0x52fcbe)?;
+    let name_height_key = cstr_at(&mut read, 0x52fd2b)?;
+    let name_colour = argb_at(&mut read, 0x52fdab)?;
+    if [list_width, list_height, row_height, icon_width, icon_height]
+        .iter()
+        .any(|v| *v <= 0.0)
+        || row_gap < 0.0
+    {
+        return Err("invalid campaign list extent".into());
+    }
+    Ok(CampaignListLayout {
+        list_width,
+        list_height,
+        list_offset: [list_offset_x, list_offset_y],
+        row_height,
+        row_gap,
+        icon_size: [icon_width, icon_height],
+        icon_offset_x,
+        header_offset: [header_offset_x, header_offset_y],
+        font_key,
+        header_height_key,
+        name_height_key,
+        header_colour,
+        name_colour,
+        shadow_colour,
+        shadow_offset: [shadow_offset_x, shadow_offset_y],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +705,106 @@ mod tests {
         )
         .unwrap();
         assert!((margin - 0.0165).abs() < 1e-6);
+    }
+    #[test]
+    fn campaign_list_layout_decodes_and_refuses_invalid() {
+        let mut map = std::collections::BTreeMap::new();
+        let put_f =
+            |map: &mut std::collections::BTreeMap<u32, Vec<u8>>, va: u32, prefix: &[u8], v: f32| {
+                let mut b = prefix.to_vec();
+                b.extend(v.to_le_bytes());
+                map.insert(va, b);
+            };
+        let put_s =
+            |map: &mut std::collections::BTreeMap<u32, Vec<u8>>, va: u32, ptr: u32, s: &str| {
+                let mut b = vec![0x68];
+                b.extend(ptr.to_le_bytes());
+                map.insert(va, b);
+                let mut data = s.as_bytes().to_vec();
+                data.push(0);
+                map.insert(ptr, data);
+            };
+        let put_c =
+            |map: &mut std::collections::BTreeMap<u32, Vec<u8>>, va: u32, ptr: u32, c: u32| {
+                let mut b = vec![0x68];
+                b.extend(ptr.to_le_bytes());
+                map.insert(va, b);
+                map.insert(ptr, c.to_le_bytes().to_vec());
+            };
+        put_f(&mut map, 0x557f69, &[0xc7, 0x04, 0x24], 0.28);
+        put_f(&mut map, 0x557f82, &[0xc7, 0x04, 0x24], 0.375);
+        put_f(&mut map, 0x557f9d, &[0xc7, 0x44, 0x24, 0x04], 0.0125);
+        put_f(&mut map, 0x557fa7, &[0xc7, 0x04, 0x24], -0.01);
+        put_f(
+            &mut map,
+            0x52b97d,
+            &[0xc7, 0x86, 0x40, 0x02, 0x00, 0x00],
+            0.02875,
+        );
+        put_f(
+            &mut map,
+            0x52b98c,
+            &[0xc7, 0x86, 0x44, 0x02, 0x00, 0x00],
+            0.00375,
+        );
+        put_f(&mut map, 0x52fa9b, &[0xc7, 0x04, 0x24], 0.032);
+        put_f(&mut map, 0x52fab2, &[0xc7, 0x04, 0x24], 0.032);
+        put_f(&mut map, 0x52fadf, &[0xc7, 0x04, 0x24], 0.001);
+        put_f(&mut map, 0x52fc15, &[0xc7, 0x44, 0x24, 0x04], -0.003125);
+        put_f(&mut map, 0x52fc1f, &[0xc7, 0x04, 0x24], 0.008);
+        put_s(&mut map, 0x52fc3e, 0x5000, "CampaignItemHeader");
+        put_s(&mut map, 0x52fc6c, 0x5100, "MasterFont");
+        put_f(&mut map, 0x52fc88, &[0xc7, 0x45, 0xec], 0.001);
+        put_f(&mut map, 0x52fc93, &[0xc7, 0x45, 0xf0], -0.001);
+        let mut shd = vec![0xc7, 0x00];
+        shd.extend(0xff000000u32.to_le_bytes());
+        map.insert(0x52fc9a, shd);
+        put_c(&mut map, 0x52fcbe, 0x5200, 0xfffcd312);
+        put_s(&mut map, 0x52fd2b, 0x5300, "CampaignItemName");
+        put_c(&mut map, 0x52fdab, 0x5400, 0xffd2d2d2);
+        let eval = |m: &std::collections::BTreeMap<u32, Vec<u8>>| {
+            decode_campaign_list_layout(|va, len, _| {
+                m.get(&va)
+                    .filter(|b| b.len() >= len)
+                    .map(|b| b[..len].to_vec())
+                    .ok_or_else(|| "missing".into())
+            })
+        };
+        let layout = eval(&map).unwrap();
+        assert_eq!(layout.list_width, 0.28);
+        assert_eq!(layout.list_height, 0.375);
+        assert_eq!(layout.list_offset, [-0.01, 0.0125]);
+        assert_eq!(layout.row_height, 0.02875);
+        assert_eq!(layout.row_gap, 0.00375);
+        assert_eq!(layout.icon_size, [0.032, 0.032]);
+        assert_eq!(layout.header_height_key, "CampaignItemHeader");
+        assert_eq!(layout.name_height_key, "CampaignItemName");
+        assert_eq!(layout.header_colour, 0xfffcd312);
+        assert_eq!(layout.name_colour, 0xffd2d2d2);
+        assert_eq!(layout.shadow_colour, 0xff000000);
+        put_f(&mut map, 0x557f69, &[0xc7, 0x04, 0x24], 0.0);
+        assert!(eval(&map).is_err());
+        assert!(campaign_list_layout(&[], origin()).is_err());
+    }
+    #[test]
+    #[ignore = "requires explicit PEACECRAFT3_DIALOG_LAYOUT_IMAGE containing the qualified local client"]
+    fn local_original_campaign_list_layout_reads_qualified_operands() {
+        let path =
+            std::env::var_os("PEACECRAFT3_DIALOG_LAYOUT_IMAGE").expect("explicit local client");
+        let image = std::fs::read(&path).unwrap();
+        let layout = campaign_list_layout(
+            &image,
+            AssetIdentity {
+                source: std::path::PathBuf::from(path).display().to_string(),
+                edition: "selected local legacy".into(),
+                version: "PE VERSIONINFO 1.29.2.9231".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(layout.header_height_key, "CampaignItemHeader");
+        assert_eq!(layout.name_height_key, "CampaignItemName");
+        assert_eq!(layout.header_colour, 0xfffcd312);
+        assert_eq!(layout.name_colour, 0xffd2d2d2);
+        assert!((layout.icon_size[0] - 0.032).abs() < 1e-6);
     }
 }
