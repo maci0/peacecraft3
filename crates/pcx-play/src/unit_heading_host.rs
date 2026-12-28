@@ -345,9 +345,9 @@ impl ObjectHost {
                 reasons.push("combat_swing");
             }
         }
-        if activity.held {
-            reasons.push("held");
-        }
+        // Native SetUnitFacingTimed (0x4ab450..0x4ab594 -> 0x800140) does not refuse
+        // held units; Target::Static runs the stationary heading branch in
+        // begin_native_physics without clearing activity.held.
         if activity.motion.is_some() && !moving_only {
             reasons.push("moving");
         }

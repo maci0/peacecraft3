@@ -492,7 +492,10 @@ Selected input: `Warcraft III.exe` Legacy `1.29.2.9231`, SHA-256
   next physics tick. `prepare_native_timed_facing` therefore accepts pure
   moving-order units (`activity.motion.is_some()` and `current_order == move`)
   without installing a stale `Target::Static` (unblocks `Human09 [counter]`
-  `t=498/512` `hkni`).
+  `t=498/512` `hkni`). It likewise does not refuse held units (`activity.held`),
+  so `prepare_native_timed_facing` installs `Target::Static` and runs the
+  stationary heading branch without clearing `activity.held` (unblocks
+  `Human01` `t=636` `hfoo`).
 - Pre-step waypoint advance and non-snapping arrival (`0x8b0022` -> `0x8a5760`
   -> `0x8a57e0`, native-code on 1.29.2.9231): before `0x8b00a3` computes the
   steering angle and runs `0x8b0b90`/`0x8b01c0`, `0x8a57e0` converts `pos` and
