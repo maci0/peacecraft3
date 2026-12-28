@@ -55,15 +55,107 @@ pub(crate) struct CampaignInput {
     /// Shift is held, so the orders issued this frame wait behind each unit's current
     /// order. The client reads Shift when it sends the order (`0x5fd2f0`).
     pub queue_orders: bool,
+    /// Ctrl is held while `subgrouporder` (`SubgroupCheckBox`) is enabled, so orders
+    /// issued this frame target the active subgroup instead of the full selection
+    /// (`Warcraft III.exe` 1.29.2.9231 `0x62f120` + `0x83fdc0` -> flag `0x4` -> packet
+    /// bit `0x40` -> `0x4f1dd0`).
+    pub subgroup_orders: bool,
     /// Memoized `scale` reads for click picks. The whole input is replaced at
     /// session change in [`load_circles`], and handles are never reused, so
     /// entries are bounded by handles issued this session.
     pub scalars: crate::campaign_actors::ScalarCache,
 }
 
-/// Copies the Shift state onto the orders of this frame.
-fn sync_queue_flag(game_input: Res<GameInput>, mut input: ResMut<CampaignInput>) {
-    input.queue_orders = game_input.open() && game_input.shift.held();
+/// Evaluates `0x62f120`'s modifier-key gate: `false` when Ctrl is not held,
+/// otherwise the saved checkbox wins over the client's `0`/`1` fallback row.
+#[cfg(test)]
+pub(crate) fn subgroup_order_enabled(
+    ctrl_held: bool,
+    saved: Option<bool>,
+    fallback: Option<&[u8]>,
+) -> Result<bool, String> {
+    if !ctrl_held {
+        return Ok(false);
+    }
+    if let Some(saved) = saved {
+        return Ok(saved);
+    }
+    let raw = fallback.ok_or("SubgroupCheckBox: source preference missing")?;
+    crate::menu_settings::gameplay::checkbox_fallback(raw)
+        .map_err(|e| format!("SubgroupCheckBox: {e}"))
+}
+
+type SubgroupFallbackCache = Option<(Option<std::path::PathBuf>, Result<bool, String>)>;
+
+/// Copies the Shift and Ctrl-subgroup-order modifier states onto the orders of this frame.
+fn sync_queue_flag(
+    game_input: Res<GameInput>,
+    navigation: Option<Res<crate::menu_screens::Navigation>>,
+    launcher: Option<Res<crate::launch_gui::Launcher>>,
+    mut fallback_cache: Local<SubgroupFallbackCache>,
+    mut input: ResMut<CampaignInput>,
+) {
+    let open = game_input.open();
+    input.queue_orders = open && game_input.shift.held();
+    let ctrl_held = open && game_input.ctrl.held();
+    if !ctrl_held {
+        input.subgroup_orders = false;
+        return;
+    }
+    let saved = navigation
+        .as_deref()
+        .and_then(|nav| {
+            nav.applied
+                .toggles
+                .get(crate::menu_settings::gameplay::SUBGROUP_CHECKBOX)
+        })
+        .copied();
+    if let Some(saved) = saved {
+        input.subgroup_orders = saved;
+        return;
+    }
+    let install = launcher
+        .as_deref()
+        .and_then(crate::launch_gui::selected_install);
+    // Without a selected client image on native (e.g. synthetic input rigs),
+    // there is no source default row to load; leave subgroup_orders off.
+    #[cfg(not(target_arch = "wasm32"))]
+    if install.is_none() {
+        input.subgroup_orders = false;
+        return;
+    }
+    let cache_miss = fallback_cache
+        .as_ref()
+        .is_none_or(|(cached, _)| cached != &install);
+    if cache_miss {
+        let resolved = crate::menu_settings::gameplay::default_for(
+            launcher.as_deref(),
+            crate::menu_settings::gameplay::SUBGROUP_CHECKBOX,
+        );
+        if let Err(ref error) = resolved {
+            input.last_error = Some(error.clone());
+        }
+        *fallback_cache = Some((install, resolved));
+    }
+    input.subgroup_orders = fallback_cache
+        .as_ref()
+        .is_some_and(|(_, result)| matches!(result, Ok(true)));
+}
+
+/// Recipients for an order issued this frame: active subgroup units when
+/// `subgroup_only` is set (`0x4f1dd0`, `[selection+0x1c0]`), else the full
+/// selection (`0x4f1e30`).
+pub(crate) fn order_recipients(
+    objects: &ObjectHost,
+    subgroup_only: bool,
+) -> Result<Vec<HandleId>, String> {
+    if !subgroup_only {
+        return Ok(objects.selection().to_vec());
+    }
+    let Some(active) = objects.active_unit()? else {
+        return Ok(Vec::new());
+    };
+    objects.subgroup_units_of(active)
 }
 
 /// Mouse and keyboard button state, absent until the input plugin has run.
@@ -498,13 +590,14 @@ pub(crate) fn issue_form(
 
 fn owned_standard_orders(
     objects: &pcx_play::playercolor_host::ObjectHost,
+    subgroup_only: bool,
     kind: pcx_play::standard_command::Kind,
 ) -> Result<Vec<(HandleId, i32)>, String> {
     let local = objects
         .local_player_number()
         .ok_or("standard command has no local player")?;
     let mut orders = Vec::new();
-    for &unit in objects.selection() {
+    for unit in order_recipients(objects, subgroup_only)? {
         let record = objects.executed_unit(unit).map_err(|e| e.to_string())?;
         if objects
             .player_settings(record.owner)
@@ -541,7 +634,7 @@ pub(crate) fn activate_standard(
     };
     if kind.immediate() {
         input.command = None;
-        for (unit, order) in owned_standard_orders(host.objects(), kind)? {
+        for (unit, order) in owned_standard_orders(host.objects(), input.subgroup_orders, kind)? {
             immediate_command(host, input, unit, order, true);
         }
     } else {
@@ -593,10 +686,15 @@ pub(crate) fn issue_smart_orders(
     target: SmartTarget,
 ) {
     let local = objects.local_player_number();
-    let owned: Vec<HandleId> = objects
-        .selection()
-        .iter()
-        .copied()
+    let recipients = match order_recipients(objects, input.subgroup_orders) {
+        Ok(units) => units,
+        Err(error) => {
+            input.last_error = Some(error);
+            return;
+        }
+    };
+    let owned: Vec<HandleId> = recipients
+        .into_iter()
         .filter(|&u| {
             objects
                 .executed_unit(u)
@@ -643,7 +741,7 @@ pub(crate) fn standard_target(
             "A rally point on a unit or item is not simulated yet. Choose a ground point.".into(),
         );
     }
-    for (unit, order) in owned_standard_orders(objects, kind)? {
+    for (unit, order) in owned_standard_orders(objects, input.subgroup_orders, kind)? {
         let form = match target.filter(|_| matches!(kind, Kind::Attack | Kind::Move)) {
             Some(target) => OrderForm::Target { order, target },
             None => OrderForm::Point { order, at: point },
@@ -1368,10 +1466,15 @@ fn click(
                 return;
             };
             let local = objects.local_player_number();
-            let casters: Vec<HandleId> = objects
-                .selection()
-                .iter()
-                .copied()
+            let recipients = match order_recipients(objects, input.subgroup_orders) {
+                Ok(units) => units,
+                Err(error) => {
+                    input.last_error = Some(error);
+                    return;
+                }
+            };
+            let casters: Vec<HandleId> = recipients
+                .into_iter()
                 .filter(|&u| {
                     objects
                         .holy_light_command(u)

@@ -1,10 +1,19 @@
 //! Gameplay checkboxes other than Tooltips and Disable Mouse Scroll.
-//! Only CustomKeys is interactive: CustomKeys is read from
-//! Navigation.applied by `campaign_custom_keys`, which loads `CustomKeys.txt`
-//! once per session and applies per-section/field/rank hotkey overrides to
-//! the command card. HealthBars, Subgroup, FormationToggle and AutosaveReplay
-//! have no admitted runtime consumer and stay read-only preview in
-//! `original_options_preview`; they are not enabled here.
+//! Interactive controls:
+//! - CustomKeys is read from `Navigation.applied` by `campaign_custom_keys`,
+//!   which loads `CustomKeys.txt` once per session and applies per-section,
+//!   field and rank hotkey overrides to the command card.
+//! - Subgroup (`subgrouporder`, `SUBGROUP_MODIFIER`) is read from
+//!   `Navigation.applied` by `campaign_input`: in Legacy `Warcraft III.exe`
+//!   1.29.2.9231 `0x62f120` checks `subgrouporder != 0` AND `0x83fdc0()`
+//!   (`VK_CONTROL`/`VK_LCONTROL`/`VK_RCONTROL`) to set order-flag `0x4`
+//!   (remapped to packet bit `0x40` by `0x64c250`/`0x64be80`/`0x64c010`),
+//!   choosing active subgroup (`0x4f1dd0`, `[selection+0x1c0]`) over full
+//!   selection (`0x4f1e30`). It does not change subgroup sort order.
+//!
+//! HealthBars, FormationToggle and AutosaveReplay have no admitted runtime
+//! consumer and stay read-only preview in `original_options_preview`; they
+//! are not enabled here.
 //! Source defaults come from the selected client's option table via
 //! `Options defaults`: the control-key join is the reviewed initializer join
 //! in `docs/re-notes/original-options-initialization.md` (also
@@ -12,7 +21,11 @@
 use super::*;
 use pcx_play::options_defaults::Defaults;
 
-pub(crate) const CONTROLS: [(&str, &str); 1] = [("CustomKeysCheckBox", "customkeys")];
+pub(crate) const SUBGROUP_CHECKBOX: &str = "SubgroupCheckBox";
+pub(crate) const CONTROLS: [(&str, &str); 2] = [
+    ("CustomKeysCheckBox", "customkeys"),
+    (SUBGROUP_CHECKBOX, "subgrouporder"),
+];
 pub(crate) fn supports(name: &str) -> bool {
     CONTROLS.iter().any(|(c, _)| *c == name)
 }
@@ -25,6 +38,31 @@ fn checkbox(raw: &[u8]) -> Result<bool, String> {
         b"1" => Ok(true),
         _ => Err("fallback outside 0/1 checkbox profile".into()),
     }
+}
+pub(crate) fn default_for(
+    launcher: Option<&crate::launch_gui::Launcher>,
+    control: &str,
+) -> Result<bool, String> {
+    let source_key = key(control).ok_or_else(|| format!("{control}: unsupported control"))?;
+    let install = launcher.and_then(crate::launch_gui::selected_install);
+    crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
+        let origin = pcx_play::scripts::AssetIdentity {
+            source: source.into(),
+            edition: "selected menu client".into(),
+            version: "reviewed Legacy 1.29.2.9231 gameplay options profile".into(),
+        };
+        let defaults = Defaults::discover(image, origin, crate::campaign_game_input::DISCOVERY)
+            .map_err(|e| e.to_string())?;
+        let raw = defaults
+            .get(source_key)
+            .ok_or_else(|| format!("{control}: source preference missing"))?
+            .fallback;
+        checkbox(raw).map_err(|e| format!("{control}: {e}"))
+    })
+}
+#[cfg(test)]
+pub(crate) fn checkbox_fallback(raw: &[u8]) -> Result<bool, String> {
+    checkbox(raw)
 }
 pub(crate) fn defaults(
     launcher: Option<&crate::launch_gui::Launcher>,
@@ -219,6 +257,80 @@ mod tests {
         card.show_buttons(unit, &[(train, resolved)]);
         assert_eq!(card.button_for_keys(unit, &[0x54]).unwrap().kind, train);
         assert_eq!(card.button_for_keys(unit, &[0x46]), None);
+    }
+    #[test]
+    fn subgroup_attach_draft_cancel_save_reload() {
+        let mut world = World::new();
+        let entity = world.spawn_empty().id();
+        let mut nav = Navigation::default();
+        let control = SettingControl {
+            name: SUBGROUP_CHECKBOX.into(),
+            widget: Widget::Checkbox,
+        };
+        attach(&mut world.commands(), entity, &control, &mut nav, false).unwrap();
+        world.flush();
+        assert!(world.get::<Checked>(entity).is_none());
+        world.entity_mut(entity).insert(control);
+        world.insert_resource(nav);
+        world.insert_resource(Backend::default());
+        world.add_observer(super::super::checkbox_changed);
+        world.trigger(ValueChange {
+            source: entity,
+            value: true,
+            is_final: true,
+        });
+        world.flush();
+        let mut nav = world.remove_resource::<Navigation>().unwrap();
+        assert!(!nav.applied.toggles[SUBGROUP_CHECKBOX]);
+        assert!(nav.draft.toggles[SUBGROUP_CHECKBOX]);
+        nav.action("CancelButton");
+        assert!(!nav.draft.toggles[SUBGROUP_CHECKBOX]);
+        nav.draft.toggles.insert(SUBGROUP_CHECKBOX.into(), true);
+        let mut backend = world.remove_resource::<Backend>().unwrap();
+        let mut saved = String::new();
+        super::super::commit(&mut nav, &mut Window::default(), &mut backend, |t| {
+            saved = t.into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            super::super::decode_preferences(&saved)
+                .unwrap()
+                .settings
+                .toggles[SUBGROUP_CHECKBOX]
+        );
+        let control = SettingControl {
+            name: SUBGROUP_CHECKBOX.into(),
+            widget: Widget::Checkbox,
+        };
+        attach(&mut world.commands(), entity, &control, &mut nav, false).unwrap();
+        world.flush();
+        assert!(
+            world.get::<Checked>(entity).is_some(),
+            "saved true overrides source false"
+        );
+        assert_eq!(
+            crate::campaign_input::subgroup_order_enabled(true, Some(true), Some(b"0")),
+            Ok(true)
+        );
+        assert_eq!(
+            crate::campaign_input::subgroup_order_enabled(false, Some(true), Some(b"1")),
+            Ok(false)
+        );
+        assert_eq!(
+            crate::campaign_input::subgroup_order_enabled(true, Some(false), Some(b"1")),
+            Ok(false)
+        );
+        assert_eq!(
+            crate::campaign_input::subgroup_order_enabled(true, None, Some(b"0")),
+            Ok(false)
+        );
+        assert_eq!(
+            crate::campaign_input::subgroup_order_enabled(true, None, Some(b"1")),
+            Ok(true)
+        );
+        assert!(crate::campaign_input::subgroup_order_enabled(true, None, Some(b"2")).is_err());
+        assert!(crate::campaign_input::subgroup_order_enabled(true, None, None).is_err());
     }
     #[test]
     fn malformed_fallback_refuses() {

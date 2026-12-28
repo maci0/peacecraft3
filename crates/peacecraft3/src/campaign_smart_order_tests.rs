@@ -306,3 +306,67 @@ fn a_right_click_on_units_with_no_order_is_silent() {
             .is_empty()
     );
 }
+
+#[test]
+fn subgroup_order_flag_follows_ctrl_and_applied_option_and_filters_recipients() {
+    let mut rig = Rig::new(&row(), SCREEN);
+    let subgroup_flag = |rig: &Rig| rig.app.world().resource::<CampaignInput>().subgroup_orders;
+    let set_option = |rig: &mut Rig, value: bool| {
+        let mut nav = crate::menu_screens::Navigation::default();
+        nav.applied.toggles.insert(
+            crate::menu_settings::gameplay::SUBGROUP_CHECKBOX.into(),
+            value,
+        );
+        rig.app.insert_resource(nav);
+    };
+
+    // Unset (no Navigation / no selected client): Ctrl leaves subgroup_orders false.
+    rig.hold(KeyCode::ControlLeft, true);
+    rig.frame();
+    assert!(!subgroup_flag(&rig));
+    assert_eq!(rig.error(), None);
+
+    // Explicitly disabled: Ctrl still leaves subgroup_orders false.
+    set_option(&mut rig, false);
+    rig.frame();
+    assert!(!subgroup_flag(&rig));
+
+    // Enabled without Ctrl: false.
+    set_option(&mut rig, true);
+    rig.hold(KeyCode::ControlLeft, false);
+    rig.frame();
+    assert!(!subgroup_flag(&rig));
+
+    // Enabled with left or right Ctrl: true.
+    rig.hold(KeyCode::ControlLeft, true);
+    rig.frame();
+    assert!(subgroup_flag(&rig));
+    rig.hold(KeyCode::ControlLeft, false);
+    rig.hold(KeyCode::ControlRight, true);
+    rig.frame();
+    assert!(subgroup_flag(&rig));
+    rig.hold(KeyCode::ControlRight, false);
+    rig.frame();
+    assert!(!subgroup_flag(&rig));
+
+    // Mixed selection of two subgroups: full selection vs active subgroup only.
+    let (peon, hall) = (rig.units[0], rig.units[5]);
+    rig.select(&[peon, hall]);
+    let mut session = rig
+        .app
+        .world_mut()
+        .resource_mut::<MapScriptSession<MapStartupHost>>();
+    let objects = session.host().unwrap().objects_mut();
+    assert_eq!(order_recipients(objects, false), Ok(vec![peon, hall]));
+    let first_group = order_recipients(objects, true).unwrap();
+    let expected_first = objects
+        .subgroup_units_of(objects.active_unit().unwrap().unwrap())
+        .unwrap();
+    assert_eq!(first_group, expected_first);
+    assert_eq!(first_group.len(), 1);
+    objects.cycle_subgroup(true).unwrap();
+    let second_group = order_recipients(objects, true).unwrap();
+    assert_eq!(second_group.len(), 1);
+    assert_ne!(second_group, first_group);
+    assert_eq!(order_recipients(objects, false), Ok(vec![peon, hall]));
+}
