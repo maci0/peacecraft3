@@ -1351,6 +1351,27 @@ fn construction_uses_full_authored_footprint_without_relocating_blocked_cells() 
 }
 
 #[test]
+fn construction_position_matches_footprint_geometry_snap_parity() {
+    // `6x6` footprint has `parity = 1`, so `geometry.snap` aligns to `64*k + 32`.
+    let mut p = geometry_placement(0, [6, 6]);
+    let snapped = p
+        .construction_position(None, [128., 128.], 0., "parity.tga", 0, 0)
+        .unwrap()
+        .unwrap();
+    let created = p
+        .prepare_class(
+            [snapped[0], snapped[1]],
+            None,
+            "parity.tga",
+            0.,
+            Movement::NoMovement,
+        )
+        .unwrap();
+    assert_eq!(snapped, [160., 160.]);
+    assert_eq!(created.position, snapped);
+}
+
+#[test]
 fn construction_checks_live_blight_for_each_footprint_cell() {
     use crate::terrain_blight::{
         Growth, GrowthSpec, InitialBlight,

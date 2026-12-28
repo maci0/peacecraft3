@@ -2069,9 +2069,12 @@ impl ObjectHost {
             if let Some(mine) = linked {
                 self.show_linked_mine(mine)?;
             }
-            return Err(
-                self.construction_error("construction creation differs from prepared placement")
-            );
+            return Err(self.construction_error(format!(
+                "construction creation differs from prepared placement: kind={} linked={} requested={position:?} created={:?}",
+                String::from_utf8_lossy(&kind.to_be_bytes()),
+                linked.is_some(),
+                prepared.record.position
+            )));
         }
         if let Some(gold_now) = copied_gold {
             if prepared.record.resource_amount.is_none() {

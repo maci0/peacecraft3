@@ -1727,6 +1727,20 @@ impl Placement {
             return Err(fail("construction requires quarter-turn facing"));
         }
         let quarter = turns.rem_euclid(4.) as u8;
+        // Align with the creation snap in `candidate_mode` (`0x687ca0`) when footprint geometry
+        // is admitted so `construction_position` and `prepare_unit_creation` agree on parity.
+        let request = if let Some(geometry) = self.rules.footprint_geometry() {
+            geometry
+                .snap(
+                    request,
+                    self.world_bounds(),
+                    input.dimensions,
+                    geometry.building_quarter(),
+                )
+                .map_err(fail)?
+        } else {
+            request
+        };
         let size = self.rules.cell_size();
         let mut anchor = [0i64; 2];
         for axis in 0..2 {
