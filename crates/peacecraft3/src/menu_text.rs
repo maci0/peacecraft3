@@ -102,6 +102,8 @@ pub struct Span {
     /// True when the run sits inside a `|C…|R` pair, i.e. is the hotkey and is
     /// drawn in the template's highlight colour.
     pub hotkey: bool,
+    /// Authored `[r, g, b, a]` bytes from `|CAARRGGBB`, when specified.
+    pub colour: Option<[u8; 4]>,
 }
 
 /// A label parsed from the original's `|C…|R` markup.
@@ -126,7 +128,7 @@ impl Label {
     pub fn parse(raw: &str) -> Result<Self, TextError> {
         let mut spans: Vec<Span> = Vec::new();
         let mut plain = String::new();
-        let mut highlighted: Option<String> = None;
+        let mut highlighted: Option<([u8; 4], String)> = None;
         let bytes = raw.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -139,26 +141,33 @@ impl Label {
                         let hex = raw
                             .get(i + 2..i + 10)
                             .ok_or_else(|| TextError::BadColourRun(raw.to_string()))?;
-                        if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                             return Err(TextError::BadColourRun(raw.to_string()));
                         }
+                        let byte = |range: std::ops::Range<usize>| {
+                            u8::from_str_radix(&hex[range], 16)
+                                .map_err(|_| TextError::BadColourRun(raw.to_string()))
+                        };
+                        let argb = [byte(2..4)?, byte(4..6)?, byte(6..8)?, byte(0..2)?];
                         if !plain.is_empty() {
                             spans.push(Span {
                                 text: std::mem::take(&mut plain),
                                 hotkey: false,
+                                colour: None,
                             });
                         }
-                        highlighted = Some(String::new());
+                        highlighted = Some((argb, String::new()));
                         i += 10;
                         continue;
                     }
                     b'R' | b'r' => {
-                        let run = highlighted
+                        let (colour, run) = highlighted
                             .take()
                             .ok_or_else(|| TextError::UnterminatedColour(raw.to_string()))?;
                         spans.push(Span {
                             text: run,
                             hotkey: true,
+                            colour: Some(colour),
                         });
                         i += 2;
                         continue;
@@ -166,7 +175,7 @@ impl Label {
                     b'n' | b'N' => {
                         // The original's line break inside a label.
                         match highlighted.as_mut() {
-                            Some(run) => run.push('\n'),
+                            Some((_, run)) => run.push('\n'),
                             None => plain.push('\n'),
                         }
                         i += 2;
@@ -178,7 +187,7 @@ impl Label {
             // A multi-byte character must be pushed whole.
             let ch = raw[i..].chars().next().unwrap_or('\u{fffd}');
             match highlighted.as_mut() {
-                Some(run) => run.push(ch),
+                Some((_, run)) => run.push(ch),
                 None => plain.push(ch),
             }
             i += ch.len_utf8();
@@ -190,6 +199,7 @@ impl Label {
             spans.push(Span {
                 text: plain,
                 hotkey: false,
+                colour: None,
             });
         }
         Ok(Self { spans })
@@ -650,12 +660,22 @@ mod tests {
             l.spans[0],
             Span {
                 text: "E".to_string(),
-                hotkey: false
+                hotkey: false,
+                colour: None,
             }
         );
         assert_eq!(l.spans[1].text, "x");
         assert!(l.spans[1].hotkey);
+        assert_eq!(l.spans[1].colour, Some([0xff, 0xff, 0xff, 0xff]));
         assert_eq!(l.spans[2].text, "it");
+        assert_eq!(l.spans[2].colour, None);
+    }
+
+    #[test]
+    fn colour_run_preserves_authored_argb_bytes() {
+        let l = Label::parse("|C80112233O|RK").unwrap();
+        assert_eq!(l.spans[0].colour, Some([0x11, 0x22, 0x33, 0x80]));
+        assert_eq!(l.spans[1].colour, None);
     }
 
     /// Markup that is malformed is refused, not silently flattened.

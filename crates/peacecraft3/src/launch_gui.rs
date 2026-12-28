@@ -3501,7 +3501,12 @@ fn apply_menu_text(
                         ..default()
                     },
                     bevy::text::LineHeight::RelativeToFont(1.0),
-                    TextColor(if run.hotkey { hot } else { normal }),
+                    // Inline |CAARRGGBB...|R overrides FontDisabledColor too (e.g. KEY_OK = "|CffffffffO|RK").
+                    TextColor(match run.colour {
+                        Some([r, g, b, a]) => crate::menu_composition::colour_u8(r, g, b, a),
+                        None if run.hotkey => hot,
+                        None => normal,
+                    }),
                 ))
                 .id();
             commands.entity(entity).add_child(child);
