@@ -1691,6 +1691,11 @@ impl ObjectHost {
                 {
                     return self.order_cargo_load(*caster, target);
                 }
+                if let (Some(id), Value::Handle(caster)) = (order, unit)
+                    && self.is_cargo_unload_order(id)
+                {
+                    return self.order_cargo_unload_one(*caster, target);
+                }
                 if let (Value::Str(text), Value::Handle(caster), Value::Handle(mine)) =
                     (&args[1], unit, target)
                     && text == super::entangle::INSTANT_ORDER
