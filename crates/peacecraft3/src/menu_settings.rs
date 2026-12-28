@@ -28,6 +28,8 @@ pub(crate) mod gameplay;
 
 #[path = "menu_sound_preference.rs"]
 pub(crate) mod sound_preference;
+#[path = "menu_video_settings.rs"]
+pub(crate) mod video;
 
 #[path = "menu_slider.rs"]
 mod slider;
@@ -305,6 +307,7 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
             "MusicCheckBox" | "SoundCheckBox" | "MouseScrollDisableCheckBox" | "TooltipsCheckBox"
         ) && !gameplay::supports(name)
             && !sound_preference::supports(name)
+            && !video::supports(name)
     }) {
         return Err("Saved settings contain an unsupported toggle".into());
     }
@@ -1565,6 +1568,24 @@ fn attach_controls(
                 )
             })
         });
+    let video_defaults = controls
+        .iter()
+        .any(|(_, c)| video::supports(&c.name))
+        .then(|| {
+            let install = launcher
+                .as_deref()
+                .and_then(crate::launch_gui::selected_install);
+            crate::menu_lighting::with_client_image(install.as_deref(), |source, image| {
+                video::defaults(
+                    image,
+                    pcx_play::scripts::AssetIdentity {
+                        source: source.into(),
+                        edition: "selected menu client".into(),
+                        version: "reviewed Legacy 1.29.2.9231 video-preference profile".into(),
+                    },
+                )
+            })
+        });
     let tooltip = controls
         .iter()
         .any(|(_, c)| c.name == "TooltipsCheckBox")
@@ -1584,6 +1605,24 @@ fn attach_controls(
             })
         });
     for (entity, control) in &controls {
+        if video::supports(&control.name) {
+            let result = video_defaults
+                .as_ref()
+                .expect("video-preference batch")
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|seeds| {
+                    let seed = *seeds
+                        .get(&control.name)
+                        .ok_or_else(|| format!("{}: source default missing", control.name))?;
+                    video::attach(control, &mut nav, seed)
+                });
+            if let Err(error) = result {
+                commands.entity(entity).insert(InteractionDisabled);
+                nav.notice = format!("{}: {error}", control.name);
+            }
+            continue;
+        }
         if sound_preference::supports(&control.name) {
             let result = sound_defaults
                 .as_ref()
@@ -1813,6 +1852,7 @@ fn labels(
     nav: Res<Navigation>,
     mut labels: Query<(&SettingValue, &mut Text)>,
     controls: Query<SettingLabelData>,
+    cache: Option<Res<crate::launch_gui::MenuArtCache>>,
 ) {
     for (owner, mut text) in &mut labels {
         let Ok((control, checked, preview, slider)) = controls.get(owner.0) else {
@@ -1846,6 +1886,21 @@ fn labels(
                     .as_ref()
                     .map(|labels| labels[index].clone())
                     .unwrap_or_default()
+            }
+            Widget::Popup { choices } if control.name == video::SHADOWS_MENU => {
+                let enabled = nav
+                    .draft
+                    .toggles
+                    .get(&control.name)
+                    .or_else(|| nav.applied.toggles.get(&control.name))
+                    .copied()
+                    .unwrap_or(true);
+                cache
+                    .as_deref()
+                    .and_then(|cache| cache.strings.as_deref())
+                    .and_then(|strings| video::choice_labels(choices, strings).ok())
+                    .map(|labels| labels[usize::from(enabled)].clone())
+                    .unwrap_or_else(|| "Unavailable".into())
             }
             Widget::Popup { .. } => preview
                 .and_then(|p| p.popup.clone())

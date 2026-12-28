@@ -141,6 +141,7 @@ fn draw(
     (requests, sources): (Res<MapRequests>, Res<SelectedMapSources>),
     mut state: ResMut<CampaignUnitShadows>,
     assets: crate::campaign_selection::DrawAssets,
+    navigation: Option<Res<crate::menu_screens::Navigation>>,
 ) {
     let crate::campaign_selection::DrawAssets {
         mut meshes,
@@ -161,6 +162,15 @@ fn draw(
             session: witness,
             ..default()
         };
+        return;
+    }
+    if !crate::menu_settings::video::unit_shadows_enabled(
+        navigation.as_deref().map(|nav| &nav.applied),
+    ) {
+        for drawn in std::mem::take(&mut state.drawn).into_values() {
+            commands.entity(drawn.entity).despawn();
+            meshes.remove(drawn.mesh.id());
+        }
         return;
     }
     let Some(context) = ground.context.clone().filter(|ground| {

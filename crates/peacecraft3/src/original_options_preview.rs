@@ -361,8 +361,7 @@ fn decimal(raw: &[u8]) -> Option<usize> {
     std::str::from_utf8(raw).ok()?.parse().ok()
 }
 /// Borrowed, unique complete record lookup; no key-as-label fallback or clone before bounds.
-#[cfg(any(test, not(target_arch = "wasm32")))]
-fn localized<'a>(strings: &'a str, key: &str) -> Result<&'a str, &'static str> {
+pub(crate) fn localized<'a>(strings: &'a str, key: &str) -> Result<&'a str, &'static str> {
     let mut value = None;
     for line in strings.lines() {
         let Some((name, rest)) = line.trim().split_once(char::is_whitespace) else {

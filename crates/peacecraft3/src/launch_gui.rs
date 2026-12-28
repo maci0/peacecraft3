@@ -193,6 +193,9 @@ struct ResolutionChoice(crate::menu_screens::OfferedResolution);
 #[derive(Component)]
 struct DifficultyChoice(i32);
 
+#[derive(Component)]
+struct ShadowsChoice(usize);
+
 #[derive(Component, Default)]
 struct ResolutionScroll {
     viewport_size: Vec2,
@@ -1595,6 +1598,88 @@ fn open_difficulty_popup(
     Ok(())
 }
 
+/// Opens the two-choice (`OFF`, `ON`) unit-shadows popup from `OptionsMenu.fdf`.
+fn open_shadows_popup(
+    commands: &mut Commands,
+    root: Entity,
+    cache: &MenuArtCache,
+    navigation: &crate::menu_screens::Navigation,
+) -> Result<(), String> {
+    let fdf = cache
+        .fdf
+        .as_ref()
+        .ok_or("Screen definitions are still loading")?;
+    let strings = cache
+        .strings
+        .as_deref()
+        .ok_or("Localized strings are still loading")?;
+    let frame = crate::menu_settings::video::SHADOWS_MENU;
+    let Some(crate::menu_screens::Widget::Popup { choices }) =
+        crate::menu_screens::widget(fdf, frame).map_err(|e| e.to_string())?
+    else {
+        return Err(format!("{frame}: missing authored popup widget"));
+    };
+    let labels = crate::menu_settings::video::choice_labels(&choices, strings)?;
+    let PopupShell {
+        scroller,
+        style,
+        highlight,
+        font,
+        height,
+    } = spawn_popup_shell(commands, root, cache, frame, frame, labels.len())?;
+    let initial_focus = usize::from(
+        navigation
+            .draft
+            .toggles
+            .get(frame)
+            .or_else(|| navigation.applied.toggles.get(frame))
+            .copied()
+            .unwrap_or(true),
+    );
+    for (index, label) in labels.into_iter().enumerate() {
+        let choice = commands
+            .spawn((
+                Button,
+                Hovered::default(),
+                ShadowsChoice(index),
+                ResolutionChoiceColours {
+                    normal: menu_colour(style.colour),
+                    highlight,
+                },
+                Name::new(label.clone()),
+                bevy::input_focus::tab_navigation::TabIndex(index as i32),
+                Node {
+                    min_height: Val::Vh(height / crate::mainmenu::FRAME_H * 100.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::FlexStart,
+                    ..default()
+                },
+            ))
+            .with_child((
+                Text::new(label),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: bevy::text::FontSize::Vh(
+                        style.height / crate::mainmenu::FRAME_H * 100.0,
+                    ),
+                    ..default()
+                },
+                TextColor(menu_colour(style.colour)),
+                Pickable::IGNORE,
+            ))
+            .id();
+        commands.entity(scroller).add_child(choice);
+        if index == initial_focus {
+            commands.queue(move |world: &mut World| {
+                if let Some(mut focus) = world.get_resource_mut::<bevy::input_focus::InputFocus>() {
+                    focus.set(choice, bevy::input_focus::FocusCause::Auto);
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Marker for the menu layer, so it can be dismissed once a choice is made.
 #[derive(Component)]
 pub(crate) struct MenuLayer;
@@ -2382,7 +2467,7 @@ pub(crate) struct MenuArtCache {
     /// layer cannot be derived from it; reported once rather than every frame.
     fdf_failed: bool,
     /// `GlobalStrings.fdf`, the labels' source.
-    strings: Option<String>,
+    pub(crate) strings: Option<String>,
     /// `StandardTemplates.fdf`, the label style's source.
     templates: Option<String>,
     /// `MainMenu.fdf`, whose text frames carry per-entry style records.
@@ -4266,7 +4351,11 @@ type PopupChoiceItem = (
     &'static Children,
     &'static ResolutionChoiceColours,
 );
-type PopupChoiceFilter = Or<(With<ResolutionChoice>, With<DifficultyChoice>)>;
+type PopupChoiceFilter = Or<(
+    With<ResolutionChoice>,
+    With<DifficultyChoice>,
+    With<ShadowsChoice>,
+)>;
 
 fn scroll_resolution_popup(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
@@ -4402,6 +4491,7 @@ pub(crate) struct MenuClickQueries<'w, 's> {
     backend: ResMut<'w, crate::menu_settings::Backend>,
     choices: Query<'w, 's, &'static ResolutionChoice>,
     difficulty_choices: Query<'w, 's, &'static DifficultyChoice>,
+    shadows_choices: Query<'w, 's, &'static ShadowsChoice>,
     popups: Query<'w, 's, Entity, With<ResolutionPopup>>,
     roots: Query<'w, 's, Entity, With<ControlRoot>>,
     cache: Res<'w, MenuArtCache>,
@@ -4445,6 +4535,7 @@ pub(crate) fn apply_menu_clicks(
         mut backend,
         choices,
         difficulty_choices,
+        shadows_choices,
         popups,
         roots,
         cache,
@@ -4484,6 +4575,16 @@ pub(crate) fn apply_menu_clicks(
                 commands.entity(entity).despawn();
             }
             focus_popup_control(&mut commands, crate::menu_settings::DIFFICULTY_CONTROL);
+            continue;
+        }
+        if let Ok(choice) = shadows_choices.get(*entity) {
+            if let Err(error) = crate::menu_settings::video::select(&mut navigation, choice.0) {
+                navigation.notice = error;
+            }
+            for entity in &popups {
+                commands.entity(entity).despawn();
+            }
+            focus_popup_control(&mut commands, crate::menu_settings::video::SHADOWS_MENU);
             continue;
         }
         if cogs.contains(*entity) {
@@ -4532,6 +4633,17 @@ pub(crate) fn apply_menu_clicks(
                     && let Ok(root) = roots.single()
                     && let Err(error) =
                         open_difficulty_popup(&mut commands, root, &cache, &navigation)
+                {
+                    navigation.notice = error;
+                }
+            }
+            crate::menu_settings::video::SHADOWS_MENU => {
+                for entity in &popups {
+                    commands.entity(entity).despawn();
+                }
+                if popups.is_empty()
+                    && let Ok(root) = roots.single()
+                    && let Err(error) = open_shadows_popup(&mut commands, root, &cache, &navigation)
                 {
                     navigation.notice = error;
                 }

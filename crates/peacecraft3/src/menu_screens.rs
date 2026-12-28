@@ -426,6 +426,7 @@ pub fn supported(name: &str) -> bool {
     ) || crate::menu_settings::camera::supports(name)
         || crate::menu_settings::gameplay::supports(name)
         || crate::menu_settings::sound_preference::supports(name)
+        || crate::menu_settings::video::supports(name)
 }
 
 #[derive(Component)]
