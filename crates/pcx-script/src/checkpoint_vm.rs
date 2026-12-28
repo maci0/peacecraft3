@@ -262,10 +262,10 @@ fn frame_out(
     declarations: &Declarations<'_>,
 ) -> Result<(), String> {
     out.list(frame.len())?;
-    for (name, slot) in frame {
+    for (name, slot) in frame.sorted_entries() {
         let (kind, array) = slot_parts(slot);
         let selector = declarations
-            .get(name.as_str())
+            .get(name)
             .and_then(|decls| {
                 decls
                     .iter()
@@ -281,8 +281,8 @@ fn frame_out(
             Slot::Scalar(value, _) => out.value(value)?,
             Slot::Array(values, _) => {
                 out.list(values.len())?;
-                for (index, value) in values {
-                    out.i32(*index)?;
+                for (index, value) in values.sorted_entries() {
+                    out.i32(index)?;
                     out.value(value)?;
                 }
             }
@@ -530,7 +530,7 @@ where
             let kind = kind_copy(&mut self.input, decl.kind)?;
             let slot = if decl.array {
                 let count = self.input.list()?;
-                let mut values = BTreeMap::new();
+                let mut values = ArrayStore::new();
                 for _ in 0..count {
                     let index = self.input.i32()?;
                     if values.contains_key(&index) {
@@ -791,8 +791,8 @@ where
             self.input.owned(name.len())?;
         }
         Ok(Activation {
-            name: function.name.clone(),
-            source: function.source.clone(),
+            name: NameKey::from_str(&function.name),
+            source: NameKey::from_str(&function.source),
             ret: function.ret.clone(),
             span: function.span,
             body,
@@ -818,10 +818,10 @@ fn activation_out(
     program: &Program,
 ) -> Result<(), String> {
     let id = program
-        .function_id(&activation.name)
+        .function_id(activation.name.as_str())
         .ok_or("checkpoint activation is foreign to its program")?;
     let function = &program.functions()[id.index()];
-    if function.source != activation.source
+    if function.source != activation.source.as_str()
         || function.span != activation.span
         || function.ret != activation.ret
         || function.body.as_deref().unwrap_or(&[]) != activation.body.as_ref()

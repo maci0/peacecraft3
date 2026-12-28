@@ -299,15 +299,250 @@ pub enum Exec {
     Checkpoint,
 }
 
+const DENSE_ARRAY_LIMIT: usize = 256;
+
+/// Dense-fast-path storage for JASS arrays (`0..256` in a flat `Vec`, fallback to `BTreeMap`).
+#[derive(Default)]
+struct ArrayStore {
+    dense: Vec<Option<Value>>,
+    dense_len: usize,
+    sparse: BTreeMap<i32, Value>,
+}
+
+impl ArrayStore {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn len(&self) -> usize {
+        self.dense_len + self.sparse.len()
+    }
+
+    fn contains_key(&self, index: &i32) -> bool {
+        let idx = *index;
+        if (0..DENSE_ARRAY_LIMIT as i32).contains(&idx) {
+            self.dense.get(idx as usize).is_some_and(Option::is_some)
+        } else {
+            self.sparse.contains_key(index)
+        }
+    }
+
+    fn get(&self, index: &i32) -> Option<&Value> {
+        let idx = *index;
+        if (0..DENSE_ARRAY_LIMIT as i32).contains(&idx) {
+            self.dense.get(idx as usize).and_then(Option::as_ref)
+        } else {
+            self.sparse.get(index)
+        }
+    }
+
+    fn insert(&mut self, index: i32, value: Value) {
+        if (0..DENSE_ARRAY_LIMIT as i32).contains(&index) {
+            let idx = index as usize;
+            if idx >= self.dense.len() {
+                self.dense.resize(idx + 1, None);
+            }
+            if self.dense[idx].replace(value).is_none() {
+                self.dense_len += 1;
+            }
+        } else {
+            self.sparse.insert(index, value);
+        }
+    }
+
+    /// Yield all `(index, &value)` pairs in ascending `i32` order (for checkpoints).
+    fn sorted_entries(&self) -> Vec<(i32, &Value)> {
+        let mut out = Vec::with_capacity(self.len());
+        for (&k, v) in self.sparse.range(..0) {
+            out.push((k, v));
+        }
+        for (i, slot) in self.dense.iter().enumerate() {
+            if let Some(v) = slot {
+                out.push((i as i32, v));
+            }
+        }
+        for (&k, v) in self.sparse.range(DENSE_ARRAY_LIMIT as i32..) {
+            out.push((k, v));
+        }
+        out
+    }
+}
+
 /// One variable: a scalar or an array, plus the type its declaration spelled.
 /// JASS scopes a `local … array` per function, so it belongs in the frame and
 /// not in one program-wide table.
 enum Slot {
     Scalar(Value, TypeKind),
-    Array(BTreeMap<i32, Value>, TypeKind),
+    Array(ArrayStore, TypeKind),
 }
 
-type Frame = BTreeMap<String, Slot>;
+const SMALL_FRAME_LIMIT: usize = 24;
+
+/// Inline-first identifier key: stores names up to 23 bytes inline (zero heap allocation),
+/// falling back to `String` for longer names. Same size as `String` (24 bytes on 64-bit).
+#[derive(Clone, Debug)]
+enum NameKey {
+    Inline { len: u8, buf: [u8; 23] },
+    Heap(String),
+}
+
+impl NameKey {
+    #[inline]
+    fn from_str(s: &str) -> Self {
+        if s.len() <= 23 {
+            let mut buf = [0u8; 23];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            Self::Inline {
+                len: s.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(s.to_owned())
+        }
+    }
+
+    #[inline]
+    fn from_string(s: String) -> Self {
+        if s.len() <= 23 {
+            Self::from_str(&s)
+        } else {
+            Self::Heap(s)
+        }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { len, buf } => {
+                std::str::from_utf8(&buf[..*len as usize]).expect("NameKey stores valid UTF-8")
+            }
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+}
+
+/// Fast variable frame: flat contiguous `Vec` for small local scopes, `HashMap` for large scopes
+/// (such as `Blizzard.j` globals). Pooled across calls on `Vm` to eliminate per-call allocations.
+enum Frame {
+    Small(Vec<(NameKey, Slot)>),
+    Large(std::collections::HashMap<String, Slot>),
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Frame {
+    fn new() -> Self {
+        Self::Small(Vec::new())
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Small(v) => v.clear(),
+            Self::Large(m) => m.clear(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Small(v) => v.len(),
+            Self::Large(m) => m.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    #[inline]
+    fn get(&self, name: &str) -> Option<&Slot> {
+        match self {
+            Self::Small(v) => v.iter().find(|(k, _)| k.as_str() == name).map(|(_, s)| s),
+            Self::Large(m) => m.get(name),
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self, name: &str) -> Option<&mut Slot> {
+        match self {
+            Self::Small(v) => v
+                .iter_mut()
+                .find(|(k, _)| k.as_str() == name)
+                .map(|(_, s)| s),
+            Self::Large(m) => m.get_mut(name),
+        }
+    }
+
+    fn insert_str(&mut self, name: &str, slot: Slot) {
+        match self {
+            Self::Small(v) => {
+                if let Some((_, existing)) = v.iter_mut().find(|(k, _)| k.as_str() == name) {
+                    *existing = slot;
+                    return;
+                }
+                if v.len() >= SMALL_FRAME_LIMIT {
+                    let mut map = std::collections::HashMap::with_capacity(v.len() * 2);
+                    for (k, s) in v.drain(..) {
+                        map.insert(k.as_str().to_owned(), s);
+                    }
+                    map.insert(name.to_owned(), slot);
+                    *self = Self::Large(map);
+                } else {
+                    v.push((NameKey::from_str(name), slot));
+                }
+            }
+            Self::Large(m) => {
+                if let Some(existing) = m.get_mut(name) {
+                    *existing = slot;
+                } else {
+                    m.insert(name.to_owned(), slot);
+                }
+            }
+        }
+    }
+
+    fn insert(&mut self, name: String, slot: Slot) {
+        match self {
+            Self::Small(v) => {
+                if let Some((_, existing)) = v.iter_mut().find(|(k, _)| k.as_str() == name.as_str())
+                {
+                    *existing = slot;
+                    return;
+                }
+                if v.len() >= SMALL_FRAME_LIMIT {
+                    let mut map = std::collections::HashMap::with_capacity(v.len() * 2);
+                    for (k, s) in v.drain(..) {
+                        map.insert(k.as_str().to_owned(), s);
+                    }
+                    map.insert(name, slot);
+                    *self = Self::Large(map);
+                } else {
+                    v.push((NameKey::from_string(name), slot));
+                }
+            }
+            Self::Large(m) => {
+                m.insert(name, slot);
+            }
+        }
+    }
+
+    /// Yield all `(&str, &Slot)` pairs sorted by variable name (for deterministic checkpoints).
+    fn sorted_entries(&self) -> Vec<(&str, &Slot)> {
+        let mut out: Vec<(&str, &Slot)> = match self {
+            Self::Small(v) => v.iter().map(|(k, s)| (k.as_str(), s)).collect(),
+            Self::Large(m) => m.iter().map(|(k, s)| (k.as_str(), s)).collect(),
+        };
+        out.sort_unstable_by_key(|(a, _)| *a);
+        out
+    }
+}
 
 /// Control produced while executing a statement list.
 enum Flow {
@@ -470,8 +705,8 @@ struct Spawn {
 }
 
 struct Activation {
-    name: String,
-    source: String,
+    name: NameKey,
+    source: NameKey,
     ret: TypeRef,
     span: Span,
     body: Arc<[Stmt]>,
@@ -495,6 +730,10 @@ pub struct Vm<'a, H: Host, P: Deref<Target = Program> = &'a Program> {
     globals: Frame,
     /// Parked and running activations, outermost first. Empty means idle.
     stack: Vec<Activation>,
+    /// Recycled local frames to avoid allocating a new frame buffer on every call.
+    frame_pool: Vec<Frame>,
+    /// Recycled call argument vectors to avoid allocating a new `Vec<Value>` on every call.
+    arg_pool: Vec<Vec<Value>>,
     steps: u64,
     depth: u32,
     /// Whether `debug` statements run. Defaults to `true`, so a harness sees
@@ -546,6 +785,8 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
             host,
             globals: Frame::new(),
             stack: Vec::new(),
+            frame_pool: Vec::new(),
+            arg_pool: Vec::new(),
             steps: 0,
             depth: 0,
             run_debug: true,
@@ -648,7 +889,10 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
             Exec::Finished(value) => Ok(value),
             Exec::Checkpoint => Err(self.checkpoint_owner_error()),
             Exec::Suspended => {
-                self.error_source = self.stack.last().map(|frame| frame.source.clone());
+                self.error_source = self
+                    .stack
+                    .last()
+                    .map(|frame| frame.source.as_str().to_owned());
                 Err(crate::Error::run(
                     self.suspended_span.unwrap_or(Span::EMPTY),
                     "script thread suspended; resume the VM instead of reading a finished value",
@@ -747,7 +991,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
     }
 
     fn checkpoint_owner_error(&mut self) -> crate::Error {
-        self.error_source = self.stack.last().map(|a| a.source.clone());
+        self.error_source = self.stack.last().map(|a| a.source.as_str().to_owned());
         crate::Error::run(
             self.checkpoint_span.unwrap_or(Span::EMPTY),
             "whole-world checkpoint pending; resume through its owning caller",
@@ -849,7 +1093,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         self.busy = false;
         if result.is_err() {
             if self.error_source.is_none() {
-                self.error_source = self.stack.last().map(|a| a.source.clone());
+                self.error_source = self.stack.last().map(|a| a.source.as_str().to_owned());
             }
             self.stack.clear();
             self.spawns.clear();
@@ -1026,7 +1270,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                         return Err(error);
                     }
                 },
-                None if array => Slot::Array(BTreeMap::new(), kind),
+                None if array => Slot::Array(ArrayStore::new(), kind),
                 None => Slot::Scalar(Value::Null, kind),
             };
             self.globals.insert(name, slot);
@@ -1041,26 +1285,45 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         self.drive_until(base)
     }
 
+    fn take_args(&mut self, count: usize) -> Vec<Value> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut v = self.arg_pool.pop().unwrap_or_default();
+        v.clear();
+        v
+    }
+
+    fn recycle_args(&mut self, mut argv: Vec<Value>) {
+        if argv.capacity() > 0 && argv.capacity() <= 64 && self.arg_pool.len() < 32 {
+            argv.clear();
+            self.arg_pool.push(argv);
+        }
+    }
+
     fn push_activation(
         &mut self,
         name: &str,
-        argv: Vec<Value>,
+        mut argv: Vec<Value>,
         span: Span,
     ) -> Result<(), crate::Error> {
-        // One name lookup per call; params, span and the body Arc are borrowed
-        // from the program while coercing, copied only for the activation.
         let func_span;
         let body;
-        let mut frame = Frame::new();
+        let func_source;
+        let func_ret;
+        let mut frame = self.frame_pool.pop().unwrap_or_default();
+        frame.clear();
         {
             let found = self.program.function(name).ok_or_else(|| {
                 crate::Error::run(span, format!("`{name}` is not a function in this program"))
             })?;
             func_span = found.span;
             body = found.body.clone().unwrap_or_default();
+            func_source = NameKey::from_str(&found.source);
+            func_ret = found.ret.clone();
             if found.params.len() != argv.len() {
                 let report_span = if span == Span::EMPTY {
-                    self.error_source = Some(found.source.clone());
+                    self.error_source = Some(func_source.as_str().to_owned());
                     func_span
                 } else {
                     span
@@ -1082,31 +1345,25 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                 ));
             }
             let report = if span == Span::EMPTY { func_span } else { span };
-            // argv is consumed without cloning each Value (coerce only
-            // transforms Int->Real).
-            for (p, v) in found.params.iter().zip(argv) {
+            // argv is drained without cloning each Value and recycled into arg_pool.
+            for (p, v) in found.params.iter().zip(argv.drain(..)) {
                 let value = match self.coerce_declared(p.ty.array, &p.ty.kind, v, report) {
                     Ok(value) => value,
                     Err(error) => {
                         if span == Span::EMPTY {
-                            self.error_source = Some(found.source.clone());
+                            self.error_source = Some(func_source.as_str().to_owned());
                         }
                         return Err(error);
                     }
                 };
-                frame.insert(
-                    p.name.as_str().to_string(),
-                    Slot::Scalar(value, p.ty.kind.clone()),
-                );
+                frame.insert_str(p.name.as_str(), Slot::Scalar(value, p.ty.kind.clone()));
             }
         }
-        // The activation needs its own source/return/name for error reports
-        // and implicit-return handling while the body runs.
-        let found = self.program.function(name).expect("checked above");
+        self.recycle_args(argv);
         self.stack.push(Activation {
-            name: name.to_string(),
-            source: found.source.clone(),
-            ret: found.ret.clone(),
+            name: NameKey::from_str(name),
+            source: func_source,
+            ret: func_ret,
             span: func_span,
             body,
             frame,
@@ -1182,7 +1439,12 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                 }
                 TopStop::Switched => {}
                 TopStop::Finished(value) => {
-                    self.stack.pop();
+                    if let Some(mut act) = self.stack.pop()
+                        && self.frame_pool.len() < 32
+                    {
+                        act.frame.clear();
+                        self.frame_pool.push(act.frame);
+                    }
                     self.depth = self.depth.saturating_sub(1);
                     if let Some(spawn) = self.spawns.last_mut()
                         && self.stack.len() == spawn.base
@@ -1191,7 +1453,8 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                             let span = spawn.span;
                             if let Err(error) = self.push_thread_callback(id, span) {
                                 if self.error_source.is_none() {
-                                    self.error_source = self.stack.last().map(|a| a.source.clone());
+                                    self.error_source =
+                                        self.stack.last().map(|a| a.source.as_str().to_owned());
                                 }
                                 return Err(error);
                             }
@@ -1252,7 +1515,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
             Ok(Flow::Return(value)) => Ok(TopStop::Finished(value)),
             Ok(Flow::Normal) | Ok(Flow::Exit) => {
                 let act = &self.stack[idx];
-                match implicit_return(&act.ret, &act.name, act.span) {
+                match implicit_return(&act.ret, act.name.as_str(), act.span) {
                     Ok(value) => Ok(TopStop::Finished(value)),
                     Err(error) => self.note_activation_error(idx, error),
                 }
@@ -1271,7 +1534,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         error: crate::Error,
     ) -> Result<T, crate::Error> {
         if self.error_source.is_none() {
-            self.error_source = Some(self.stack[idx].source.clone());
+            self.error_source = Some(self.stack[idx].source.as_str().to_owned());
         }
         Err(error)
     }
@@ -1641,22 +1904,26 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
         }
         let Some(init) = &v.init else {
             let slot = if v.ty.array {
-                Slot::Array(BTreeMap::new(), v.ty.kind.clone())
+                Slot::Array(ArrayStore::new(), v.ty.kind.clone())
             } else {
                 Slot::Scalar(Value::Null, v.ty.kind.clone())
             };
-            frame.insert(v.name.as_str().to_string(), slot);
+            frame.insert_str(v.name.as_str(), slot);
             return Ok(Flow::Normal);
         };
-        let name = v.name.as_str().to_string();
-        let ty = v.ty.kind.clone();
         match self.eval_expr(init, frame)? {
             ExprOut::Value(value) => {
-                let value = self.coerce_declared(false, &ty, value, init.span())?;
-                frame.insert(name, Slot::Scalar(value, ty));
+                let value = self.coerce_declared(false, &v.ty.kind, value, init.span())?;
+                frame.insert_str(v.name.as_str(), Slot::Scalar(value, v.ty.kind.clone()));
                 Ok(Flow::Normal)
             }
-            other => Ok(suspend_in(ExprDest::Bind { name, ty }, other)),
+            other => Ok(suspend_in(
+                ExprDest::Bind {
+                    name: v.name.as_str().to_string(),
+                    ty: v.ty.kind.clone(),
+                },
+                other,
+            )),
         }
     }
 
@@ -2137,10 +2404,11 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                 ),
             ));
         }
+        let got = self.take_args(args.len());
         self.eval_args(
             name.as_str(),
             span,
-            Vec::new(),
+            got,
             ArgSlice {
                 expressions: args,
                 retained: None,
@@ -2237,6 +2505,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                 let argv = self.coerce_params(&native.params, argv, span)?;
                 let value = self.run_native(which, &argv, span)?;
                 let value = self.coerce_type(&native.ret, value, span)?;
+                self.recycle_args(argv);
                 self.finish_zip(outer, value, frame)
             }
             Some(NativeCall::SignatureMismatch(native, which)) => {
@@ -2288,6 +2557,7 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
                 match self.host.native(callee, &argv) {
                     Ok(value) => {
                         let value = self.coerce_type(&native.ret, value, span)?;
+                        self.recycle_args(argv);
                         self.finish_zip(outer, value, frame)
                     }
                     Err(why) => {
@@ -2675,25 +2945,21 @@ impl<H: Host, P: Deref<Target = Program>> Vm<'_, H, P> {
     fn coerce_params(
         &self,
         params: &[Param],
-        args: Vec<Value>,
+        mut args: Vec<Value>,
         span: Span,
     ) -> Result<Vec<Value>, crate::Error> {
-        let mut out = Vec::with_capacity(args.len());
-        for (param, value) in params.iter().zip(args) {
-            out.push(self.coerce_declared(param.ty.array, &param.ty.kind, value, span)?);
+        for (param, slot) in params.iter().zip(args.iter_mut()) {
+            let value = std::mem::replace(slot, Value::Null);
+            *slot = self.coerce_declared(param.ty.array, &param.ty.kind, value, span)?;
         }
-        Ok(out)
+        Ok(args)
     }
 
     fn coerce_return(&self, value: Value, span: Span) -> Result<Value, crate::Error> {
-        let Some((array, kind)) = self
-            .stack
-            .last()
-            .map(|act| (act.ret.array, act.ret.kind.clone()))
-        else {
+        let Some(act) = self.stack.last() else {
             return Ok(value);
         };
-        self.coerce_declared(array, &kind, value, span)
+        self.coerce_declared(act.ret.array, &act.ret.kind, value, span)
     }
 
     fn run_native(
