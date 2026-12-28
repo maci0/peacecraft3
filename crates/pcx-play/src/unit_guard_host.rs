@@ -421,6 +421,10 @@ impl ObjectHost {
             guard.returning = returning;
         }
     }
+    #[cfg(test)]
+    pub(crate) fn test_forget_unit_guard(&mut self, unit: HandleId) {
+        self.forget_unit_guard(unit);
+    }
     pub(super) fn guard_attacked(&mut self, unit: HandleId, now: f64) {
         if let Some(state) = &mut self.guards
             && let Some((_, g)) = state.records.iter_mut().find(|(id, _)| *id == unit)

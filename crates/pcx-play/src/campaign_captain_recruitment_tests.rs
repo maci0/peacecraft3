@@ -122,6 +122,24 @@ fn attached_visual_effect_does_not_exclude_defender_recruitment() {
 }
 
 #[test]
+fn unit_without_guard_record_is_skipped_like_native_null_ai_link() {
+    // Native AddDefenders (0xabaeb0) and idle guard-post pass (0xabc8c0) call
+    // 0x6933c0 and skip candidates with no attached guard/AI link (je next).
+    let (mut vm, alternate, exact) = alias_fixture();
+    let h = &mut vm.host().inner;
+    let before_exact = h.executed_unit(exact).unwrap().clone();
+    h.test_forget_unit_guard(exact);
+    let kind = i32::from_be_bytes(*b"z007");
+    assert!(h.add_ai_defenders(4, 1, kind).unwrap());
+    assert_eq!(h.fixture_captain_members(4, false), &[alternate]);
+    assert_eq!(h.executed_unit(exact).unwrap(), &before_exact);
+    // When no guarded candidate remains, recruitment returns false cleanly.
+    h.native("KillUnit", &[Value::Handle(alternate)]).unwrap();
+    assert!(!h.add_ai_defenders(4, 1, kind).unwrap());
+    assert!(h.fixture_captain_members(4, false).is_empty());
+}
+
+#[test]
 fn equal_priority_recruitment_walks_candidates_lifo() {
     let (mut vm, first, exact) = alias_fixture();
     let h = &mut vm.host().inner;

@@ -250,10 +250,12 @@ impl ObjectHost {
             {
                 continue;
             }
+            // Native `AddDefenders` (`0xabaeb0`) and its idle guard-post pass
+            // (`0xabc8c0`) call `0x6933c0` and skip (`je next`) any candidate
+            // without an attached guard/AI component (e.g. unarmed `ngsp`).
             if self
                 .guard_state()
-                .and_then(|state| state.get(unit))
-                .is_some_and(|guard| guard.released)
+                .is_some_and(|state| state.get(unit).is_none_or(|guard| guard.released))
             {
                 continue;
             }
