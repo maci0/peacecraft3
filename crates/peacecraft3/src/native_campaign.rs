@@ -228,6 +228,7 @@ pub(crate) fn install(app: &mut App) {
                 .before(MapRequestSet::Deliver)
                 .before(crate::button_actions::clear),
         )
+        .add_systems(Update, retire_stale_campaign_panel)
         .add_systems(Update, acknowledge_launch.before(MapRequestSet::Deliver))
         .add_systems(
             Update,
@@ -2014,6 +2015,27 @@ fn reanchor_menu_focus(world: &mut World, panel: Entity, selected: Option<usize>
     }
 }
 
+/// Retires the Campaign Select panel once the menu leaves that screen.
+///
+/// [`render_campaign_panel`] only runs while the campaign is hidden, so it
+/// cannot clean up after the menu is reused over a live campaign (the in-game
+/// Options panel). Without this the stale list would reappear on top of it.
+fn retire_stale_campaign_panel(
+    mut commands: Commands,
+    navigation: Res<crate::menu_screens::Navigation>,
+    mut state: ResMut<CampaignMenuState>,
+    panels: Query<Entity, With<CampaignPanel>>,
+) {
+    if navigation.screen == crate::menu_screens::Screen::Campaign || panels.is_empty() {
+        return;
+    }
+    state.built_for = None;
+    state.selected_campaign = None;
+    for panel in &panels {
+        commands.entity(panel).despawn();
+    }
+}
+
 /// Build the real `CampaignMenu` screen's dynamic campaign and mission lists.
 fn render_campaign_panel(
     mut commands: Commands,
@@ -2122,6 +2144,35 @@ pub(crate) mod tests {
         campaign_startup::{CampaignSeed, CampaignStartup},
         map_script_session::MapScriptSession,
     };
+
+    #[test]
+    fn stale_campaign_panel_is_retired_once_the_menu_leaves_campaign_select() {
+        let mut world = World::new();
+        world.init_resource::<crate::menu_screens::Navigation>();
+        world.insert_resource(CampaignMenuState {
+            selected_campaign: Some(1),
+            built_for: None,
+        });
+        let panel = world.spawn(CampaignPanel).id();
+        world
+            .resource_mut::<crate::menu_screens::Navigation>()
+            .screen = crate::menu_screens::Screen::Campaign;
+        world.run_system_once(retire_stale_campaign_panel).unwrap();
+        assert!(world.get_entity(panel).is_ok());
+        assert_eq!(
+            world.resource::<CampaignMenuState>().selected_campaign,
+            Some(1)
+        );
+        world
+            .resource_mut::<crate::menu_screens::Navigation>()
+            .screen = crate::menu_screens::Screen::Options(crate::menu_screens::Page::Unselected);
+        world.run_system_once(retire_stale_campaign_panel).unwrap();
+        assert!(world.get_entity(panel).is_err());
+        assert_eq!(
+            world.resource::<CampaignMenuState>().selected_campaign,
+            None
+        );
+    }
 
     /// Diagnostic bound and pacing for the probe's wait on worker admission, not a game timing.
     const CHANGE_LEVEL_UPDATE_LIMIT: u32 = 4000;

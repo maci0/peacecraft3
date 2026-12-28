@@ -131,6 +131,8 @@ enum Readout {
 // (:root), derived from docs/branding/peacecraft3-logo.png. The surfaces
 // themselves are drawn by launch_gui/launcher_forge.wesl in the material of
 // that logo. the_palette_is_readable_against_its_own_backgrounds pins contrast.
+/// The menu's UI camera sits after the menu background (-1) and its sprite layers (0).
+const MENU_UI_CAMERA_ORDER: isize = 1;
 const BG_APP: Color = Color::srgb(0.0235, 0.0353, 0.0471); // #06090c
 /// Lettering struck into gold.
 const INK: Color = Color::srgb(0.07, 0.035, 0.01);
@@ -755,7 +757,7 @@ fn setup(
         bevy::ui::IsDefaultUiCamera,
         Camera {
             // After the menu background (-1) and its sprite layers (0).
-            order: 1,
+            order: MENU_UI_CAMERA_ORDER,
             clear_color: bevy::camera::ClearColorConfig::Custom(BG_APP),
             ..default()
         },
@@ -2433,6 +2435,16 @@ fn show_menu_or_launcher(
     };
     for (entity, mut camera, working) in &mut ui_cameras {
         camera.is_active = !playing || show_options;
+        // The in-game Options panel draws over the gameplay HUD, whose camera
+        // owns `CAMPAIGN_UI_CAMERA_ORDER`; equal orders are ambiguous.
+        let order = if show_options {
+            peacecraft3::campaign_presentation::CAMPAIGN_UI_CAMERA_ORDER + 1
+        } else {
+            MENU_UI_CAMERA_ORDER
+        };
+        if camera.order != order {
+            camera.order = order;
+        }
         if !menu.is_empty() && !working {
             commands.entity(entity).insert(MenuColourCamera);
         } else if menu.is_empty() && working {
@@ -5214,6 +5226,46 @@ mod tests {
 #[cfg(test)]
 mod menu_tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "test-fixtures")]
+    fn in_game_options_draw_above_the_campaign_ui_camera_and_restore_the_menu_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<crate::intro::Intro>();
+        spawn_main_menu(&mut world.commands());
+        let camera = world
+            .spawn((
+                Camera2d,
+                bevy::ui::IsDefaultUiCamera,
+                Camera {
+                    order: MENU_UI_CAMERA_ORDER,
+                    ..default()
+                },
+            ))
+            .id();
+        world.flush();
+        let mut view =
+            peacecraft3::campaign_camera::CampaignCamera::active_for_test(Entity::PLACEHOLDER);
+        view.set_menu_open(true);
+        world.insert_resource(view);
+        world.insert_resource(crate::campaign_in_game_options::InGameOptionsRoute {
+            state: crate::campaign_in_game_options::InGameRoute::Options,
+            session: None,
+        });
+        world.run_system_once(show_menu_or_launcher).unwrap();
+        let order = world.get::<Camera>(camera).unwrap().order;
+        assert!(order > peacecraft3::campaign_presentation::CAMPAIGN_UI_CAMERA_ORDER);
+        assert!(world.get::<Camera>(camera).unwrap().is_active);
+        world
+            .resource_mut::<crate::campaign_in_game_options::InGameOptionsRoute>()
+            .state = crate::campaign_in_game_options::InGameRoute::Escape;
+        world.run_system_once(show_menu_or_launcher).unwrap();
+        assert_eq!(
+            world.get::<Camera>(camera).unwrap().order,
+            MENU_UI_CAMERA_ORDER
+        );
+    }
 
     #[test]
     #[cfg(feature = "test-fixtures")]

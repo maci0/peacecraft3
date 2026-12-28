@@ -22,7 +22,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use bevy::{camera::RenderTarget, ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use pcx_play::{
     dialog_layout::{self, HealthBarRules},
     map_startup_host::MapStartupHost,
@@ -33,7 +33,7 @@ use pcx_script::HandleId;
 use peacecraft3::{
     browser_configuration::SelectedMapSources,
     campaign_camera::{CampaignCamera, CampaignSceneCamera},
-    campaign_presentation::CampaignPresentationSet,
+    campaign_presentation::{CampaignHud as HudRoot, CampaignInterface, CampaignPresentationSet},
     map_requests::MapRequests,
     map_script_session::MapScriptSession,
 };
@@ -62,6 +62,10 @@ struct BarEntities {
 #[derive(Resource, Default)]
 pub(crate) struct CampaignHealthBars {
     witness: Option<Weak<()>>,
+    /// Fullscreen `CampaignHud` root every bar hangs from, so the presentation
+    /// layer assigns it to the gameplay UI camera and the cinematic
+    /// interface suppression covers it.
+    root: Option<Entity>,
     attempted: bool,
     rules: Option<HealthBarRules>,
     hp_fill: Option<Handle<Image>>,
@@ -84,16 +88,7 @@ struct Inputs<'w, 's> {
     launcher: Option<Res<'w, crate::launch_gui::Launcher>>,
     requests: Res<'w, MapRequests>,
     sources: Res<'w, SelectedMapSources>,
-    cameras: Query<
-        'w,
-        's,
-        (
-            &'static Camera,
-            &'static RenderTarget,
-            &'static GlobalTransform,
-        ),
-        With<CampaignSceneCamera>,
-    >,
+    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<CampaignSceneCamera>>,
 }
 
 #[derive(SystemParam)]
@@ -111,6 +106,15 @@ pub(crate) fn install(app: &mut App) {
             .after(crate::campaign_hud::CampaignHudSet)
             .before(CampaignPresentationSet),
     );
+}
+
+/// The live scene camera. Its render target is deliberately not examined: the
+/// internal-resolution pass always retargets the scene camera onto an `Image`
+/// whose scale factor keeps its logical viewport in window units.
+pub(crate) fn live_scene_camera<'a>(
+    cameras: impl IntoIterator<Item = (&'a Camera, &'a GlobalTransform)>,
+) -> Option<(&'a Camera, &'a GlobalTransform)> {
+    cameras.into_iter().find(|(camera, _)| camera.is_active)
 }
 
 /// Master toggle matching `0x5fccd0..0x5fcce6`: `healthbars ^ alt_held`.
@@ -187,9 +191,9 @@ fn clear_bars(
     state: &mut CampaignHealthBars,
     asset_images: &mut Assets<Image>,
 ) {
-    for bar in state.bars.drain().map(|(_, b)| b) {
-        commands.entity(bar.outer).despawn();
-        commands.entity(bar.mana_outer).despawn();
+    state.bars.clear();
+    if let Some(root) = state.root.take() {
+        commands.entity(root).despawn();
     }
     let hp_id = state.hp_fill.take().map(|h| h.id());
     if let Some(id) = hp_id {
@@ -313,6 +317,7 @@ fn is_unit_visible(
 #[allow(clippy::too_many_arguments)]
 fn spawn_bar(
     commands: &mut Commands,
+    root: Entity,
     left_px: f32,
     top_px: f32,
     width_px: f32,
@@ -346,7 +351,6 @@ fn spawn_bar(
                 ..default()
             },
             BackgroundColor(Color::BLACK),
-            GlobalZIndex(BAR_Z_INDEX),
             Pickable::IGNORE,
             vis,
         ))
@@ -367,6 +371,7 @@ fn spawn_bar(
         ))
         .id();
     commands.entity(outer).add_child(fill);
+    commands.entity(root).add_child(outer);
     (outer, fill)
 }
 
@@ -491,11 +496,7 @@ fn project(
         hide_all_bars(&state, &mut bar_nodes.visibility);
         return;
     }
-    let Some((camera, _, transform)) = inputs
-        .cameras
-        .iter()
-        .find(|(cam, target, _)| cam.is_active && matches!(target, RenderTarget::Window(_)))
-    else {
+    let Some((camera, transform)) = live_scene_camera(inputs.cameras.iter()) else {
         hide_all_bars(&state, &mut bar_nodes.visibility);
         return;
     };
@@ -518,6 +519,23 @@ fn project(
     let hovered = inputs.cursor.hovered_unit;
     let scale_factor = inputs.input.circles.as_ref().map(|c| c.scale_factor);
     let mut visible_ids = HashSet::new();
+    let root = *state.root.get_or_insert_with(|| {
+        commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.),
+                    height: Val::Percent(100.),
+                    ..default()
+                },
+                GlobalZIndex(BAR_Z_INDEX),
+                HudRoot,
+                CampaignInterface,
+                Pickable::IGNORE,
+                Name::new("Overhead unit bars"),
+            ))
+            .id()
+    });
 
     for (id, unit) in objects.executed_units() {
         let is_selected = selected.contains(&id);
@@ -609,6 +627,7 @@ fn project(
         } else {
             let (outer, fill) = spawn_bar(
                 &mut commands,
+                root,
                 left_px,
                 hp_top_px,
                 width_px,
@@ -622,6 +641,7 @@ fn project(
             );
             let (mana_outer, mana_fill_e) = spawn_bar(
                 &mut commands,
+                root,
                 left_px,
                 mana_top_px,
                 width_px,
@@ -690,6 +710,19 @@ mod tests {
             mana_fill_key: "SimpleManaBarConsole".into(),
             mana_colour: [0, 0, 255, 255],
         }
+    }
+
+    #[test]
+    fn scene_camera_is_found_whatever_its_render_target() {
+        let transform = GlobalTransform::default();
+        let image_target = Camera::default();
+        let off = Camera {
+            is_active: false,
+            ..default()
+        };
+        assert!(live_scene_camera([(&image_target, &transform)]).is_some());
+        assert!(live_scene_camera([(&off, &transform)]).is_none());
+        assert!(live_scene_camera([(&off, &transform), (&image_target, &transform)]).is_some());
     }
 
     #[test]
