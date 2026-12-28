@@ -262,6 +262,9 @@ pub struct PreparedImages<'a> {
 pub enum Blend {
     SourceAlpha,
     Additive,
+    Modulate,
+    Modulate2x,
+    AlphaKey,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct DrawRequirements {
@@ -296,6 +299,9 @@ pub fn draw_requirements(plan: &Plan, index: usize) -> Result<DrawRequirements, 
     let blend = match p.filter_mode {
         0 => Blend::SourceAlpha,
         1 => Blend::Additive,
+        2 => Blend::Modulate,
+        3 => Blend::Modulate2x,
+        4 => Blend::AlphaKey,
         _ => return Err(fail(Failure::Unsupported("filter mode"))),
     };
     Ok(DrawRequirements {

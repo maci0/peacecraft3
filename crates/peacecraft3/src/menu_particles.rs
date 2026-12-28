@@ -10,7 +10,8 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
     render::render_resource::{
-        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+        AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState,
+        RenderPipelineDescriptor, SpecializedMeshPipelineError,
     },
     render::{
         batching::NoAutomaticBatching,
@@ -33,7 +34,21 @@ pub type ParticleMaterial = ExtendedMaterial<StandardMaterial, ParticleFog>;
 /// Black fog is a reconstruction convention for additive light contribution.
 /// Camera falloff/opacity and the source material fog flag remain authoritative.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-pub struct ParticleFog {}
+#[bind_group_data(ParticleFogKey)]
+pub struct ParticleFog {
+    modulate2x: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ParticleFogKey {
+    modulate2x: bool,
+}
+impl From<&ParticleFog> for ParticleFogKey {
+    fn from(value: &ParticleFog) -> Self {
+        Self {
+            modulate2x: value.modulate2x,
+        }
+    }
+}
 impl MaterialExtension for ParticleFog {
     fn fragment_shader() -> ShaderRef {
         "embedded://peacecraft3/menu_particle.wesl".into()
@@ -43,10 +58,28 @@ impl MaterialExtension for ParticleFog {
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(fragment) = &mut descriptor.fragment {
             fragment.shader_defs.push("MENU_PARTICLE_FOG".into());
+            // `gx_blend[5]` (`Modulate2x`): D3D9 `DESTCOLOR, SRCCOLOR` /
+            // GL `GL_DST_COLOR, GL_SRC_COLOR` (`src*dst + dst*src = 2*src*dst`).
+            if key.bind_group_data.modulate2x
+                && let Some(target) = fragment.targets.first_mut().and_then(Option::as_mut)
+            {
+                target.blend = Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::Dst,
+                        dst_factor: BlendFactor::Src,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::DstAlpha,
+                        dst_factor: BlendFactor::SrcAlpha,
+                        operation: BlendOperation::Add,
+                    },
+                });
+            }
         }
         Ok(())
     }
@@ -423,13 +456,19 @@ fn particle_material(source: DrawRequirements, image: Handle<Image>) -> Particle
             alpha_mode: match source.blend {
                 draw::Blend::SourceAlpha => AlphaMode::Blend,
                 draw::Blend::Additive => AlphaMode::Add,
+                draw::Blend::Modulate => AlphaMode::Multiply,
+                draw::Blend::Modulate2x => AlphaMode::Blend,
+                // `gx_blend[1]` (`AlphaKey`): native `ALPHAREF = 192` (`0x7d3380`).
+                draw::Blend::AlphaKey => AlphaMode::Mask(192.0 / 255.0),
             },
             cull_mode: None,
             double_sided: true,
             perceptual_roughness: 1.0,
             ..default()
         },
-        extension: ParticleFog::default(),
+        extension: ParticleFog {
+            modulate2x: source.blend == draw::Blend::Modulate2x,
+        },
     }
 }
 // Visibility does not suppress asset extraction; empty emitters stay CPU-owned.

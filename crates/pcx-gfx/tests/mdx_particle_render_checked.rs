@@ -396,7 +396,13 @@ fn invalid_camera_and_nonfinite_particle_refuse_with_source_and_emitter_context(
 }
 #[test]
 fn draw_requirements_retain_authored_priority_filter_and_scene_effect_needs() {
-    for (filter, blend) in [(0, Blend::SourceAlpha), (1, Blend::Additive)] {
+    for (filter, blend) in [
+        (0, Blend::SourceAlpha),
+        (1, Blend::Additive),
+        (2, Blend::Modulate),
+        (3, Blend::Modulate2x),
+        (4, Blend::AlphaKey),
+    ] {
         let mut v = props();
         v.filter_mode = filter;
         let flags = mdx_particles::SORT_FAR_Z | mdx_particles::PARTICLE_EMITTER_TYPE;

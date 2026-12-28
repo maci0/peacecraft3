@@ -637,7 +637,7 @@ impl Plan {
                 if props.replaceable_id != 0 {
                     return Err(Failure::Unsupported("replaceable particle texture"));
                 }
-                if props.filter_mode > 1 || props.head_or_tail > 2 {
+                if props.filter_mode > 4 || props.head_or_tail > 2 {
                     return Err(Failure::Unsupported("particle filter/head-tail mode"));
                 }
                 let scalars = [
