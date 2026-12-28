@@ -43,6 +43,7 @@ struct PlayerFlags {
     campaign_mode: Option<bool>,
     replacement_count: Option<i32>,
     slow_chopping: Option<bool>,
+    peons_repair: Option<bool>,
     gathering: Option<bool>,
     gathering_unit: Option<HandleId>,
     captains_created: bool,
@@ -84,6 +85,7 @@ impl Registry {
                 campaign_mode: None,
                 replacement_count: None,
                 slow_chopping: None,
+                peons_repair: None,
                 gathering: None,
                 gathering_unit: None,
                 captains_created: false,
@@ -181,6 +183,12 @@ impl Registry {
         self.players
             .get(&player)
             .and_then(|flags| flags.slow_chopping)
+    }
+
+    pub(super) fn peons_repair(&self, player: i32) -> Option<bool> {
+        self.players
+            .get(&player)
+            .and_then(|flags| flags.peons_repair)
     }
 
     pub(super) fn gathering(&self, player: i32) -> Option<(Option<bool>, Option<HandleId>)> {
@@ -481,6 +489,14 @@ impl Registry {
         true
     }
 
+    pub(super) fn set_peons_repair(&mut self, player: i32, enabled: bool) -> bool {
+        let Some(flags) = self.players.get_mut(&player) else {
+            return false;
+        };
+        flags.peons_repair = Some(enabled);
+        true
+    }
+
     pub(super) fn admit_target_heroes_default(&mut self, default: bool) {
         for flags in self.players.values_mut() {
             if flags.target_heroes.is_none() {
@@ -744,6 +760,25 @@ impl ObjectHost {
         }
         Ok(())
     }
+
+    /// Sets the active AI player's `SetPeonsRepair` flag (`0xab7320`, bit `0x800` at `ctx+0x2d0`).
+    // shortcut: worker auto-repair dispatch consumer of bit 0x800 is not yet wired.
+    pub(crate) fn set_ai_peons_repair(&mut self, player: i32, enabled: bool) -> Result<(), Error> {
+        const NATIVE: &str = "SetPeonsRepair";
+        if self.player_identity(player).is_none() {
+            return Err(self
+                .inner
+                .error(NATIVE, Failure::ConfigState("player is not admitted")));
+        }
+        self.require_active_campaign_ai_player(player, NATIVE)?;
+        self.campaign_ai.set_peons_repair(player, enabled);
+        Ok(())
+    }
+
+    pub fn campaign_peons_repair_enabled(&self, owner: HandleId) -> Result<Option<bool>, Error> {
+        let number = self.player_settings(owner)?.number;
+        Ok(self.campaign_ai.peons_repair(number))
+    }
 }
 
 #[cfg(test)]
@@ -865,5 +900,21 @@ mod tests {
         registry.deactivate(0);
         assert_eq!(registry.captains(0), None);
         assert_eq!(registry.captains(1), Some((true, [None; 2])));
+    }
+
+    #[test]
+    fn peons_repair_is_per_player_and_clears_on_deactivate() {
+        let mut registry = Registry::default();
+        assert!(!registry.set_peons_repair(3, true));
+        assert!(registry.activate(3, None, None));
+        assert!(registry.activate(4, None, None));
+        assert_eq!(registry.peons_repair(3), None);
+        assert!(registry.set_peons_repair(3, true));
+        assert!(registry.set_peons_repair(4, false));
+        assert_eq!(registry.peons_repair(3), Some(true));
+        assert_eq!(registry.peons_repair(4), Some(false));
+        registry.deactivate(3);
+        assert_eq!(registry.peons_repair(3), None);
+        assert_eq!(registry.peons_repair(4), Some(false));
     }
 }
