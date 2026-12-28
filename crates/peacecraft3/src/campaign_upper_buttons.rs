@@ -316,7 +316,9 @@ fn keyboard_shortcuts(
     presentation: Option<Res<peacecraft3::campaign_presentation::CampaignPresentation>>,
     debug: Option<Res<pcx_gfx::performance::DebugOverlay>>,
 ) {
-    if camera.as_ref().is_some_and(|camera| !camera.active())
+    if camera
+        .as_ref()
+        .is_some_and(|camera| !camera.active() || camera.menu_open())
         || !crate::button_actions::input_allowed(presentation)
     {
         return;
@@ -2978,6 +2980,27 @@ mod tests {
                 .resource::<crate::button_actions::ButtonActions>()
                 .entities,
             vec![quest]
+        );
+    }
+
+    #[test]
+    fn upper_shortcuts_do_not_queue_while_escape_menu_is_open() {
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<crate::button_actions::ButtonActions>();
+        let mut camera = CampaignCamera::active_for_test(Entity::PLACEHOLDER);
+        camera.set_menu_open(true);
+        world.insert_resource(camera);
+        world.spawn(AuthoredShortcut(KeyCode::F9));
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F9);
+        world.run_system_once(keyboard_shortcuts).unwrap();
+        assert!(
+            world
+                .resource::<crate::button_actions::ButtonActions>()
+                .entities
+                .is_empty()
         );
     }
 

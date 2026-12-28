@@ -179,6 +179,7 @@ struct KeyboardInputs<'w, 's> {
         Query<'w, 's, &'static crate::glue_menu::GlueButton, Without<InteractionDisabled>>,
     route: Option<ResMut<'w, crate::campaign_in_game_options::InGameOptionsRoute>>,
     nav: Option<ResMut<'w, crate::menu_screens::Navigation>>,
+    presentation: Option<Res<'w, peacecraft3::campaign_presentation::CampaignPresentation>>,
 }
 fn keyboard(
     mut events: MessageReader<KeyboardInput>,
@@ -186,9 +187,9 @@ fn keyboard(
     buttons: Query<&EscapeButton, Without<InteractionDisabled>>,
     mut state: ResMut<EscapeMenu>,
     mut view: ResMut<CampaignCamera>,
-    keys_in: KeyboardInputs,
+    mut keys_in: KeyboardInputs,
 ) {
-    if !view.menu_open() {
+    if !view.menu_open() || !crate::button_actions::input_allowed(keys_in.presentation) {
         events.clear();
         return;
     }
@@ -223,37 +224,36 @@ fn keyboard(
     // it live (campaign visible). Handle it here, in the campaign chain,
     // before `button_actions::clear` drains it. Limited to a frame that
     // actually exists in the mounted Options screen.
-    if let (Some(mut route), Some(mut nav), Some(witness)) = (
-        keys_in.route,
-        keys_in.nav,
-        keys_in.session.session_witness(),
-    ) && route.is_open()
+    if let Some(route) = keys_in.route.as_deref_mut()
+        && route.is_open()
     {
-        let cancel_exists = keys_in
-            .options_buttons
-            .iter()
-            .any(|b| b.frame == crate::campaign_in_game_options::OPTIONS_CANCEL_BUTTON);
-        if cancel_exists {
-            // `actions.entities` are the pressed entities; match by frame.
-            // A queued Cancel for a frame that no longer exists is skipped.
-            let mut cancelled = false;
-            for entity in &keys_in.actions.entities {
-                if keys_in.options_buttons.get(*entity).is_ok_and(|b| {
-                    b.frame == crate::campaign_in_game_options::OPTIONS_CANCEL_BUTTON
-                }) {
-                    cancelled = crate::campaign_in_game_options::route_cancel_options(
-                        &mut route, &mut nav, &witness,
-                    );
-                    if cancelled {
+        if let (Some(mut nav), Some(witness)) = (keys_in.nav, keys_in.session.session_witness()) {
+            let cancel_exists = keys_in
+                .options_buttons
+                .iter()
+                .any(|b| b.frame == crate::campaign_in_game_options::OPTIONS_CANCEL_BUTTON);
+            if cancel_exists {
+                // `actions.entities` are the pressed entities; match by frame.
+                // A queued Cancel for a frame that no longer exists is skipped.
+                for entity in &keys_in.actions.entities {
+                    if keys_in.options_buttons.get(*entity).is_ok_and(|b| {
+                        b.frame == crate::campaign_in_game_options::OPTIONS_CANCEL_BUTTON
+                    }) && crate::campaign_in_game_options::route_cancel_options(
+                        route, &mut nav, &witness,
+                    ) {
                         break;
                     }
                 }
             }
-            if cancelled {
-                events.clear();
-                return;
-            }
         }
+        // In-game Options sits above the escape panels: do not let underlying
+        // EscapeMenu ControlShortcutKey bindings fire while Options is open.
+        events.clear();
+        return;
+    }
+    if crate::glue_menu::shortcut_modifier_held(&keys) {
+        events.clear();
+        return;
     }
     for event in events.read().filter(|e| e.state.is_pressed() && !e.repeat) {
         let Key::Character(value) = &event.logical_key else {
@@ -264,6 +264,7 @@ fn keyboard(
                 value.chars().eq(key.to_lowercase()) || value.chars().eq(key.to_uppercase())
             }) {
                 queue(&mut state, button, &view);
+                break;
             }
         }
     }
@@ -1776,5 +1777,69 @@ Frame "BACKDROP" "EscMenuBackdrop" {{
                 "selection retained after OK/hide"
             );
         }
+    }
+
+    #[test]
+    fn escape_shortcuts_are_blocked_while_in_game_options_open_or_modifier_held() {
+        use bevy::ecs::system::RunSystemOnce;
+        let witness_owner = Arc::new(());
+        let witness = Arc::downgrade(&witness_owner);
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<crate::button_actions::ButtonActions>();
+        app.init_resource::<EscapeMenu>();
+        app.init_resource::<MapScriptSession<MapStartupHost>>();
+        app.init_resource::<crate::campaign_in_game_options::InGameOptionsRoute>();
+        app.init_resource::<crate::menu_screens::Navigation>();
+        app.add_message::<KeyboardInput>();
+        let mut view = CampaignCamera::active_for_test(Entity::PLACEHOLDER);
+        view.set_menu_open(true);
+        app.insert_resource(view);
+        app.world_mut().resource_mut::<EscapeMenu>().witness = Some(witness.clone());
+        app.world_mut().spawn(EscapeButton {
+            frame: "ReturnButton".into(),
+            key: Some('r'),
+            page: Page::Main,
+            witness: witness.clone(),
+        });
+        let send = |app: &mut App| {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::KeyR,
+                logical_key: Key::Character("r".into()),
+                state: bevy::input::ButtonState::Pressed,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+                text: None,
+            });
+            app.world_mut().run_system_once(keyboard).unwrap();
+        };
+        // Open in-game Options: underlying EscapeMenu 'R' shortcut must not queue.
+        app.world_mut()
+            .resource_mut::<crate::campaign_in_game_options::InGameOptionsRoute>()
+            .state = crate::campaign_in_game_options::InGameRoute::Options;
+        send(&mut app);
+        assert!(app.world().resource::<EscapeMenu>().pending.is_none());
+        // Close Options, hold Ctrl: shortcut must still not queue.
+        app.world_mut()
+            .resource_mut::<crate::campaign_in_game_options::InGameOptionsRoute>()
+            .state = crate::campaign_in_game_options::InGameRoute::Escape;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ControlLeft);
+        send(&mut app);
+        assert!(app.world().resource::<EscapeMenu>().pending.is_none());
+        // Release Ctrl: unmodified 'R' queues ReturnButton.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::ControlLeft);
+        send(&mut app);
+        assert_eq!(
+            app.world()
+                .resource::<EscapeMenu>()
+                .pending
+                .as_ref()
+                .map(|(f, _, _)| f.as_str()),
+            Some("ReturnButton")
+        );
     }
 }

@@ -182,7 +182,7 @@ struct MenuLetterbox;
 struct MenuNotice;
 
 #[derive(Component)]
-struct ResolutionPopup;
+pub(crate) struct ResolutionPopup;
 
 #[derive(Component)]
 struct PopupOwner(&'static str);

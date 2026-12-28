@@ -1804,15 +1804,33 @@ fn enforce_disabled_unselectable(
     }
 }
 
+pub(crate) fn shortcut_modifier_held(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ])
+}
+
 /// `ControlShortcutKey`: pressing the key activates its enabled button, as a
 /// click does. Runs before `Update`, so every action consumer sees it.
 pub(crate) fn shortcut_keys(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    pressed: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Query<(Entity, &GlueButton), Without<InteractionDisabled>>,
+    popups: Query<(), With<crate::launch_gui::ResolutionPopup>>,
+    navigation: Option<Res<crate::menu_screens::Navigation>>,
     mut actions: ResMut<crate::button_actions::ButtonActions>,
     presentation: Option<Res<peacecraft3::campaign_presentation::CampaignPresentation>>,
 ) {
-    if !crate::button_actions::input_allowed(presentation) {
+    if !crate::button_actions::input_allowed(presentation)
+        || !popups.is_empty()
+        || navigation.is_some_and(|nav| nav.transition_active || nav.requested.is_some())
+        || pressed.is_some_and(|input| shortcut_modifier_held(&input))
+    {
         keys.clear();
         return;
     }
@@ -2751,6 +2769,85 @@ mod art_source_tests {
                 .unwrap()
                 .point,
             base
+        );
+    }
+
+    #[test]
+    fn shortcut_keys_ignore_modifiers_open_popup_and_transitions() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<crate::button_actions::ButtonActions>();
+        app.init_resource::<crate::menu_screens::Navigation>();
+        app.add_message::<bevy::input::keyboard::KeyboardInput>();
+        let button = app
+            .world_mut()
+            .spawn(GlueButton {
+                frame: "OptionsButton".into(),
+                shortcut: Some('O'),
+                pushed_text_offset: None,
+            })
+            .id();
+        let send = |app: &mut App| {
+            app.world_mut()
+                .write_message(bevy::input::keyboard::KeyboardInput {
+                    key_code: KeyCode::KeyO,
+                    logical_key: bevy::input::keyboard::Key::Character("o".into()),
+                    state: bevy::input::ButtonState::Pressed,
+                    repeat: false,
+                    window: Entity::PLACEHOLDER,
+                    text: None,
+                });
+            app.world_mut().run_system_once(shortcut_keys).unwrap();
+        };
+        // Modifier held: blocked.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::AltLeft);
+        send(&mut app);
+        assert!(
+            app.world()
+                .resource::<crate::button_actions::ButtonActions>()
+                .entities
+                .is_empty()
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::AltLeft);
+        // ResolutionPopup open: blocked.
+        let popup = app
+            .world_mut()
+            .spawn(crate::launch_gui::ResolutionPopup)
+            .id();
+        send(&mut app);
+        assert!(
+            app.world()
+                .resource::<crate::button_actions::ButtonActions>()
+                .entities
+                .is_empty()
+        );
+        app.world_mut().entity_mut(popup).despawn();
+        // Transition active: blocked.
+        app.world_mut()
+            .resource_mut::<crate::menu_screens::Navigation>()
+            .transition_active = true;
+        send(&mut app);
+        assert!(
+            app.world()
+                .resource::<crate::button_actions::ButtonActions>()
+                .entities
+                .is_empty()
+        );
+        app.world_mut()
+            .resource_mut::<crate::menu_screens::Navigation>()
+            .transition_active = false;
+        // Unmodified, no popup, no transition: fires.
+        send(&mut app);
+        assert_eq!(
+            app.world()
+                .resource::<crate::button_actions::ButtonActions>()
+                .entities,
+            vec![button]
         );
     }
 }
