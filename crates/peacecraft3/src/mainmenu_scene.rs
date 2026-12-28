@@ -1648,8 +1648,6 @@ pub fn skin_geosets_compiled(
             .last_geoset_groups
             .resize_with(geoset_count, Vec::new);
     }
-    scratch.geoset_changed.clear();
-    scratch.geoset_changed.resize(geoset_count, false);
     for (index, (handle, rest)) in handles.iter().zip(&rig.model.meshes).enumerate() {
         if rest.bone_indices.is_empty() || rig.hidden.get(index) == Some(&true) {
             continue;
@@ -1673,7 +1671,6 @@ pub fn skin_geosets_compiled(
         if unchanged {
             continue;
         }
-        scratch.geoset_changed[index] = true;
         prev.clear();
         prev.extend_from_slice(&scratch.group_matrices);
         pcx_gfx::skin_mesh_with_groups_into(rest, &scratch.group_matrices, &mut scratch.positions);

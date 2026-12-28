@@ -593,8 +593,6 @@ pub struct SkinScratch {
     pub positions: Vec<[f32; 3]>,
     /// Last applied group matrices per geoset; unchanged geosets skip vertex skinning completely.
     pub last_geoset_groups: Vec<Vec<Option<[f32; 16]>>>,
-    /// Whether each geoset's group matrices changed on the most recent pose.
-    pub geoset_changed: Vec<bool>,
 }
 
 /// Compute blended 4x4 group matrices into `out` using precomputed bone indices (zero allocations).

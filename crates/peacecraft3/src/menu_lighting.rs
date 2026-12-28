@@ -767,12 +767,21 @@ pub(crate) struct CompiledLightOut<'a> {
     pub normal_groups: &'a mut Vec<Option<Mat3>>,
 }
 
+/// What a geoset's vertex colours were last computed from.
+#[derive(Default)]
+pub(crate) struct SunKey {
+    light: Option<[u32; 13]>,
+    /// The bones that turn its normals. Positions follow the average of each
+    /// group, which can stand still while these move.
+    bones: Vec<Option<[f32; 16]>>,
+}
+
 pub(crate) struct CompiledSunOut<'a> {
     pub meshes: &'a mut Assets<Mesh>,
     pub materials: &'a mut Assets<crate::menu_material::MenuMaterial>,
     pub colours: &'a mut Vec<[f32; 4]>,
     pub normal_groups: &'a mut Vec<Option<Mat3>>,
-    pub sun_keys: &'a mut Vec<Option<[u32; 13]>>,
+    pub sun_keys: &'a mut Vec<SunKey>,
 }
 
 /// Zero-allocation sun lighting using a precompiled rig and posed bone matrices.
@@ -786,7 +795,6 @@ pub(crate) fn apply_sun_compiled(
     model: &pcx_gfx::LoadedModel,
     compiled: &pcx_gfx::CompiledRig,
     matrices: &[[f32; 16]],
-    geoset_changed: &[bool],
     SunGeosets {
         handles,
         bound,
@@ -814,7 +822,7 @@ pub(crate) fn apply_sun_compiled(
     }
     if sun_keys.len() != model.meshes.len() {
         sun_keys.clear();
-        sun_keys.resize(model.meshes.len(), None);
+        sun_keys.resize_with(model.meshes.len(), SunKey::default);
     }
     let towards = -direction.try_normalize().ok_or("zero sun direction")?;
     let (diffuse, ambient) = sun_channels(sun, parameters);
@@ -829,7 +837,7 @@ pub(crate) fn apply_sun_compiled(
         }
         let [red, green, blue, alpha] = tints[index];
         if !hidden.get(index).copied().unwrap_or(false) {
-            let sun_key = [
+            let light = [
                 towards.x.to_bits(),
                 towards.y.to_bits(),
                 towards.z.to_bits(),
@@ -844,19 +852,21 @@ pub(crate) fn apply_sun_compiled(
                 blue.to_bits(),
                 alpha.to_bits(),
             ];
-            let pose_unchanged = geoset_changed.get(index) == Some(&false);
-            if !(pose_unchanged && sun_keys[index] == Some(sun_key)) {
+            let bones = compiled.geosets[index]
+                .first_bone
+                .iter()
+                .map(|bone| bone.and_then(|i| matrices.get(i as usize).copied()));
+            let key = &mut sun_keys[index];
+            if key.light != Some(light) || !key.bones.iter().copied().eq(bones.clone()) {
                 let current = meshes
                     .get(handle)
                     .ok_or("sun lighting mesh ownership lost")?;
                 normal_groups.clear();
-                let first_bone = &compiled.geosets[index].first_bone;
-                normal_groups.reserve(first_bone.len());
-                for &bone_idx in first_bone {
-                    let matrix = bone_idx.and_then(|i| matrices.get(i as usize));
+                normal_groups.reserve(bones.len());
+                for matrix in bones.clone() {
                     let normal_mat = match matrix {
                         Some(m) => {
-                            let m4 = Mat4::from_cols_array(m);
+                            let m4 = Mat4::from_cols_array(&m);
                             if !m4.is_finite() {
                                 return Err(format!("{source}: unusable posed normal matrix"));
                             }
@@ -909,7 +919,9 @@ pub(crate) fn apply_sun_compiled(
                         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours.clone());
                     }
                 }
-                sun_keys[index] = Some(sun_key);
+                key.light = Some(light);
+                key.bones.clear();
+                key.bones.extend(bones);
             }
         }
         let white = crate::menu_composition::colour([1.0, 1.0, 1.0, alpha]);

@@ -329,7 +329,7 @@ struct Actor {
     /// Reused per-group normal transform matrices for sun lighting.
     normal_groups: Vec<Option<Mat3>>,
     /// Per-geoset sun-lighting input key cache; skips relighting unchanged geosets.
-    sun_keys: Vec<Option<[u32; 13]>>,
+    sun_keys: Vec<crate::menu_lighting::SunKey>,
     /// Precomputed skeleton topology and geoset bone-slot lookup tables.
     compiled_rig: pcx_gfx::CompiledRig,
     /// Reused scratch buffers for zero-allocation posing and skinning.
@@ -2191,7 +2191,6 @@ impl Actor {
                 &self.model,
                 &self.compiled_rig,
                 &self.skin_scratch.matrices,
-                &self.skin_scratch.geoset_changed,
                 crate::menu_lighting::SunGeosets {
                     handles: &self.geosets.handles,
                     bound: &self.geosets.bound,

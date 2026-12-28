@@ -1852,6 +1852,15 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       panel scroll past its content. Reviewed in headless software-Vulkan
       captures from 640×800 to 1920×1080 with pointer and keyboard input.
       Browser rendering and hardware GPU cost are unmeasured.
+- [x] Scene pose and draw-order defects (2026-12-29), found by review and each
+      reproduced by a synthetic test first: a refused portrait left its entities
+      spawned; a portrait geoset without its material was skipped instead of
+      refused; a replaced menu scene could keep the previous scene's rig and
+      pose; one model with a repeated particle ordinal cost the others in its
+      view their authored order; and sun lighting went stale when a group's
+      first bone turned while the group's average stood still. The synthetic
+      allocation benchmark still reports no steady-state growth. No
+      original-asset scene was compared before and after.
 - [x] Launcher shield and defect fixes (2026-12-29): the plate and Play are now
       one shield on chains, with Play as its lower point. Pressing Play hoists
       the shield before the game starts; reduced motion starts at once. The

@@ -150,6 +150,106 @@ fn synthetic_rig_scene(
     }
 }
 
+/// Positions follow the average of a group's bones, normals its first bone.
+#[test]
+fn sun_lighting_follows_the_first_bone_when_the_average_stands_still() {
+    let mut scene = synthetic_rig_scene(2, 1, 4);
+    let turn = |angle: f32| {
+        let mut raw = Vec::new();
+        for (time, angle) in [(0u32, angle), (1000, -angle)] {
+            raw.extend(time.to_le_bytes());
+            for v in [0.0, 0.0, angle.sin(), angle.cos()] {
+                raw.extend(v.to_le_bytes());
+            }
+        }
+        pcx_mdl::BoneTrack {
+            kind: pcx_mdl::TrackKind::Rotation,
+            count: 2,
+            interpolation: pcx_mdl::Interpolation::Linear,
+            global_sequence_id: -1,
+            offset: 0,
+            stride: 20,
+            raw,
+        }
+    };
+    for (bone, angle) in scene.bones.iter_mut().zip([0.4, -0.4]) {
+        bone.parent_id = -1;
+        bone.tracks = vec![turn(angle)];
+    }
+    scene.pivots.0.fill([0.0; 3]);
+    let mesh = &mut scene.model.meshes[0];
+    mesh.bone_indices = vec![0, 1];
+    mesh.group_counts = vec![2];
+    mesh.vertex_groups.fill(0);
+    mesh.normals.fill([1.0, 0.0, 0.0]);
+    let compiled = pcx_gfx::CompiledRig::new(&scene.model, &scene.bones, &scene.pivots);
+    let mut scratch = pcx_gfx::SkinScratch::default();
+    let (mut colours, mut normal_groups, mut sun_keys) = (Vec::new(), Vec::new(), Vec::new());
+    let sun = pcx_play::day_night::Sun {
+        direction: [0.0, -1.0, 0.0],
+        colour: [1.0; 3],
+        intensity: 1.0,
+        ambient_colour: [0.0; 3],
+        ambient_intensity: 0.0,
+    };
+    let params = crate::menu_lighting::tests::parameters();
+    let mut poses = [0, 1000].map(|frame| {
+        skin_geosets_compiled(
+            Rig {
+                blend: None,
+                interval: [0, 1000],
+                model: &scene.model,
+                bones: &scene.bones,
+                pivots: &scene.pivots,
+                global_durations: &[],
+                camera_pose: None,
+                look_at: None,
+                hidden: &[],
+            },
+            &compiled,
+            &mut scratch,
+            &scene.handles,
+            frame,
+            frame,
+            &mut scene.meshes,
+        )
+        .unwrap();
+        apply_sun_compiled(
+            "synthetic",
+            &scene.model,
+            &compiled,
+            &scratch.matrices,
+            SunGeosets {
+                handles: &scene.handles,
+                bound: &scene.bound,
+                lit: &[true],
+                hidden: &[],
+            },
+            &[[1.0; 4]],
+            (Vec3::from_array(sun.direction), &sun, &params),
+            CompiledSunOut {
+                meshes: &mut scene.meshes,
+                materials: &mut scene.materials,
+                colours: &mut colours,
+                normal_groups: &mut normal_groups,
+                sun_keys: &mut sun_keys,
+            },
+        )
+        .unwrap();
+        let mesh = scene.meshes.get(&scene.handles[0]).unwrap();
+        let Some(VertexAttributeValues::Float32x4(lit)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("the geoset is lit");
+        };
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+        (positions.as_float3().unwrap().to_vec(), lit[0][0])
+    });
+    let [(start, towards), (end, away)] = &mut poses;
+    assert_eq!(start, end, "the average must stand still");
+    assert!(*towards > 0.0, "the first bone turns the normal to the sun");
+    assert_eq!(*away, 0.0, "then away from it");
+}
+
 #[test]
 fn compiled_skinning_and_sun_lighting_match_legacy_bit_for_bit() {
     let SyntheticRigScene {
@@ -248,7 +348,6 @@ fn compiled_skinning_and_sun_lighting_match_legacy_bit_for_bit() {
             &model,
             &compiled,
             &scratch.matrices,
-            &scratch.geoset_changed,
             SunGeosets {
                 handles: &opt_handles,
                 bound: &opt_bound,
@@ -320,7 +419,7 @@ fn bench_skinning_and_sun_lighting_campaign_scale() {
     } = synthetic_rig_scene(24, 3, 300);
 
     let compiled = pcx_gfx::CompiledRig::new(&model, &bones, &pivots);
-    let mut scratches: Vec<(pcx_gfx::SkinScratch, Vec<Option<[u32; 13]>>)> = (0..ACTORS)
+    let mut scratches: Vec<(pcx_gfx::SkinScratch, Vec<crate::menu_lighting::SunKey>)> = (0..ACTORS)
         .map(|_| (pcx_gfx::SkinScratch::default(), Vec::new()))
         .collect();
     let mut legacy_colours = Vec::new();
@@ -365,7 +464,6 @@ fn bench_skinning_and_sun_lighting_campaign_scale() {
             &model,
             &compiled,
             &scratch.matrices,
-            &scratch.geoset_changed,
             SunGeosets {
                 handles: &opt_handles,
                 bound: &opt_bound,
@@ -458,7 +556,6 @@ fn bench_skinning_and_sun_lighting_campaign_scale() {
                 &model,
                 &compiled,
                 &scratch.matrices,
-                &scratch.geoset_changed,
                 SunGeosets {
                     handles: &opt_handles,
                     bound: &opt_bound,
