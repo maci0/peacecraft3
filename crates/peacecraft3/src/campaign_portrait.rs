@@ -279,6 +279,9 @@ fn project(
     let Some(reader) = inputs.sources.for_receipts(&bindings.receipts) else {
         return;
     };
+    let Some(edition) = session.context().map(|c| c.sources.map.edition.clone()) else {
+        return;
+    };
     let Some(host) = session.host() else {
         return;
     };
@@ -413,6 +416,7 @@ fn project(
                 &key.model,
                 &definition,
                 fallback_model.as_ref(),
+                &edition,
                 &rules.portrait,
                 key.color,
                 state.palette.as_ref().unwrap(),
@@ -483,6 +487,7 @@ fn prepare(
     model_member: &str,
     definition: &pcx_sim::world::Definition,
     fallback: Option<&Arc<pcx_play::unit_model::Model>>,
+    edition: &str,
     layout: &Portrait,
     color: i32,
     palette: &TeamPalette,
@@ -490,15 +495,12 @@ fn prepare(
 ) -> Result<Plan, String> {
     let preferred = layout.member(model_member)?;
     let mut receipts = Vec::new();
-    let origin = fallback
-        .map(|model| model.origin.clone())
-        .unwrap_or_else(|| pcx_play::scripts::AssetIdentity {
-            source: model_member.to_owned(),
-            edition: String::new(),
-            version: String::new(),
-        });
     let source = match reader.resolve_bounded(&preferred, 16 << 20) {
         Ok(asset) => {
+            let origin = match fallback {
+                Some(model) => model.origin.clone(),
+                None => pcx_play::campaign_assets::identity(&asset, edition, 16 << 10)?.1,
+            };
             receipts.push(receipt(&asset));
             Arc::new(pcx_play::unit_model::Model::read(
                 origin,
@@ -515,6 +517,7 @@ fn prepare(
                 let asset = reader
                     .resolve_bounded(&member, 16 << 20)
                     .map_err(|e| e.to_string())?;
+                let (_, origin) = pcx_play::campaign_assets::identity(&asset, edition, 16 << 10)?;
                 receipts.push(receipt(&asset));
                 Arc::new(pcx_play::unit_model::Model::read(
                     origin,
@@ -1398,6 +1401,7 @@ mod tests {
                 &footman_anim.model.member,
                 &footman.definition,
                 Some(&footman_anim.model),
+                "selected test",
                 &rules.portrait,
                 campaign_actors::team_color(objects, footman).unwrap(),
                 &palette,
@@ -1425,6 +1429,7 @@ mod tests {
                 &animation.model.member,
                 &unit.definition,
                 Some(&animation.model),
+                "selected test",
                 &rules.portrait,
                 color,
                 &palette,
