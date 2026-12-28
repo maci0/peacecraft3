@@ -185,18 +185,22 @@ fn a_wisp_takes_the_nearest_other_tree_within_rng_when_its_tree_dies() {
 }
 
 #[test]
-fn wisp_autoharvestlumber_refuses_and_a_dead_tree_target_is_not_accepted() {
+fn wisp_autoharvestlumber_selects_tree_in_range_and_dead_tree_is_not_accepted() {
     let (mut vm, wisp, tree) = wisp_fixture(52.0);
-    let error = vm
-        .host()
-        .inner
-        .native(
-            "IssueImmediateOrder",
-            &[Value::Handle(wisp), Value::Str("autoharvestlumber".into())],
-        )
-        .unwrap_err();
-    assert!(error.contains("not decoded"), "{error}");
-    assert!(!vm.host().inner.harvest_runs(wisp));
+    let bank = lumber_bank(&mut vm);
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(wisp), Value::Str("autoharvestlumber".into())],
+            )
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert!(vm.host().inner.harvest_runs(wisp));
+    tick(&mut vm, 3.0);
+    assert_eq!(lumber_bank(&mut vm), bank + 4);
     {
         let h = &mut vm.host().inner;
         let plan = h
@@ -207,6 +211,16 @@ fn wisp_autoharvestlumber_refuses_and_a_dead_tree_target_is_not_accepted() {
     }
     assert_eq!(
         explicit_tree_order(&mut vm, wisp, tree).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        vm.host()
+            .inner
+            .native(
+                "IssueImmediateOrder",
+                &[Value::Handle(wisp), Value::Str("autoharvestlumber".into())],
+            )
+            .unwrap(),
         Value::Bool(false)
     );
 }

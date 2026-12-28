@@ -40,8 +40,10 @@ original-client run. Implementation: `crates/pcx-play/src/wisp_harvest_runtime.r
   whose owner is not player 25 or 27 calls `0xbbdda0`, which searches for another tree through
   `0xb79c00` with the `Rng` value as the radius, excluding the old target, and issues order
   `0xd0032` on it.
+- `0xb75d35` (inherited from `CAbilityHarvest`): checks `0xd0036` (`autoharvestlumber`) through
+  `vt[+0x314]` (`0xbbcfe0`, which returns `DataA > 0` for `CAbilityWispHarvest`).
 - `0xbbd460`: the target-order resolver answers `0x25` for order `0xd0003` (`smart`) and `0xdd`
-  otherwise. The immediate `autoharvestlumber` order is not answered by this class.
+  otherwise.
 
 ## Recreation
 
@@ -58,7 +60,8 @@ original-client run. Implementation: `crates/pcx-play/src/wisp_harvest_runtime.r
 
 Refused or not applied:
 
-- `autoharvestlumber` for a wisp refuses with "not decoded".
+- `autoharvestlumber` for a wisp checks `DataA > 0` (`0xbbcfe0`) and starts harvesting the nearest
+  harvestable tree within `Rng1` (`0xbbdda0` / `0xb79c00`), or returns `false` if none is in reach.
 - The arrival repositioning onto the tree, the unit flags above, the lumber floating text and the
   player 25 and 27 exclusion are not applied.
 - `DataB` ("Intervals Before Changing Trees") has no reader in the class and is ignored.

@@ -3,8 +3,9 @@
 //! reviewed client in `docs/re-notes/wisp-harvest.md`.
 //!
 //! Open, so not applied: the arrival repositioning of the wisp onto the tree (`0xbbe300`), the
-//! unit flags the handler sets (`+0x48c |= 0x80`), the lumber floating text (`0xb78c20`), and the
-//! immediate `autoharvestlumber` order, which this class does not answer.
+//! unit flags the handler sets (`+0x48c |= 0x80`), and the lumber floating text (`0xb78c20`).
+//! Immediate `autoharvestlumber` (`0xd0036`) checks `0xb75d35` -> `0xbbcfe0` (`DataA > 0`) and
+//! selects the nearest harvestable tree within `Rng1` (`0xbbdda0` -> `0xb79c00`).
 use super::*;
 use crate::harvest_rules::WispRules;
 
@@ -50,11 +51,6 @@ impl ObjectHost {
         let Some(rules) = self.wisp_setup(&record.definition)? else {
             return Ok(None);
         };
-        let Some(tree) = tree else {
-            return Err(self.harvest_error(
-                "autoharvestlumber for a wisp is not decoded: Awha answers a harvest order on a tree",
-            ));
-        };
         if !record.shown
             || record.paused_since.is_some()
             || record.combat.as_ref().is_some_and(|combat| combat.dead)
@@ -64,9 +60,25 @@ impl ObjectHost {
         let position = record
             .position
             .ok_or_else(|| self.harvest_error("accepted unit position required"))?;
-        if !self.explicit_tree_is_harvestable(tree)? {
-            return Ok(Some(Value::Bool(false)));
-        }
+        let tree = match tree {
+            Some(tree) => {
+                if !self.explicit_tree_is_harvestable(tree)? {
+                    return Ok(Some(Value::Bool(false)));
+                }
+                tree
+            }
+            None => {
+                // `CAbilityHarvest::ValidateImmediateOrder` (0xb75d35) checks
+                // `CAbilityWispHarvest::vt[+0x314]` (0xbbcfe0: DataA > 0) for 0xd0036.
+                if rules.lumber_per_interval <= 0 {
+                    return Ok(Some(Value::Bool(false)));
+                }
+                let Some(tree) = self.select_tree_within(position, rules.range)? else {
+                    return Ok(Some(Value::Bool(false)));
+                };
+                tree
+            }
+        };
         let now = self
             .timer_game_time()
             .ok_or_else(|| self.harvest_error("clock not admitted"))?;
