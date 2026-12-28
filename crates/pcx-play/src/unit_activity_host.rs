@@ -1493,6 +1493,7 @@ impl ObjectHost {
             self.complete_research(now)?;
             self.complete_structure_upgrade(now)?;
             self.advance_combat()?;
+            self.advance_death_coil(now)?;
             self.advance_inventory(work)?;
             self.advance_sound_environments();
             self.advance_construction(now, work)?;
@@ -2029,6 +2030,7 @@ impl ObjectHost {
         self.cancel_summon_cast(unit);
         self.cancel_patrol(unit);
         self.forget_holy_cast(unit);
+        self.forget_death_coil_cast(unit);
         self.forget_chain_cast(unit);
         self.forget_curse_cast(unit);
         if let Some(state) = &mut self.unit_activity {

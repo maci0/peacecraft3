@@ -64,6 +64,7 @@ pub struct ObjectHost {
     combat: Option<combat::Rules>,
     combat_trace: Option<combat::CombatTrace>,
     holy_light: Option<holy_light::Rules>,
+    death_coil: Option<death_coil::Rules>,
     chain_lightning: Option<chain_lightning::Rules>,
     curses: Option<unit_curse::State>,
     orbs: orb::State,
@@ -426,6 +427,7 @@ impl ObjectHost {
             combat: None,
             combat_trace: None,
             holy_light: None,
+            death_coil: None,
             chain_lightning: None,
             curses: None,
             orbs: orb::State::default(),
@@ -1421,6 +1423,9 @@ impl ObjectHost {
         if let Some(result) = self.construction_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.death_coil_native(name, args) {
+            return result.map_err(|e| e.to_string());
+        }
         if let Some(result) = self.combat_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
@@ -2017,6 +2022,8 @@ pub use unit_mirror_image::{Illusion, MirrorEventContext, MirrorEventPhase};
 #[path = "unit_summon_host.rs"]
 mod unit_summon;
 
+#[path = "death_coil_host.rs"]
+mod death_coil;
 #[path = "holy_light_host.rs"]
 mod holy_light;
 

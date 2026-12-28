@@ -15,6 +15,8 @@ mod campaign_timed_life;
 mod chain_lightning;
 #[path = "unit_curse_tests.rs"]
 mod curses;
+#[path = "death_coil_tests.rs"]
+mod death_coil;
 #[path = "hero_experience_kill_tests.rs"]
 mod experience_kills;
 #[path = "unit_mirror_image_tests.rs"]

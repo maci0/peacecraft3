@@ -60,10 +60,10 @@ struct Art {
     lifetime_ms: f64,
 }
 
-struct Filter {
-    organic: bool,
-    notself: bool,
-    nonancient: bool,
+pub(super) struct Filter {
+    pub(super) organic: bool,
+    pub(super) notself: bool,
+    pub(super) nonancient: bool,
 }
 
 struct Spell {
@@ -90,7 +90,7 @@ pub struct Command {
     pub order: i32,
 }
 
-fn target_filter(targs: &str) -> Result<Filter, String> {
+pub(super) fn target_filter(targs: &str) -> Result<Filter, String> {
     let tokens: Vec<&str> = targs.split(',').map(str::trim).collect();
     if let Some(unknown) = tokens.iter().find(|t| !TARGET_TOKENS.contains(t)) {
         return Err(format!("unsupported Holy Light target token {unknown}"));
@@ -297,7 +297,7 @@ impl ObjectHost {
         }))
     }
 
-    fn unit_has_class(&self, unit: HandleId, class: &str) -> Result<bool, Error> {
+    pub(super) fn unit_has_class(&self, unit: HandleId, class: &str) -> Result<bool, Error> {
         let definition = &self.executed_unit(unit)?.definition;
         let Some(value) = combat::column(definition, SlkId::UnitBalance, "type")
             .map_err(|e| self.inner.error(NATIVE, Failure::UnitActivity(e)))?

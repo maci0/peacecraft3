@@ -173,6 +173,8 @@ pub struct UnitGuardsInput {
 
 /// The Holy Light row, which the implementation is bound to.
 pub const HOLY_LIGHT_ROW: [u8; 4] = *b"AHhb";
+/// The Death Coil row, which the implementation is bound to.
+pub const DEATH_COIL_ROW: [u8; 4] = *b"AUdc";
 
 /// Host bound on Shift-queued orders per unit. The client's own limit is not established
 /// (`docs/re-notes/input-smart-order.md`), so this is a resource bound, not a game rule.
@@ -1208,6 +1210,7 @@ fn assemble_inner(
             if object.has_hero_skills() {
                 object.admit_chain_lightning()?;
                 object.admit_unit_curses()?;
+                object.admit_death_coil()?;
             }
             if object.has_hero_skills() && had_orders {
                 object.admit_divine_shield()?;
