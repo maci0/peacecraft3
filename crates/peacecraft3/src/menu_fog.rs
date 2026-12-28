@@ -185,10 +185,14 @@ impl MenuFog {
     }
 }
 
-/// Unfogged and additive surfaces must not introduce the fog color into the scene.
+/// Unfogged and additive surfaces (`3` Additive and `4` AddAlpha both map to
+/// `gx_blend[3]` `SRCALPHA, ONE` in `0x10dfc40`/`0x10dfb5c`) must not introduce
+/// the fog color into the scene.
 pub fn material_fog_enabled(shading_flags: u32, filter_mode: u32) -> bool {
-    // Reconstruction convention corroborated by the retained additive draw's fog-off state.
-    shading_flags & 0x20 == 0 && filter_mode != 3
+    // Reconstruction convention corroborated by the retained additive draw's fog-off state;
+    // shipped `Undead3D_exp.mdx` (mat 12) and `UndeadCampaign3D.mdx` (mat 7) also use
+    // AddAlpha (4) without the Unfogged bit (0x20).
+    shading_flags & 0x20 == 0 && !matches!(filter_mode, 3 | 4)
 }
 
 #[cfg(test)]
@@ -282,7 +286,7 @@ mod tests {
     }
     #[test]
     fn unshaded_does_not_suppress_fog_and_additive_never_adds_fog_color() {
-        for filter_mode in [0, 1, 2, 4, 5, 6] {
+        for filter_mode in [0, 1, 2, 5, 6] {
             assert!(material_fog_enabled(0, filter_mode));
             assert!(material_fog_enabled(0x01, filter_mode));
             assert!(material_fog_enabled(0x10, filter_mode));
@@ -290,8 +294,10 @@ mod tests {
             assert!(!material_fog_enabled(0x21, filter_mode));
             assert!(!material_fog_enabled(0xa1, filter_mode));
         }
-        for flags in [0, 1, 0x10, 0x20, 0x21, 0xa1] {
-            assert!(!material_fog_enabled(flags, 3));
+        for filter_mode in [3, 4] {
+            for flags in [0, 1, 0x10, 0x20, 0x21, 0xa1] {
+                assert!(!material_fog_enabled(flags, filter_mode));
+            }
         }
     }
 }
