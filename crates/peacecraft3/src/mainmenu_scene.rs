@@ -829,6 +829,8 @@ pub struct MainMenuScene {
     following: Option<ScenePhase>,
     clip_origin_ms: u64,
     created_at: Option<Instant>,
+    /// Owned here so a replaced scene starts without the last one's rig and pose.
+    scratch: MainMenuScratch,
 }
 
 impl MainMenuScene {
@@ -1206,6 +1208,7 @@ pub fn spawn(
         following,
         clip_origin_ms: 0,
         created_at: Some(Instant::now()),
+        scratch: default(),
     });
     info!(bones = info.bones, helpers = info.helpers, sequence = %info.sequence, global_sequence_tracks = info.global_sequence_tracks, "Original menu animation source");
     Ok(info)
@@ -2068,14 +2071,9 @@ pub fn tracked_pose(
     pcx_mdl::sample_joint_pose(bone, sequence_frame, elapsed_ms, durations, interval)
 }
 
-/// Advances the background's clip and re-skins every geoset.
-///
-/// This is the whole animation path: the model's `Stand` tracks are sampled at
-/// the clip clock, the poses compose into a skeleton through the decoder's own
-/// matrix convention, and each geoset's positions are rewritten. It is the same
+/// Buffers and pose state [`advance`] keeps between frames.
 #[derive(Default)]
 pub struct MainMenuScratch {
-    rig_key: Option<(usize, usize, usize, usize)>,
     compiled_rig: Option<pcx_gfx::CompiledRig>,
     skin_scratch: pcx_gfx::SkinScratch,
     colours: Vec<[f32; 4]>,
@@ -2084,6 +2082,11 @@ pub struct MainMenuScratch {
     posed: bool,
 }
 
+/// Advances the background's clip and re-skins every geoset.
+///
+/// This is the whole animation path: the model's `Stand` tracks are sampled at
+/// the clip clock, the poses compose into a skeleton through the decoder's own
+/// matrix convention, and each geoset's positions are rewritten. It is the same
 /// composition `pcx-gfx`'s viewer uses — [`pcx_gfx::pose_from_poses`] and
 /// [`pcx_gfx::skin_mesh`] — driven by a clock this module owns rather than by
 /// The entrance retires into the admitted idle plans without resetting global time.
@@ -2096,7 +2099,6 @@ pub fn advance(
     particle_materials: Res<Assets<ParticleMaterial>>,
     mut visibility: Query<&mut Visibility, With<MainMenuSceneEntity>>,
     mut cameras: Query<&mut Transform, With<MainMenuSceneCamera>>,
-    mut scratch: Local<MainMenuScratch>,
 ) {
     if scene.model.is_none() {
         return;
@@ -2276,30 +2278,10 @@ pub fn advance(
             &mut visibility,
         );
     }
+    let scene = &mut *scene;
     let (Some(model), Some(pivots)) = (scene.model.as_ref(), scene.pivots.as_ref()) else {
         return;
     };
-    let rig_key = (
-        model.meshes.as_ptr() as usize,
-        scene.bones.as_ptr() as usize,
-        model.meshes.len(),
-        scene.bones.len(),
-    );
-    if scratch.rig_key != Some(rig_key) {
-        scratch.compiled_rig = Some(pcx_gfx::CompiledRig::new(model, &scene.bones, pivots));
-        scratch.rig_key = Some(rig_key);
-        scratch.posed = false;
-    }
-    scratch.hidden.clear();
-    if scene.opacity.is_some() {
-        scratch.hidden.reserve(scene.opacity_materials.len());
-        for (_, entity, _) in &scene.opacity_materials {
-            let is_hidden = visibility
-                .get(*entity)
-                .is_ok_and(|vis| *vis == Visibility::Hidden);
-            scratch.hidden.push(is_hidden);
-        }
-    }
     let MainMenuScratch {
         compiled_rig,
         skin_scratch,
@@ -2307,14 +2289,24 @@ pub fn advance(
         normal_groups,
         hidden,
         posed,
-        ..
-    } = &mut *scratch;
+    } = &mut scene.scratch;
+    hidden.clear();
+    if scene.opacity.is_some() {
+        hidden.reserve(scene.opacity_materials.len());
+        for (_, entity, _) in &scene.opacity_materials {
+            let is_hidden = visibility
+                .get(*entity)
+                .is_ok_and(|vis| *vis == Visibility::Hidden);
+            hidden.push(is_hidden);
+        }
+    }
     let skippable: &[bool] = if *posed && !hidden.is_empty() {
         hidden.as_slice()
     } else {
         &[]
     };
-    let compiled_rig = compiled_rig.as_ref().expect("compiled rig initialized");
+    let compiled_rig = &*compiled_rig
+        .get_or_insert_with(|| pcx_gfx::CompiledRig::new(model, &scene.bones, pivots));
     if let Err(error) = skin_geosets_compiled(
         Rig {
             blend: None,
@@ -2354,7 +2346,7 @@ pub fn advance(
     {
         error!("{error}");
     }
-    scratch.posed = true;
+    *posed = true;
 }
 
 #[cfg(test)]
@@ -2666,6 +2658,90 @@ mod tests {
                 .transform_vector3(Vec3::X)
                 .abs_diff_eq(expected.rotation * Vec3::Z, 1e-6)
         );
+    }
+
+    #[test]
+    fn a_replaced_scene_is_posed_with_its_own_rig() {
+        let bone = pcx_mdl::Bone {
+            offset: 0,
+            span: 104,
+            name: "joint".into(),
+            object_id: 0,
+            parent_id: -1,
+            flags: 0,
+            tracks: vec![pcx_mdl::BoneTrack {
+                kind: pcx_mdl::TrackKind::Scaling,
+                count: 1,
+                interpolation: pcx_mdl::Interpolation::None,
+                global_sequence_id: -1,
+                offset: 0,
+                stride: 16,
+                raw: [0u32.to_le_bytes(); 1]
+                    .into_iter()
+                    .chain([3f32.to_le_bytes(); 3])
+                    .flatten()
+                    .collect(),
+            }],
+            geoset_id: -1,
+            geoset_anim_id: -1,
+        };
+        let rest = pcx_gfx::LoadedMesh {
+            positions: vec![[2., 0., 0.]],
+            normals: vec![[0., 0., 1.]],
+            tex_coords: vec![[0.; 2]],
+            indices: vec![],
+            vertex_groups: vec![0],
+            bone_indices: vec![0],
+            group_counts: vec![1],
+            geoset: 0,
+            material_id: 0,
+        };
+        let mut world = World::new();
+        world.init_resource::<Assets<MenuMaterial>>();
+        world.init_resource::<Assets<ParticleMaterial>>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Time<Real>>();
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                world
+                    .resource_mut::<Assets<Mesh>>()
+                    .add(pcx_gfx::to_bevy_mesh(&rest))
+            })
+            .collect();
+        let advance = world.register_system(advance);
+        let mut model = Some(pcx_gfx::LoadedModel {
+            name: "synthetic".into(),
+            minimum_extent: [0.; 3],
+            maximum_extent: [0.; 3],
+            meshes: vec![rest],
+            bone_names: vec![bone.name.clone()],
+            bone_parents: vec![-1],
+            sequences: vec![],
+        });
+        let mut bones = vec![bone];
+        // The second scene reuses the first one's allocations, as the allocator may.
+        for (handle, pivot, expected) in [(&handles[0], 0., 6.), (&handles[1], 1., 4.)] {
+            world.insert_resource(MainMenuScene {
+                model: model.take(),
+                bones: std::mem::take(&mut bones),
+                pivots: Some(pcx_mdl::Pivots(vec![[pivot, 0., 0.]])),
+                handles: vec![handle.clone()],
+                ..default()
+            });
+            world.run_system(advance).unwrap();
+            let positions = world
+                .resource::<Assets<Mesh>>()
+                .get(handle)
+                .unwrap()
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .and_then(|values| values.as_float3())
+                .unwrap()
+                .to_vec();
+            assert_eq!(positions, vec![[expected, 0., 0.]]);
+            let mut scene = world.remove_resource::<MainMenuScene>().unwrap();
+            model = scene.model.take();
+            bones = std::mem::take(&mut scene.bones);
+        }
     }
 
     #[test]
