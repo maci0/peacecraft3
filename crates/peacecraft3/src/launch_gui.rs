@@ -3566,17 +3566,28 @@ type MenuTextRootQuery<'a> = (
     &'a crate::hud_render::SourceFont,
     &'a ComputedUiRenderTargetInfo,
     &'a Text,
+    Option<&'a TextLayout>,
     Option<&'a Children>,
     &'a mut bevy::text::TextLayoutInfo,
     &'a mut Node,
 );
+
+/// Only `NoWrap` single-line labels may shrink `Node::width` to the bitmap-tight
+/// width produced by `space_source_line`. Shrinking a `WordBoundary` label below
+/// Cosmic-Text's shaped advance width causes the next `text_system` pass to wrap
+/// a line that already fit inside its authored FDF container width.
+fn should_clamp_spaced_text_width(text_layout: Option<&TextLayout>) -> bool {
+    text_layout.is_none_or(|layout| layout.linebreak == bevy::text::LineBreak::NoWrap)
+}
 
 fn space_menu_text(
     mut roots: Query<MenuTextRootQuery<'_>>,
     spans: Query<&TextSpan>,
     fonts: Res<Assets<Font>>,
 ) {
-    for (binding, raster, target, root_text, children, mut layout, mut node) in &mut roots {
+    for (binding, raster, target, root_text, text_layout, children, mut layout, mut node) in
+        &mut roots
+    {
         if !layout.is_changed() || layout.glyphs.is_empty() {
             continue;
         }
@@ -3606,7 +3617,8 @@ fn space_menu_text(
             font,
             &text,
             layout.bypass_change_detection(),
-        ) {
+        ) && should_clamp_spaced_text_width(text_layout)
+        {
             let width = Val::Px(width / target.scale_factor());
             if node.width != width {
                 node.width = width;
@@ -7461,5 +7473,17 @@ mod notice_scope_tests {
         assert!(parse_port_default(b"").is_err());
         assert!(parse_port_default(b"655350").is_err());
         assert!(parse_port_default(b"61a2").is_err());
+    }
+
+    #[test]
+    fn spaced_menu_text_does_not_clamp_word_boundary_width() {
+        let nowrap = TextLayout::new(bevy::text::Justify::Left, bevy::text::LineBreak::NoWrap);
+        let word_boundary = TextLayout::new(
+            bevy::text::Justify::Left,
+            bevy::text::LineBreak::WordBoundary,
+        );
+        assert!(should_clamp_spaced_text_width(None));
+        assert!(should_clamp_spaced_text_width(Some(&nowrap)));
+        assert!(!should_clamp_spaced_text_width(Some(&word_boundary)));
     }
 }
