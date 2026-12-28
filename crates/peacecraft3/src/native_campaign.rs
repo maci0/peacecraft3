@@ -1453,10 +1453,47 @@ fn load_campaign_image(
     Some(images.add(image))
 }
 
+struct CampaignSlotRow {
+    orig_idx: usize,
+    y_offset: f32,
+}
+
+/// Computes native `CCampaignListBox` vertical item offsets matching
+/// `0x58ac40..0x58ad86`: each open campaign adds one `row_height + row_gap`
+/// (`0.0325f` = `52px` @ `1280x960`) item row (`0x526cf0`), followed by a blank
+/// `type=6` spacer row of equal height (`0x526c80`) for every entry except the
+/// last slot in `CampaignList`.
+fn campaign_slot_rows(
+    campaigns: &[Campaign],
+    row_item_h: f32,
+    center_y: f32,
+    list_height: f32,
+) -> (f32, Vec<CampaignSlotRow>) {
+    let last_idx = campaigns.len().saturating_sub(1);
+    let mut rows = Vec::new();
+    let mut cursor_y = 0.0;
+    for (orig_idx, campaign) in campaigns.iter().enumerate() {
+        if !campaign.default_open {
+            continue;
+        }
+        rows.push(CampaignSlotRow {
+            orig_idx,
+            y_offset: cursor_y,
+        });
+        cursor_y += row_item_h;
+        if orig_idx != last_idx {
+            cursor_y += row_item_h;
+        }
+    }
+    let top_start = (center_y - cursor_y * 0.5).max(center_y - list_height * 0.5);
+    (top_start, rows)
+}
+
 /// Renders native `CCampaignListBox` / `CCampaignListBoxItem` rows
-/// (`0x557f69..0x557fc6`, `0x52b97d`, `0x52fa9b..0x52fdba`) with transparent
-/// backgrounds, `0.032x0.032` hexagonal blue-arrow play icons, gold `Header`,
-/// and light-grey `Name` — hiding locked `DefaultOpen=0` campaigns.
+/// (`0x557f69..0x557fc6`, `0x52b97d`, `0x52fa9b..0x52fdba`, `0x58ac40..0x58ad86`)
+/// with transparent backgrounds, `0.032x0.032` hexagonal blue-arrow play icons,
+/// gold `Header`, and light-grey `Name` — hiding locked `DefaultOpen=0` campaigns
+/// and inserting the trailing blank spacer row except on the last list slot.
 fn spawn_native_campaign_rows(
     commands: &mut Commands,
     panel: Entity,
@@ -1477,26 +1514,22 @@ fn spawn_native_campaign_rows(
     let name_h = misc_ui_font_height(install, &layout.name_height_key)?;
     let face = load_campaign_font(install, skin_text, &layout.font_key, assets.fonts)?;
     let arrow_icon = load_campaign_image(install, &skin, "CampaignButtonCampaign", assets.images);
-    let open: Vec<(usize, &Campaign)> = campaigns
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.default_open)
-        .collect();
-    let row_pitch = 2.0 * (layout.row_height + layout.row_gap);
+    let row_item_h = layout.row_height + layout.row_gap;
     let campaign_left = crate::mainmenu::FRAME_W + layout.list_offset[0] - layout.list_width;
     let center_y = crate::mainmenu::FRAME_H * 0.5 - layout.list_offset[1];
-    let total_h = open.len() as f32 * row_pitch;
-    let top_start = (center_y - total_h * 0.5).max(center_y - layout.list_height * 0.5);
+    let (top_start, rows) = campaign_slot_rows(campaigns, row_item_h, center_y, layout.list_height);
     let icon_w = layout.icon_size[0];
     let icon_h = layout.icon_size[1];
-    let icon_top = (row_pitch - icon_h) * 0.5;
+    let icon_top = (row_item_h - icon_h) * 0.5;
     let header_col = argb_colour(layout.header_colour);
     let name_col = argb_colour(layout.name_colour);
     let shadow_col = argb_colour(layout.shadow_colour);
     let shadow_off = Vec2::from(layout.shadow_offset);
     let has_arrow_template = fdf.frame("CampaignArrowButtonTemplate").is_some();
-    for (row_idx, (orig_idx, campaign)) in open.into_iter().enumerate() {
-        let row_top = top_start + row_idx as f32 * row_pitch;
+    for slot in rows {
+        let orig_idx = slot.orig_idx;
+        let campaign = &campaigns[orig_idx];
+        let row_top = top_start + slot.y_offset;
         let row = commands
             .spawn((
                 Node {
@@ -1504,7 +1537,7 @@ fn spawn_native_campaign_rows(
                     left: Val::Percent(campaign_left / crate::mainmenu::FRAME_W * 100.0),
                     top: Val::Percent(row_top / crate::mainmenu::FRAME_H * 100.0),
                     width: Val::Percent(layout.list_width / crate::mainmenu::FRAME_W * 100.0),
-                    height: Val::Percent(row_pitch / crate::mainmenu::FRAME_H * 100.0),
+                    height: Val::Percent(row_item_h / crate::mainmenu::FRAME_H * 100.0),
                     ..default()
                 },
                 Button,
@@ -1517,7 +1550,7 @@ fn spawn_native_campaign_rows(
             .id();
         let icon_rect = crate::fdf::Rect {
             left: layout.icon_offset_x,
-            bottom: row_pitch - icon_top - icon_h,
+            bottom: row_item_h - icon_top - icon_h,
             width: icon_w,
             height: icon_h,
         };
@@ -1545,7 +1578,7 @@ fn spawn_native_campaign_rows(
                 commands,
                 socket,
                 std::slice::from_ref(&item),
-                [layout.list_width, row_pitch],
+                [layout.list_width, row_item_h],
             );
             commands.queue(move |world: &mut World| {
                 let Some(children) = world.get::<Children>(socket) else {
@@ -1567,9 +1600,9 @@ fn spawn_native_campaign_rows(
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Percent(layout.icon_offset_x / layout.list_width * 100.0),
-                    top: Val::Percent(icon_top / row_pitch * 100.0),
+                    top: Val::Percent(icon_top / row_item_h * 100.0),
                     width: Val::Percent(icon_w / layout.list_width * 100.0),
-                    height: Val::Percent(icon_h / row_pitch * 100.0),
+                    height: Val::Percent(icon_h / row_item_h * 100.0),
                     ..default()
                 },
                 ImageNode::new(handle).with_mode(bevy::ui::widget::NodeImageMode::Stretch),
@@ -1585,7 +1618,7 @@ fn spawn_native_campaign_rows(
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Percent(text_left / layout.list_width * 100.0),
-                    top: Val::Percent(text_top / row_pitch * 100.0),
+                    top: Val::Percent(text_top / row_item_h * 100.0),
                     flex_direction: FlexDirection::Column,
                     ..default()
                 },
@@ -1635,7 +1668,7 @@ fn spawn_native_campaign_rows(
             ChildOf(text_col),
         ));
     }
-    Ok((campaign_left, top_start, row_pitch))
+    Ok((campaign_left, top_start, row_item_h))
 }
 
 fn build_campaign_panel(
@@ -3654,5 +3687,43 @@ pub(crate) mod tests {
         ] {
             assert!(button_inner_width_pct(w, i).is_err(), "({w},{i})");
         }
+    }
+
+    #[test]
+    fn campaign_slot_rows_insert_trailing_spacer_except_last() {
+        let make = |key: &str, open: bool| Campaign {
+            key: key.into(),
+            source_index: 0,
+            header: String::new(),
+            title: key.into(),
+            default_open: open,
+            background: None,
+            fog: None,
+            missions: Vec::new(),
+        };
+        let row_item_h = 0.02875 + 0.00375;
+        let center_y = 0.3 - 0.0125;
+        let roc = vec![
+            make("Prologue", true),
+            make("Human", true),
+            make("Undead", false),
+            make("Orc", false),
+            make("NightElf", false),
+        ];
+        let (top, rows) = campaign_slot_rows(&roc, row_item_h, center_y, 0.375);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].orig_idx, 0);
+        assert_eq!(rows[1].orig_idx, 1);
+        assert!((rows[0].y_offset - 0.0).abs() < 1e-6);
+        assert!((rows[1].y_offset - 2.0 * row_item_h).abs() < 1e-6);
+        // 2 items + 2 trailing spacers (neither is last slot) = 4 * 0.0325 = 0.130.
+        assert!((top - (center_y - 2.0 * row_item_h)).abs() < 1e-6);
+        // Last slot open: no trailing spacer after the final entry.
+        let all_open = vec![make("A", true), make("B", true), make("C", true)];
+        let (top_all, rows_all) = campaign_slot_rows(&all_open, row_item_h, center_y, 0.375);
+        assert_eq!(rows_all.len(), 3);
+        assert!((rows_all[2].y_offset - 4.0 * row_item_h).abs() < 1e-6);
+        // 3 items + 2 spacers = 5 * 0.0325.
+        assert!((top_all - (center_y - 2.5 * row_item_h)).abs() < 1e-6);
     }
 }
