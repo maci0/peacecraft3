@@ -331,6 +331,29 @@ fn host_fields_with_placed_source(
     map: &str,
     declarations: &str,
 ) -> ObjectHost {
+    host_fields_with_placed_source_and_units(
+        route_work,
+        8,
+        fields,
+        placed,
+        (registry, rules),
+        map,
+        declarations,
+    )
+}
+
+fn host_fields_with_placed_source_and_units(
+    route_work: usize,
+    max_units: usize,
+    fields: &[([u8; 4], ObjectField)],
+    placed: &[crate::playercolor_host::PlacedDestructable],
+    (registry, rules): (
+        Arc<crate::order_registry::Registry>,
+        crate::unit_activity::Rules,
+    ),
+    map: &str,
+    declarations: &str,
+) -> ObjectHost {
     use crate::file_sounds::tests::{PROPERTY_DECLARATIONS, mixed_assets};
     let extra = format!(
         "{}\n{ORDERS}{declarations}native RemoveUnit takes unit u returns nothing
@@ -356,9 +379,19 @@ type sound extends agent\n{SOUNDS}{PROPERTY_DECLARATIONS}",
             .with_sound_properties()
             .unwrap()
     };
-    let h = position_host_admitting_placed(1000, 16, map, &extra, fields, placed, sounds)
-        .with_locations()
-        .unwrap();
+    let h = position_host_with_placement_rules_and_units(
+        1000,
+        16,
+        max_units,
+        map,
+        &extra,
+        fields,
+        placed,
+        crate::unit_placement::tests::rules(2, -8192.25),
+        sounds,
+    )
+    .with_locations()
+    .unwrap();
     let mut h = h
         .with_order_registry(registry)
         .unwrap()

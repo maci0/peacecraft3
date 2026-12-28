@@ -3493,6 +3493,31 @@ fn position_host_with_placement_rules(
     placement_rules: crate::unit_placement::Rules,
     before_catalog: impl FnOnce(ObjectHost) -> ObjectHost,
 ) -> ObjectHost {
+    position_host_with_placement_rules_and_units(
+        queries,
+        memberships,
+        8,
+        map,
+        declarations,
+        selected,
+        placed,
+        placement_rules,
+        before_catalog,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn position_host_with_placement_rules_and_units(
+    queries: usize,
+    memberships: usize,
+    max_units: usize,
+    map: &str,
+    declarations: &str,
+    selected: &[([u8; 4], ObjectField)],
+    placed: &[crate::playercolor_host::PlacedDestructable],
+    placement_rules: crate::unit_placement::Rules,
+    before_catalog: impl FnOnce(ObjectHost) -> ObjectHost,
+) -> ObjectHost {
     let mut extra = String::from(
         "type rect extends agent\ntype group extends agent\ntype boolexpr extends agent\ntype destructable extends widget\nnative CreateDestructable takes integer id, real x, real y, real face, real scale, integer variation returns destructable\n",
     );
@@ -3634,7 +3659,7 @@ fn position_host_with_placement_rules(
             source(),
             UnitBudget {
                 max_retained_fields: 4 + selected.len(),
-                ..limits(8)
+                ..limits(max_units)
             },
         )
         .unwrap()

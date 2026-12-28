@@ -751,21 +751,22 @@ impl ObjectHost {
         reused
             .try_reserve(candidates.len())
             .map_err(|_| self.inner.error(name, Failure::Capacity))?;
-        for &(_, unit, reuse) in candidates.iter().take(count as usize) {
+        for &(_, unit, reuse) in &candidates {
+            if plans.len() + reused.len() >= count as usize {
+                break;
+            }
             if reuse {
                 reused.push(unit);
                 continue;
             }
-            let mut prepared = match mine {
+            let Some(mut prepared) = (match mine {
                 Some(mine) => self.prepare_gold_harvest(unit, mine)?,
                 None => self.prepare_lumber_harvest(unit, None)?,
-            }
-            .ok_or_else(|| {
-                self.inner.error(
-                    name,
-                    Failure::UnitActivity("selected worker cannot harvest".into()),
-                )
-            })?;
+            }) else {
+                // `Warcraft III.exe` 1.29.2.9231 `0xabf4f0 -> 0xabf695`: skip workers that
+                // cannot harvest or currently lack a route and keep scanning up to `count`.
+                continue;
+            };
             if !gold {
                 prepared.worker.initial_order = Some(self.order_id("smart").ok_or_else(|| {
                     self.inner

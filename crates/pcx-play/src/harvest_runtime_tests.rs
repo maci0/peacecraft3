@@ -690,8 +690,34 @@ fn open_harvest_model(
     configure: impl FnOnce(ObjectHost) -> ObjectHost,
     attack_sequence: bool,
 ) -> (Vm, HandleId) {
-    let mut h = host_fields_with_placed_source(
+    open_harvest_model_with_units(
+        tables,
+        catalog,
+        trees,
+        fields,
+        budget,
+        sources,
+        configure,
+        attack_sequence,
+        8,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_harvest_model_with_units(
+    tables: Arc<DefaultTables>,
+    catalog: DestructableCatalog,
+    trees: Vec<crate::playercolor_host::PlacedDestructable>,
+    fields: Vec<([u8; 4], ObjectField)>,
+    budget: crate::playercolor_host::harvest_runtime::Budget,
+    sources: (&str, &str),
+    configure: impl FnOnce(ObjectHost) -> ObjectHost,
+    attack_sequence: bool,
+    max_units: usize,
+) -> (Vm, HandleId) {
+    let mut h = host_fields_with_placed_source_and_units(
         65536,
+        max_units,
         &fields,
         &trees,
         harvest_rules(),
@@ -1788,6 +1814,43 @@ fn campaign_gold_budget_refuses_the_whole_assignment_before_routes_or_flags() {
     assert_eq!(host.harvest_worker_count(worker), 0);
     assert_eq!(host.harvest_worker_count(other), 0);
     assert_eq!(gold_amount(&mut vm, mine), 500);
+}
+
+#[test]
+fn campaign_gold_skips_unreachable_worker_and_assigns_next_candidate() {
+    let (mut vm, _) = open_harvest_model_with_units(
+        harvest_tables_for_search_range("9", "20", "4", "20", "600"),
+        tree_catalog(),
+        vec![placed_tree()],
+        harvest_fields(),
+        crate::playercolor_host::harvest_runtime::Budget::new(4, 64),
+        ("", MAP),
+        |host| host,
+        true,
+        10,
+    );
+    let blocked = create_unit(&mut vm, *b"hpea", 32.0, 32.0);
+    let depot = create_unit(&mut vm, *b"htow", 32.0, 96.0);
+    let mine = create_unit(&mut vm, *b"ngol", 96.0, 32.0);
+    gold_role(&mut vm, blocked, "Ahar", false, None);
+    gold_role(&mut vm, depot, "Argl", true, None);
+    gold_role(&mut vm, mine, "Agld", true, Some(500));
+    let reachable = create_unit(&mut vm, *b"hpea", 90.0, 32.0);
+    gold_role(&mut vm, reachable, "Ahar", false, None);
+    let host = &mut vm.host().inner;
+    for at in [[26.0, 32.0], [42.0, 32.0], [32.0, 26.0], [32.0, 42.0]] {
+        position_create(host, at[0], at[1]).unwrap();
+    }
+    let context = Arc::clone(host.player_context().unwrap());
+    host.admit_campaign_gathering(
+        &context,
+        crate::campaign_gathering_policy::GatheringPolicy::fixture(),
+    )
+    .unwrap();
+    host.activate_campaign_ai_player(0).unwrap();
+    host.harvest_ai_gold(0, 0, 1).unwrap();
+    assert_eq!(host.harvest_worker_count(blocked), 0);
+    assert_eq!(host.harvest_worker_count(reachable), 1);
 }
 
 #[test]
