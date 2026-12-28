@@ -1812,6 +1812,7 @@ Frame "BACKDROP" "EscMenuBackdrop" {{
     }
 
     #[test]
+    #[cfg(feature = "test-fixtures")]
     fn escape_shortcuts_are_blocked_while_in_game_options_open_or_modifier_held() {
         use bevy::ecs::system::RunSystemOnce;
         let witness_owner = Arc::new(());

@@ -155,11 +155,11 @@ fn order_backgrounds(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-fixtures"))]
 #[derive(Default)]
 pub(crate) struct BenchOrderScratch(OrderScratch);
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-fixtures"))]
 pub(crate) fn order_view_for_bench(
     phase: &mut SortedRenderPhase<Transparent3d>,
     source: &SourceOrderView,

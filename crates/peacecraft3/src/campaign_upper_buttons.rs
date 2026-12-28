@@ -3051,6 +3051,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "test-fixtures")]
     fn upper_shortcuts_do_not_queue_while_escape_menu_is_open() {
         let mut world = World::new();
         world.init_resource::<ButtonInput<KeyCode>>();

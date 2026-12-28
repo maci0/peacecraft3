@@ -7379,6 +7379,7 @@ mod notice_scope_tests {
     }
 
     #[test]
+    #[cfg(feature = "test-fixtures")]
     fn menu_actions_allowed_only_when_hidden_or_in_game_options_open() {
         let mut world = World::new();
         assert!(world.run_system_once(menu_actions_allowed).unwrap());
