@@ -484,7 +484,7 @@ fn decode_campaign_list_layout(
 
 /// Native overhead unit health and mana bar geometry, skin keys and colour
 /// operands decoded from Legacy 1.29.2.9231 (`CPreselectUI`
-/// `0x5fb144..0x5fb33a`, `CStatBar` `0x621a00`, `0x621ae7..0x621b04`, skin key
+/// `0x5fb144..0x5fb33a`, `CStatBar` `0x621a00`, `0x621ae6..0x621b04`, skin key
 /// table `0xe945e0`/`0xe945f4`, `CStatBar::vt[+0x7c]` `0x65cdd0..0x65ce4b`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthBarRules {
@@ -613,9 +613,9 @@ fn decode_health_bar_rules(
     };
     let mana_fill_key = key_at(&mut read, 0xe945e0)?;
     let hp_fill_key = key_at(&mut read, 0xe945f4)?;
-    let alpha_ins = read(0x621ae7, 4, true)?;
+    let alpha_ins = read(0x621ae6, 4, true)?;
     if alpha_ins[..3] != [0xc6, 0x45, 0x0b] {
-        return Err("unsupported mana alpha instruction at 0x621ae7".into());
+        return Err("unsupported mana alpha instruction at 0x621ae6".into());
     }
     let mana_a = alpha_ins[3];
     let mana_ins = read(0x621afa, 10, true)?;
@@ -1016,7 +1016,7 @@ mod tests {
         };
         put_key(0xe945e0, 0x6100, "SimpleManaBarConsole");
         put_key(0xe945f4, 0x6200, "SimpleHpBarConsoleSmall");
-        map.insert(0x621ae7, vec![0xc6, 0x45, 0x0b, 0xff]);
+        map.insert(0x621ae6, vec![0xc6, 0x45, 0x0b, 0xff]);
         map.insert(
             0x621afa,
             vec![0x66, 0xc7, 0x45, 0x09, 0x00, 0x00, 0xc6, 0x45, 0x08, 0xff],
