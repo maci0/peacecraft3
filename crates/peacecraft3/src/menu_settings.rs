@@ -196,11 +196,101 @@ struct Preferences {
     audio: AudioSettings,
 }
 
+/// Campaign difficulty dropdown control name (`CampaignMenu.fdf`).
+pub(crate) const DIFFICULTY_CONTROL: &str = "DifficultySelect";
+/// `MAP_DIFFICULTY_NORMAL` (`0x558033..0x55808d`).
+pub(crate) const DIFFICULTY_NORMAL: i32 = 1;
+/// `MAP_DIFFICULTY_HARD` (`0x558033..0x55808d`).
+pub(crate) const DIFFICULTY_HARD: i32 = 2;
+
+/// Maps stored profile difficulty to popup ordinal (`0x5580a0..0x5580b6`):
+/// `2` selects Hard; `1`, `0` (missing), or any other value selects Normal.
+pub(crate) fn difficulty_choice(value: Option<f32>) -> i32 {
+    if value == Some(DIFFICULTY_HARD as f32) {
+        DIFFICULTY_HARD
+    } else {
+        DIFFICULTY_NORMAL
+    }
+}
+
+/// Returns the effective selected campaign difficulty (`1` or `2`).
+pub(crate) fn selected_difficulty(nav: &Navigation) -> i32 {
+    difficulty_choice(nav.applied.values.get(DIFFICULTY_CONTROL).copied())
+}
+
+/// Returns an explicitly chosen campaign difficulty, or `None` when no choice is stored.
+pub(crate) fn explicit_difficulty(nav: &Navigation) -> Option<i32> {
+    nav.applied
+        .values
+        .get(DIFFICULTY_CONTROL)
+        .copied()
+        .map(|value| difficulty_choice(Some(value)))
+}
+
+/// Loads localized `[NORMAL, HARD]` labels for `DifficultySelect` from `GlobalStrings.fdf`.
+pub(crate) fn load_difficulty_labels(strings: &str) -> Option<[String; 2]> {
+    let normal = peacecraft3::global_strings::global_string(strings, "NORMAL")?;
+    let hard = peacecraft3::global_strings::global_string(strings, "HARD")?;
+    Some([normal, hard])
+}
+
+/// Persists campaign difficulty immediately on selection (CampaignMenu has no OK button).
+/// Only updates `DIFFICULTY_CONTROL` in the saved snapshot so uncommitted Options drafts
+/// are never persisted by accident.
+pub(crate) fn set_difficulty(
+    nav: &mut Navigation,
+    backend: &Backend,
+    difficulty: i32,
+) -> Result<(), String> {
+    set_difficulty_with(nav, backend, difficulty, save_preferences)
+}
+
+fn set_difficulty_with(
+    nav: &mut Navigation,
+    backend: &Backend,
+    difficulty: i32,
+    save: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if !matches!(difficulty, DIFFICULTY_NORMAL | DIFFICULTY_HARD) {
+        return Err(format!("Unsupported campaign difficulty {difficulty}"));
+    }
+    let mut next_applied = nav.applied.clone();
+    next_applied
+        .values
+        .insert(DIFFICULTY_CONTROL.into(), difficulty as f32);
+    validate_settings(&next_applied)?;
+    if backend.loaded && backend.preference_unreadable.is_none() {
+        let text = serde_json::to_string(&Preferences {
+            version: 1,
+            settings: next_applied.clone(),
+            audio: backend.audio,
+        })
+        .map_err(|e| format!("Saving settings: {e}"))?;
+        if text.len() > MAX_PREFERENCE_BYTES {
+            return Err("Settings exceed the preference byte limit".into());
+        }
+        save(&text)?;
+    }
+    nav.applied
+        .values
+        .insert(DIFFICULTY_CONTROL.into(), difficulty as f32);
+    nav.draft
+        .values
+        .insert(DIFFICULTY_CONTROL.into(), difficulty as f32);
+    Ok(())
+}
+
 fn validate_settings(settings: &Settings) -> Result<(), String> {
     if settings.resolution.is_some_and(|(w, h)| w == 0 || h == 0) {
         return Err("Saved display dimensions must be positive".into());
     }
     for (name, value) in &settings.values {
+        if name == DIFFICULTY_CONTROL {
+            if !matches!(*value, 1.0 | 2.0) {
+                return Err(format!("Unsupported or invalid saved setting {name}"));
+            }
+            continue;
+        }
         if (!matches!(name.as_str(), "MusicVolumeSlider" | "SoundVolumeSlider")
             && !camera::scalar(name))
             || !value.is_finite()
@@ -1750,6 +1840,13 @@ fn labels(
                         .unwrap_or_else(|| format!("{w}x{h}"))
                 })
                 .unwrap_or_default(),
+            Widget::Popup { .. } if control.name == DIFFICULTY_CONTROL => {
+                let index = usize::from(selected_difficulty(&nav) == DIFFICULTY_HARD);
+                nav.difficulty_labels
+                    .as_ref()
+                    .map(|labels| labels[index].clone())
+                    .unwrap_or_default()
+            }
             Widget::Popup { .. } => preview
                 .and_then(|p| p.popup.clone())
                 .unwrap_or_else(|| "Unavailable".into()),
@@ -2900,5 +2997,60 @@ mod tests {
         assert_eq!(nav.applied.values["KeyScrollSlider"], 73.);
         assert!(nav.applied.toggles["MouseScrollDisableCheckBox"]);
         assert_eq!(nav.draft, nav.applied);
+    }
+
+    #[test]
+    fn difficulty_select_validates_maps_and_persists_without_uncommitted_draft() {
+        assert_eq!(difficulty_choice(None), DIFFICULTY_NORMAL);
+        assert_eq!(difficulty_choice(Some(0.0)), DIFFICULTY_NORMAL);
+        assert_eq!(difficulty_choice(Some(1.0)), DIFFICULTY_NORMAL);
+        assert_eq!(difficulty_choice(Some(2.0)), DIFFICULTY_HARD);
+        assert_eq!(difficulty_choice(Some(99.0)), DIFFICULTY_NORMAL);
+
+        let labels = load_difficulty_labels("NORMAL \"Norm\"\nHARD \"Brutal\"\n").unwrap();
+        assert_eq!(labels, ["Norm".to_string(), "Brutal".to_string()]);
+        assert!(load_difficulty_labels("NORMAL \"Norm\"\n").is_none());
+
+        for bad in [0.0, 3.0, -1.0, f32::NAN] {
+            let mut settings = Settings::default();
+            settings.values.insert(DIFFICULTY_CONTROL.into(), bad);
+            assert!(validate_settings(&settings).is_err(), "{bad}");
+        }
+
+        let mut nav = Navigation {
+            difficulty_labels: Some(labels),
+            ..default()
+        };
+        nav.applied.values.insert("MusicVolumeSlider".into(), 20.0);
+        nav.draft.values.insert("MusicVolumeSlider".into(), 77.0);
+        let backend = Backend {
+            loaded: true,
+            ..default()
+        };
+        let mut saved = String::new();
+        set_difficulty_with(&mut nav, &backend, DIFFICULTY_HARD, |text| {
+            saved = text.to_owned();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(explicit_difficulty(&nav), Some(DIFFICULTY_HARD));
+        assert_eq!(nav.applied.values[DIFFICULTY_CONTROL], 2.0);
+        assert_eq!(nav.draft.values[DIFFICULTY_CONTROL], 2.0);
+        let decoded = decode_preferences(&saved).unwrap();
+        assert_eq!(decoded.settings.values[DIFFICULTY_CONTROL], 2.0);
+        assert_eq!(decoded.settings.values["MusicVolumeSlider"], 20.0);
+
+        let mut world = World::new();
+        world.insert_resource(nav);
+        let widget = Widget::Popup { choices: vec![] };
+        let owner = world
+            .spawn(SettingControl {
+                name: DIFFICULTY_CONTROL.into(),
+                widget,
+            })
+            .id();
+        let text = world.spawn((Text::new(""), SettingValue(owner))).id();
+        bevy::ecs::system::RunSystemOnce::run_system_once(&mut world, self::labels).unwrap();
+        assert_eq!(world.get::<Text>(text).unwrap().0, "Brutal");
     }
 }

@@ -29,6 +29,7 @@ struct PrepareSources<'w> {
     requests: Res<'w, MapRequests>,
     sources: Res<'w, SelectedMapSources>,
     launch: Option<Res<'w, CampaignLaunch>>,
+    navigation: Option<Res<'w, crate::menu_screens::Navigation>>,
     #[cfg(not(target_arch = "wasm32"))]
     epoch: Option<Res<'w, crate::regular_music_epoch::Epoch>>,
 }
@@ -55,6 +56,7 @@ fn prepare(
         requests,
         sources,
         launch,
+        navigation,
         #[cfg(not(target_arch = "wasm32"))]
         epoch,
     } = selected;
@@ -119,6 +121,16 @@ fn prepare(
             let install = std::path::Path::new(&bindings.receipts.common.provenance.source.origin);
             crate::menu_lighting::with_client_image(Some(install), prepare)
         }?;
+        if let Some(difficulty) = navigation
+            .as_deref()
+            .and_then(crate::menu_settings::explicit_difficulty)
+        {
+            pcx_play::campaign_inputs::apply_selected_difficulty(
+                &mut inputs,
+                &context,
+                difficulty,
+            )?;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             inputs.regular_music_rules = epoch.as_deref().and_then(|epoch| {

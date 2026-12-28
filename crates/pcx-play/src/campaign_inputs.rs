@@ -450,6 +450,24 @@ pub fn prepare_new_game(
     Ok(inputs)
 }
 
+/// Override the prepared session's game difficulty from an explicit menu selection
+/// (`1` = `MAP_DIFFICULTY_NORMAL`, `2` = `MAP_DIFFICULTY_HARD` per `0x558033..0x5580b6`).
+pub fn apply_selected_difficulty(
+    inputs: &mut MapStartupInputs,
+    context: &ParsedMapContext,
+    difficulty: i32,
+) -> Result<(), String> {
+    if !matches!(difficulty, 1 | 2) {
+        return Err(format!("unsupported campaign difficulty {difficulty}"));
+    }
+    inputs.post_config.difficulty_global = Some(conversion_global(
+        context.scripts.program(),
+        "ConvertGameDifficulty",
+        difficulty,
+    )?);
+    Ok(())
+}
+
 fn conversion_global(
     program: &pcx_script::Program,
     conversion: &str,

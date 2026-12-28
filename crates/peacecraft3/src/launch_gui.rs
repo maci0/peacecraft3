@@ -185,7 +185,13 @@ struct MenuNotice;
 struct ResolutionPopup;
 
 #[derive(Component)]
+struct PopupOwner(&'static str);
+
+#[derive(Component)]
 struct ResolutionChoice(crate::menu_screens::OfferedResolution);
+
+#[derive(Component)]
+struct DifficultyChoice(i32);
 
 #[derive(Component, Default)]
 struct ResolutionScroll {
@@ -1165,7 +1171,7 @@ fn menu_navigation_keys(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     mut navigation: ResMut<crate::menu_screens::Navigation>,
-    popups: Query<Entity, With<ResolutionPopup>>,
+    popups: Query<(Entity, Option<&PopupOwner>), With<ResolutionPopup>>,
     mut backend: ResMut<crate::menu_settings::Backend>,
     mut pending_click: Option<ResMut<crate::menu_audio::PendingMenuClick>>,
 ) {
@@ -1185,10 +1191,15 @@ fn menu_navigation_keys(
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && !popups.is_empty() {
-        for entity in &popups {
+        let owner = popups
+            .iter()
+            .next()
+            .and_then(|(_, owner)| owner.map(|owner| owner.0))
+            .unwrap_or("ResolutionMenu");
+        for (entity, _) in &popups {
             commands.entity(entity).despawn();
         }
-        focus_resolution_control(&mut commands);
+        focus_popup_control(&mut commands, owner);
         queue_click();
         return;
     }
@@ -1223,7 +1234,7 @@ fn use_cpu_light_clustering(settings: Option<ResMut<bevy::light::cluster::Global
 fn menu_acquire_focus(
     mut event: On<bevy::input_focus::AcquireFocus>,
     menus: Query<Entity, MenuFocusRoot>,
-    popups: Query<Entity, With<ResolutionPopup>>,
+    popups: Query<(Entity, Option<&PopupOwner>), With<ResolutionPopup>>,
     parents: Query<&ChildOf>,
     enabled: Query<
         (),
@@ -1244,17 +1255,18 @@ fn menu_acquire_focus(
     };
     // AcquireFocus is emitted by PointerFocusPlugin on press. Handle only the
     // original menu's popup; ordinary launcher/window focus keeps its policy.
-    if let Some(popup) = popups
+    if let Some((popup, owner)) = popups
         .iter()
-        .find(|popup| parents.iter_ancestors(*popup).any(|entity| entity == menu))
+        .find(|(popup, _)| parents.iter_ancestors(*popup).any(|entity| entity == menu))
         && target != popup
         && !parents.iter_ancestors(target).any(|entity| entity == popup)
     {
         event.propagate(false);
+        let owner = owner.map_or("ResolutionMenu", |owner| owner.0);
         commands.entity(popup).despawn();
         // Deferred restoration also wins if the standard focus resolver already
         // focused an ordinary menu control at this same event target.
-        focus_resolution_control(&mut commands);
+        focus_popup_control(&mut commands, owner);
         return;
     }
     // A blank click bubbles beyond every TabIndex. Retain the current enabled
@@ -1268,12 +1280,12 @@ fn menu_acquire_focus(
     }
 }
 
-fn focus_resolution_control(commands: &mut Commands) {
-    commands.queue(|world: &mut World| {
+fn focus_popup_control(commands: &mut Commands, frame: &'static str) {
+    commands.queue(move |world: &mut World| {
         let target = world
             .query::<(Entity, &crate::glue_menu::GlueButton)>()
             .iter(world)
-            .find_map(|(entity, button)| (button.frame == "ResolutionMenu").then_some(entity));
+            .find_map(|(entity, button)| (button.frame == frame).then_some(entity));
         if let Some(target) = target
             && let Some(mut focus) = world.get_resource_mut::<bevy::input_focus::InputFocus>()
         {
@@ -1282,33 +1294,40 @@ fn focus_resolution_control(commands: &mut Commands) {
     });
 }
 
-/// The selected MENU supplies its backdrop, row size, border and text highlight.
-fn open_resolutions(
+struct PopupShell {
+    scroller: Entity,
+    style: crate::menu_text::TextStyle,
+    highlight: Option<Color>,
+    font: Handle<Font>,
+    height: f32,
+}
+
+/// Spawns the shared FDF-driven popup chrome used by `ResolutionMenu` and `DifficultySelect`.
+fn spawn_popup_shell(
     commands: &mut Commands,
     root: Entity,
     cache: &MenuArtCache,
-    navigation: &crate::menu_screens::Navigation,
-) -> Result<(), String> {
+    frame: &'static str,
+    title: &'static str,
+    row_count: usize,
+) -> Result<PopupShell, String> {
     let fdf = cache
         .fdf
         .as_ref()
         .ok_or("Screen definitions are still loading")?;
     let rect = fdf
-        .rect(
-            "ResolutionMenu",
-            (crate::mainmenu::FRAME_W, crate::mainmenu::FRAME_H),
-        )
+        .rect(frame, (crate::mainmenu::FRAME_W, crate::mainmenu::FRAME_H))
         .map_err(|e| e.to_string())?;
     let menu = fdf
-        .string("ResolutionMenu", "PopupMenuFrame")
-        .ok_or("Resolution menu has no popup definition")?;
+        .string(frame, "PopupMenuFrame")
+        .ok_or_else(|| format!("{frame} has no popup definition"))?;
     let height = match fdf
         .numbers(&menu, "MenuItemHeight")
         .map_err(|e| e.to_string())?
         .as_deref()
     {
         Some([value]) if value.is_finite() && *value > 0.0 => *value,
-        _ => return Err("Resolution popup has no valid authored item height".into()),
+        _ => return Err(format!("{frame} popup has no valid authored item height")),
     };
     let menu_border = match fdf
         .numbers(&menu, "MenuBorder")
@@ -1317,17 +1336,17 @@ fn open_resolutions(
     {
         None => 0.0,
         Some([value]) if value.is_finite() && *value >= 0.0 => *value,
-        _ => return Err("Resolution popup has no valid authored menu border".into()),
+        _ => return Err(format!("{frame} popup has no valid authored menu border")),
     };
     let backdrop_frame = fdf
         .string(&menu, "ControlBackdrop")
-        .ok_or_else(|| format!("Resolution popup {menu} has no control backdrop"))?;
+        .ok_or_else(|| format!("{frame} popup {menu} has no control backdrop"))?;
     if crate::glue_menu::backdrop(fdf, &backdrop_frame)
         .map_err(|error| error.to_string())?
         .is_none()
     {
         return Err(format!(
-            "Resolution popup backdrop {backdrop_frame} draws nothing"
+            "{frame} popup backdrop {backdrop_frame} draws nothing"
         ));
     }
     let style = crate::menu_text::render_style(fdf, &menu)?;
@@ -1351,14 +1370,16 @@ fn open_resolutions(
         .get(&style.font)
         .ok_or("The menu font is still loading")?
         .clone();
-    let list_height = height * navigation.resolutions.len() as f32 + menu_border * 2.0;
+    let list_height = height * row_count as f32 + menu_border * 2.0;
     let visible_height = list_height.min(rect.bottom);
     if !list_height.is_finite()
         || visible_height <= menu_border * 2.0
         || !rect.width.is_finite()
         || rect.width <= menu_border * 2.0
     {
-        return Err("Resolution popup has no room for its authored rows and border".into());
+        return Err(format!(
+            "{frame} popup has no room for its authored rows and border"
+        ));
     }
     let popup_node = Node {
         position_type: PositionType::Absolute,
@@ -1374,9 +1395,8 @@ fn open_resolutions(
     let popup = commands
         .spawn((
             ResolutionPopup,
-            Name::new(crate::menu_screens::resolution_popup_title(
-                &navigation.resolutions,
-            )),
+            PopupOwner(frame),
+            Name::new(title),
             bevy::input_focus::tab_navigation::TabGroup {
                 order: 1,
                 modal: true,
@@ -1418,6 +1438,36 @@ fn open_resolutions(
         ))
         .id();
     commands.entity(popup).add_child(scroller);
+    Ok(PopupShell {
+        scroller,
+        style,
+        highlight,
+        font,
+        height,
+    })
+}
+
+/// The selected MENU supplies its backdrop, row size, border and text highlight.
+fn open_resolutions(
+    commands: &mut Commands,
+    root: Entity,
+    cache: &MenuArtCache,
+    navigation: &crate::menu_screens::Navigation,
+) -> Result<(), String> {
+    let PopupShell {
+        scroller,
+        style,
+        highlight,
+        font,
+        height,
+    } = spawn_popup_shell(
+        commands,
+        root,
+        cache,
+        "ResolutionMenu",
+        crate::menu_screens::resolution_popup_title(&navigation.resolutions),
+        navigation.resolutions.len(),
+    )?;
     let initial_focus = navigation
         .resolutions
         .iter()
@@ -1460,6 +1510,81 @@ fn open_resolutions(
             .id();
         commands.entity(scroller).add_child(choice);
         if index == initial_focus {
+            commands.queue(move |world: &mut World| {
+                if let Some(mut focus) = world.get_resource_mut::<bevy::input_focus::InputFocus>() {
+                    focus.set(choice, bevy::input_focus::FocusCause::Auto);
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Opens the two-choice (`NORMAL`, `HARD`) campaign difficulty popup (`0x558033..0x55808d`).
+fn open_difficulty_popup(
+    commands: &mut Commands,
+    root: Entity,
+    cache: &MenuArtCache,
+    navigation: &crate::menu_screens::Navigation,
+) -> Result<(), String> {
+    let labels = navigation
+        .difficulty_labels
+        .as_ref()
+        .ok_or("Difficulty labels are still loading")?;
+    let PopupShell {
+        scroller,
+        style,
+        highlight,
+        font,
+        height,
+    } = spawn_popup_shell(
+        commands,
+        root,
+        cache,
+        crate::menu_settings::DIFFICULTY_CONTROL,
+        "DifficultySelect",
+        labels.len(),
+    )?;
+    let selected = crate::menu_settings::selected_difficulty(navigation);
+    let items = [
+        (crate::menu_settings::DIFFICULTY_NORMAL, &labels[0]),
+        (crate::menu_settings::DIFFICULTY_HARD, &labels[1]),
+    ];
+    for (index, (value, label)) in items.into_iter().enumerate() {
+        let row = Node {
+            min_height: Val::Vh(height / crate::mainmenu::FRAME_H * 100.0),
+            flex_shrink: 0.0,
+            align_items: AlignItems::FlexStart,
+            ..default()
+        };
+        let choice = commands
+            .spawn((
+                Button,
+                Hovered::default(),
+                DifficultyChoice(value),
+                ResolutionChoiceColours {
+                    normal: menu_colour(style.colour),
+                    highlight,
+                },
+                Name::new(label.clone()),
+                bevy::input_focus::tab_navigation::TabIndex(index as i32),
+                row,
+            ))
+            .with_child((
+                Text::new(label.clone()),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: bevy::text::FontSize::Vh(
+                        style.height / crate::mainmenu::FRAME_H * 100.0,
+                    ),
+                    ..default()
+                },
+                TextColor(menu_colour(style.colour)),
+                Pickable::IGNORE,
+            ))
+            .id();
+        commands.entity(scroller).add_child(choice);
+        if value == selected {
             commands.queue(move |world: &mut World| {
                 if let Some(mut focus) = world.get_resource_mut::<bevy::input_focus::InputFocus>() {
                     focus.set(choice, bevy::input_focus::FocusCause::Auto);
@@ -1552,6 +1677,7 @@ fn invalidate_on_asset_revision(
     cache.revision = revision.0;
     if let Some(mut navigation) = navigation {
         navigation.reset_panels();
+        navigation.difficulty_labels = None;
     }
     // Everything decoded or derived from the old store goes, including the
     // texts the labels and their style come from.
@@ -2434,6 +2560,11 @@ fn apply_menu_art(
             install,
             crate::mainmenu::GLOBAL_STRINGS_FDF,
         );
+        if navigation.difficulty_labels.is_none()
+            && let Some(strings) = cache.strings.as_deref()
+        {
+            navigation.difficulty_labels = crate::menu_settings::load_difficulty_labels(strings);
+        }
         cached_text(
             &mut cache.templates,
             install,
@@ -4128,6 +4259,15 @@ fn install_resolution_popup_input(app: &mut App) {
     );
 }
 
+type PopupChoiceItem = (
+    Entity,
+    &'static ChildOf,
+    &'static Hovered,
+    &'static Children,
+    &'static ResolutionChoiceColours,
+);
+type PopupChoiceFilter = Or<(With<ResolutionChoice>, With<DifficultyChoice>)>;
+
 fn scroll_resolution_popup(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     mut scrolls: Query<(
@@ -4137,16 +4277,7 @@ fn scroll_resolution_popup(
         &Children,
         &mut ResolutionScroll,
     )>,
-    rows: Query<
-        (
-            Entity,
-            &ChildOf,
-            &Hovered,
-            &Children,
-            &ResolutionChoiceColours,
-        ),
-        With<ResolutionChoice>,
-    >,
+    rows: Query<PopupChoiceItem, PopupChoiceFilter>,
     geometry: Query<(&ComputedNode, &UiGlobalTransform)>,
     mut text: Query<&mut TextColor>,
     focus: (
@@ -4270,6 +4401,7 @@ pub(crate) struct MenuClickQueries<'w, 's> {
     windows: Query<'w, 's, (Entity, &'static mut Window)>,
     backend: ResMut<'w, crate::menu_settings::Backend>,
     choices: Query<'w, 's, &'static ResolutionChoice>,
+    difficulty_choices: Query<'w, 's, &'static DifficultyChoice>,
     popups: Query<'w, 's, Entity, With<ResolutionPopup>>,
     roots: Query<'w, 's, Entity, With<ControlRoot>>,
     cache: Res<'w, MenuArtCache>,
@@ -4312,6 +4444,7 @@ pub(crate) fn apply_menu_clicks(
         mut windows,
         mut backend,
         choices,
+        difficulty_choices,
         popups,
         roots,
         cache,
@@ -4338,7 +4471,19 @@ pub(crate) fn apply_menu_clicks(
             for entity in &popups {
                 commands.entity(entity).despawn();
             }
-            focus_resolution_control(&mut commands);
+            focus_popup_control(&mut commands, "ResolutionMenu");
+            continue;
+        }
+        if let Ok(choice) = difficulty_choices.get(*entity) {
+            if let Err(error) =
+                crate::menu_settings::set_difficulty(&mut navigation, &backend, choice.0)
+            {
+                navigation.notice = error;
+            }
+            for entity in &popups {
+                commands.entity(entity).despawn();
+            }
+            focus_popup_control(&mut commands, crate::menu_settings::DIFFICULTY_CONTROL);
             continue;
         }
         if cogs.contains(*entity) {
@@ -4375,6 +4520,18 @@ pub(crate) fn apply_menu_clicks(
                 if popups.is_empty()
                     && let Ok(root) = roots.single()
                     && let Err(error) = open_resolutions(&mut commands, root, &cache, &navigation)
+                {
+                    navigation.notice = error;
+                }
+            }
+            crate::menu_settings::DIFFICULTY_CONTROL => {
+                for entity in &popups {
+                    commands.entity(entity).despawn();
+                }
+                if popups.is_empty()
+                    && let Ok(root) = roots.single()
+                    && let Err(error) =
+                        open_difficulty_popup(&mut commands, root, &cache, &navigation)
                 {
                     navigation.notice = error;
                 }

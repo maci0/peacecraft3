@@ -209,6 +209,8 @@ pub struct Navigation {
     pub applied: Settings,
     pub resolutions: Vec<OfferedResolution>,
     pub selected_offer: Option<OfferedResolution>,
+    /// Localized `[NORMAL, HARD]` labels for `DifficultySelect` from `GlobalStrings.fdf`.
+    pub difficulty_labels: Option<[String; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -415,6 +417,7 @@ pub fn supported(name: &str) -> bool {
     matches!(
         name,
         "ResolutionMenu"
+            | "DifficultySelect"
             | "TooltipsCheckBox"
             | "SoundVolumeSlider"
             | "MusicVolumeSlider"
