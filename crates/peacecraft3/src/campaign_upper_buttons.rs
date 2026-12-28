@@ -17,6 +17,8 @@ use std::{
     sync::{Arc, Weak},
 };
 
+#[path = "campaign_allies.rs"]
+mod allies;
 #[path = "campaign_message_log.rs"]
 mod message_log;
 
@@ -34,8 +36,10 @@ pub(crate) struct QuestsButton;
 enum Action {
     Quests,
     Menu,
+    Allies,
     MessageLog,
     Close,
+    CloseAllies,
     CloseMessageLog,
     Select(pcx_script::HandleId),
 }
@@ -79,7 +83,7 @@ impl UpperButton {
         match self {
             Self::Quests => Some(Action::Quests),
             Self::Menu => Some(Action::Menu),
-            Self::Allies => None,
+            Self::Allies => networked(provider).then_some(Action::Allies),
             Self::Log => (!networked(provider)).then_some(Action::MessageLog),
         }
     }
@@ -237,6 +241,8 @@ struct UpperControls {
     log: Option<Entity>,
     /// Modal dim scrim below HUD panels (`GlobalZIndex(5)`), while QuestDialog is open.
     scrim: Option<Entity>,
+    allies: allies::Shown,
+    allies_open: bool,
     messages: message_log::Shown,
     messages_open: bool,
     attempted: bool,
@@ -255,6 +261,7 @@ struct Source {
     fdf: Fdf,
     globals: String,
     quests_key: KeyCode,
+    allies: allies::Art,
     message_log: message_log::Art,
     fonts: HashMap<String, Handle<Font>>,
     font_policy: Arc<pcx_play::font_pair_policy::PairPolicy>,
@@ -345,8 +352,8 @@ fn activate(
         state.pointer_consumed = std::mem::take(&mut state.pointer_pending);
         return;
     }
-    state.escape_consumed =
-        (state.open || state.messages_open) && keys.just_pressed(KeyCode::Escape);
+    state.escape_consumed = (state.open || state.messages_open || state.allies_open)
+        && keys.just_pressed(KeyCode::Escape);
     state.pointer_consumed = std::mem::take(&mut state.pointer_pending);
     for entity in &activations.entities {
         let Ok(action) = buttons.get(*entity) else {
@@ -358,11 +365,19 @@ fn activate(
             Action::Quests => {
                 state.open = !state.open;
                 state.messages_open = false;
+                state.allies_open = false;
             }
             Action::Close => state.open = false,
+            Action::Allies => {
+                state.allies_open = !state.allies_open;
+                state.open = false;
+                state.messages_open = false;
+            }
+            Action::CloseAllies => state.allies_open = false,
             Action::MessageLog => {
                 state.messages_open = !state.messages_open;
                 state.open = false;
+                state.allies_open = false;
             }
             Action::CloseMessageLog => state.messages_open = false,
             Action::Select(id) => {
@@ -377,6 +392,7 @@ fn activate(
     if keys.just_pressed(KeyCode::Escape) {
         state.open = false;
         state.messages_open = false;
+        state.allies_open = false;
     }
 }
 fn capture_pointer_press(
@@ -567,6 +583,7 @@ fn project(
         }
         state.signature.clear();
     }
+    allies::sync(&mut commands, &mut state, &images, &mut materials);
     message_log::sync(
         &mut commands,
         &mut state,
@@ -574,9 +591,9 @@ fn project(
         &images,
         &mut materials,
     );
-    // Keep the PE-derived world-dim scrim alive for both QuestDialog (F9) and
-    // LogDialog (F12); despawn when neither dialog is open.
-    if state.open || state.messages_open {
+    // Keep the PE-derived world-dim scrim alive for QuestDialog (F9),
+    // AllianceDialog (F11), and LogDialog (F12); despawn when none is open.
+    if state.open || state.messages_open || state.allies_open {
         if state.scrim.is_none()
             && let Some(source) = state.assets.as_ref()
         {
@@ -781,6 +798,7 @@ fn load(
     for path in [
         "UI\\FrameDef\\UI\\EscMenuTemplates.fdf",
         "UI\\FrameDef\\UI\\QuestDialog.fdf",
+        allies::FDF,
         message_log::FDF,
     ] {
         fdf.parse_into(&text(reader, path, &mut receipts)?)
@@ -809,6 +827,7 @@ fn load(
     }
     text_area(&fdf, "QuestDisplay")?;
     let globals = text(reader, "UI\\FrameDef\\GlobalStrings.fdf", &mut receipts)?;
+    let allies = allies::Art::load(&mut fdf, &globals)?;
     let message_log = message_log::Art::load(&mut fdf, &globals)?;
     let file = |key: &str| skin_file(&skin, &sections, key);
     let mut decoded_fonts = HashMap::new();
@@ -840,6 +859,7 @@ fn load(
         fdf.string("QuestAcceptButton", "ButtonText")
             .ok_or("missing quest accept text")?,
     );
+    font_styles.extend(allies.font_styles());
     font_styles.extend(message_log.font_styles());
     for button in UpperButton::ALL {
         for property in ["NormalText", "HighlightText", "DisabledText"] {
@@ -923,6 +943,7 @@ fn load(
             .into_iter()
             .flatten(),
         )
+        .chain(allies.backdrops())
         .chain(message_log.backdrops())
     {
         for (token, tiled) in art
@@ -954,6 +975,7 @@ fn load(
     for glow in accept
         .mouse_over
         .iter()
+        .chain(allies.highlights())
         .chain(message_log.ok.mouse_over.iter())
     {
         if !glow.additive {
@@ -1021,6 +1043,7 @@ fn load(
         text_area_wrap_margin,
         receipts,
         quests_key,
+        allies,
         message_log,
         fdf,
         globals,
@@ -1234,8 +1257,8 @@ fn show_button_states(
     mut labels: Query<(&UpperButtonLabel, &mut Node)>,
     mut roots: Query<(&UpperTextMetrics, &mut crate::hud_render::SourceTextBox)>,
 ) {
-    let modal =
-        state.is_some_and(|s| s.open || s.messages_open) || camera.is_some_and(|c| c.menu_open());
+    let modal = state.is_some_and(|s| s.open || s.messages_open || s.allies_open)
+        || camera.is_some_and(|c| c.menu_open());
     for (art, pressed, disabled, mut image) in &mut buttons {
         let disabled = disabled || modal;
         let rect = if disabled {
@@ -1291,8 +1314,8 @@ fn show_hover(
     mut layers: Query<(&UpperButtonHover, &mut Visibility), Without<UpperButtonTextState>>,
     mut labels: Query<(&UpperButtonLabel, &UpperButtonTextState, &mut Visibility)>,
 ) {
-    let modal =
-        state.is_some_and(|s| s.open || s.messages_open) || camera.is_some_and(|c| c.menu_open());
+    let modal = state.is_some_and(|s| s.open || s.messages_open || s.allies_open)
+        || camera.is_some_and(|c| c.menu_open());
     for (owner, mut visibility) in &mut layers {
         let active = !modal
             && buttons
@@ -1409,6 +1432,20 @@ fn upper(
 ) -> Result<Entity, String> {
     let accept_glow = source.accept.mouse_over.as_ref().map(|g| g.file.clone());
     source.accept_material = glow_material(source, accept_glow, highlights)?;
+    let allies_accept_glow = source
+        .allies
+        .accept
+        .mouse_over
+        .as_ref()
+        .map(|g| g.file.clone());
+    source.allies.accept_material = glow_material(source, allies_accept_glow, highlights)?;
+    let allies_cancel_glow = source
+        .allies
+        .cancel
+        .mouse_over
+        .as_ref()
+        .map(|g| g.file.clone());
+    source.allies.cancel_material = glow_material(source, allies_cancel_glow, highlights)?;
     let ok_glow = source
         .message_log
         .ok
@@ -1517,7 +1554,12 @@ fn upper(
                 .entity(button)
                 .insert((AuthoredShortcut(source.quests_key), QuestsButton));
         }
-        // Menu's key is consumed by the campaign camera; Allies has no dialog.
+        // Menu's key is consumed by the campaign camera; Allies is disabled in local sessions.
+        if profile == UpperButton::Allies && networked(CAMPAIGN_PROVIDER) {
+            commands
+                .entity(button)
+                .insert(AuthoredShortcut(source.allies.key));
+        }
         if profile == UpperButton::Log && !networked(CAMPAIGN_PROVIDER) {
             commands
                 .entity(button)
@@ -2316,6 +2358,31 @@ mod tests {
             fdf,
             globals: String::new(),
             quests_key: KeyCode::F1,
+            allies: allies::Art {
+                backdrop: blank_backdrop(),
+                checkbox_backdrop: None,
+                accept: glue_menu::Button {
+                    normal: Some(blank_backdrop()),
+                    pushed: Some(blank_backdrop()),
+                    disabled: Some(blank_backdrop()),
+                    mouse_over: None,
+                    text: Some("AllianceAcceptButtonText".into()),
+                    pushed_text_offset: Some([0.001, -0.001]),
+                    shortcut: None,
+                },
+                cancel: glue_menu::Button {
+                    normal: Some(blank_backdrop()),
+                    pushed: Some(blank_backdrop()),
+                    disabled: Some(blank_backdrop()),
+                    mouse_over: None,
+                    text: Some("AllianceCancelButtonText".into()),
+                    pushed_text_offset: Some([0.001, -0.001]),
+                    shortcut: None,
+                },
+                accept_material: None,
+                cancel_material: None,
+                key: KeyCode::F11,
+            },
             message_log: message_log::Art {
                 backdrop: blank_backdrop(),
                 area_backdrop: blank_backdrop(),
@@ -3319,6 +3386,7 @@ mod tests {
     fn allies_and_log_follow_the_session_provider_tag() {
         for provider in [PROVIDER_LOOPBACK, PROVIDER_NONE] {
             assert!(UpperButton::Allies.disabled(provider));
+            assert!(UpperButton::Allies.action(provider).is_none());
             assert!(matches!(
                 UpperButton::Log.action(provider),
                 Some(Action::MessageLog)
@@ -3327,6 +3395,10 @@ mod tests {
             assert_eq!(UpperButton::Log.text_key("CHAT", provider), "LOG");
         }
         assert!(!UpperButton::Allies.disabled(NETWORK_PROVIDER));
+        assert!(matches!(
+            UpperButton::Allies.action(NETWORK_PROVIDER),
+            Some(Action::Allies)
+        ));
         assert!(UpperButton::Log.action(NETWORK_PROVIDER).is_none());
         assert_eq!(UpperButton::Log.text_key("CHAT", NETWORK_PROVIDER), "CHAT");
         for provider in [PROVIDER_LOOPBACK, NETWORK_PROVIDER] {
@@ -3579,7 +3651,7 @@ fn publish_error(state: Res<UpperControls>, mut hud: ResMut<super::CampaignHud>)
         hud.control_receipts = receipts.to_vec();
     }
     // Names every modal dialog the bar opens, so gameplay input stays blocked.
-    hud.quest_log_open = state.open || state.messages_open;
+    hud.quest_log_open = state.open || state.messages_open || state.allies_open;
     hud.quest_escape_consumed = state.escape_consumed;
     hud.pointer_consumed = state.pointer_consumed;
     if let Some(error) = &state.last_error {
