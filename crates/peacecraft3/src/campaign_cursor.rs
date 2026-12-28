@@ -182,6 +182,8 @@ pub(crate) struct CampaignCursor {
     model: Option<Model>,
     /// The last pointer state, and the mode and tint applied for it.
     pointer: Option<Pointer>,
+    /// The visible live unit currently under the pointer, if any.
+    pub(crate) hovered_unit: Option<HandleId>,
     applied: Option<(u8, [u8; 3])>,
     facts: Facts,
     /// Where the pointer is in the model camera's units; `None` outside the window.
@@ -584,6 +586,7 @@ fn classify(
     mut session: ResMut<MapScriptSession<MapStartupHost>>,
 ) {
     cursor.position = None;
+    cursor.hovered_unit = None;
     cursor.facts = Facts::default();
     let Ok(window) = picking.windows.single() else {
         return;
@@ -609,11 +612,12 @@ fn classify(
     let hovered = in_world
         .then(|| hovered(&mut cursor, &input, &picking, &mut session, at))
         .flatten();
+    cursor.hovered_unit = hovered.map(|(id, _)| id);
     cursor.facts = Facts {
         edges: camera_input.edges,
         over_interface: !in_world,
         armed,
-        hover: hovered,
+        hover: hovered.map(|(_, h)| h),
     };
 }
 
@@ -625,7 +629,7 @@ fn hovered(
     picking: &Picking,
     session: &mut MapScriptSession<MapStartupHost>,
     at: Vec2,
-) -> Option<Hovered> {
+) -> Option<(HandleId, Hovered)> {
     let (camera, transform, projection) = picking.cameras.single().ok()?;
     let circles = input.circles.as_ref()?;
     let terrain = &picking.ground.context.as_ref()?.terrain;
@@ -635,10 +639,13 @@ fn hovered(
     let found = hovered_unit(&mut cursor.scalars, objects, circles, point)
         .map_err(|error| cursor.last_error = Some(error))
         .ok()??;
-    Some(Hovered {
-        relation: objects.local_relation(found)?,
-        selected: objects.selection().contains(&found),
-    })
+    Some((
+        found,
+        Hovered {
+            relation: objects.local_relation(found)?,
+            selected: objects.selection().contains(&found),
+        },
+    ))
 }
 
 /// Poses the model for `look`: its sequence, and the tint on every geoset material.

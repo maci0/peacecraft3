@@ -6,6 +6,8 @@
 //! skin section comes from the local player's executed race preference constant
 //! (`RACE_PREF_<NAME>` matched case-insensitively to a skin section), followed by
 //! `[Default]`. An unset race refuses; no race is assumed.
+#[path = "campaign_health_bars.rs"]
+pub(crate) mod health_bars;
 #[path = "campaign_quest_flash.rs"]
 pub(crate) mod quest_flash;
 #[path = "campaign_resource_bar.rs"]
@@ -69,6 +71,7 @@ pub(crate) fn install(app: &mut App) {
     resource_bar::install(app);
     time_indicator::install(app);
     quest_flash::install(app);
+    health_bars::install(app);
     text_tags::install(app);
     crate::campaign_unit_panel::install(app);
     app.init_resource::<CampaignHud>().add_systems(

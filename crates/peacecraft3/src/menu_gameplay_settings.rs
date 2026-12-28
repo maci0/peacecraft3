@@ -11,9 +11,12 @@
 //!   choosing active subgroup (`0x4f1dd0`, `[selection+0x1c0]`) over full
 //!   selection (`0x4f1e30`). It does not change subgroup sort order.
 //!
-//! HealthBars, FormationToggle and AutosaveReplay have no admitted runtime
-//! consumer and stay read-only preview in `original_options_preview`; they
-//! are not enabled here.
+//! - HealthBars (`healthbars`, `HEALTH_BARS`) is read from `Navigation.applied`
+//!   by `campaign_health_bars`, matching `0x5fccd0..0x5fcce6`
+//!   (`show_all = healthbars ^ alt_held`).
+//!
+//! FormationToggle and AutosaveReplay have no admitted runtime consumer and stay
+//! read-only preview in `original_options_preview`; they are not enabled here.
 //! Source defaults come from the selected client's option table via
 //! `Options defaults`: the control-key join is the reviewed initializer join
 //! in `docs/re-notes/original-options-initialization.md` (also
@@ -22,10 +25,19 @@ use super::*;
 use pcx_play::options_defaults::Defaults;
 
 pub(crate) const SUBGROUP_CHECKBOX: &str = "SubgroupCheckBox";
-pub(crate) const CONTROLS: [(&str, &str); 2] = [
+pub(crate) const HEALTH_BARS_CHECKBOX: &str = "HealthBarsCheckBox";
+pub(crate) const CONTROLS: [(&str, &str); 3] = [
     ("CustomKeysCheckBox", "customkeys"),
     (SUBGROUP_CHECKBOX, "subgrouporder"),
+    (HEALTH_BARS_CHECKBOX, "healthbars"),
 ];
+
+pub(crate) fn health_bars_enabled(settings: Option<&Settings>) -> bool {
+    settings
+        .and_then(|s| s.toggles.get(HEALTH_BARS_CHECKBOX))
+        .copied()
+        .unwrap_or(false)
+}
 pub(crate) fn supports(name: &str) -> bool {
     CONTROLS.iter().any(|(c, _)| *c == name)
 }
@@ -208,9 +220,9 @@ mod tests {
             crate::campaign_custom_keys::enabled_for_test(false, Some(b"1")),
             Ok(false)
         );
-        // HealthBars etc. were never admitted: decoding them must refuse.
+        // FormationToggle etc. were never admitted: decoding them must refuse.
         let mut bad = saved.clone();
-        bad = bad.replacen("CustomKeysCheckBox", "HealthBarsCheckBox", 1);
+        bad = bad.replacen("CustomKeysCheckBox", "FormationToggleCheckBox", 1);
         assert!(super::super::decode_preferences(&bad).is_err());
     }
     #[test]

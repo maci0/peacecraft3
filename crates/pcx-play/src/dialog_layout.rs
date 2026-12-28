@@ -482,6 +482,138 @@ fn decode_campaign_list_layout(
     })
 }
 
+/// Native overhead unit health bar geometry and colour-ramp operands decoded
+/// from Legacy 1.29.2.9231 (`CPreselectUI` `0x5fb15f..0x5fb33a`, `CStatBar`
+/// `0x621a00`, `CStatBar::vt[+0x7c]` `0x65cdd0..0x65ce4b`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HealthBarRules {
+    pub default_width: f32,
+    pub height: f32,
+    pub scale_mul: f32,
+    pub border_inset: f32,
+    pub high_threshold: f32,
+    pub low_threshold: f32,
+    pub mid_offset: f32,
+    pub low_divisor: f32,
+    pub channel_max: f32,
+}
+
+impl HealthBarRules {
+    /// Exact `CStatBar::vt[+0x7c]` (`0x65cdd0..0x65ce4b`) HP colour ramp
+    /// returning `[r, g, b, a]` bytes (clamping `frac` to `0.0..=1.0`).
+    pub fn hp_colour(&self, frac: f32) -> [u8; 4] {
+        let f = if frac.is_finite() {
+            frac.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let clamp_u8 = |v: f32| v.clamp(0.0, self.channel_max) as u8;
+        if f > self.high_threshold {
+            let r = self.channel_max - 2.0 * (f - self.mid_offset) * self.channel_max;
+            [clamp_u8(r), clamp_u8(self.channel_max), 0, 255]
+        } else if f > self.low_threshold {
+            let g = (f / self.high_threshold) * self.channel_max;
+            [clamp_u8(self.channel_max), clamp_u8(g), 0, 255]
+        } else {
+            let g = (f / self.low_divisor) * self.channel_max;
+            [clamp_u8(self.channel_max), clamp_u8(g), 0, 255]
+        }
+    }
+}
+
+pub fn health_bar_rules(image: &[u8], origin: AssetIdentity) -> Result<HealthBarRules, String> {
+    let fail = |why: &str| format!("health bar rules {}: {why}", origin.source);
+    if image.len() > 32 << 20
+        || sha256(image) != crate::menu_lighting::REVIEWED_IMAGE
+        || [&origin.source, &origin.edition, &origin.version]
+            .iter()
+            .any(|s| s.trim().is_empty())
+    {
+        return Err(fail("unsupported client identity"));
+    }
+    let pe = Pe::parse(
+        image,
+        RuleInputBudget {
+            image_bytes: 32 << 20,
+            profile_bytes: 64 << 10,
+            sections: 96,
+        },
+    )
+    .map_err(|e| fail(&e.to_string()))?;
+    decode_health_bar_rules(|va, len, code| {
+        pe.read_from(va, code)
+            .map_err(|e| e.to_string())?
+            .get(..len)
+            .ok_or_else(|| "truncated health bar instruction/data record".into())
+            .map(<[u8]>::to_vec)
+    })
+    .map_err(|e| fail(&e))
+}
+
+fn decode_health_bar_rules(
+    mut read: impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+) -> Result<HealthBarRules, String> {
+    let imm_f32 = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+                   va: u32,
+                   prefix: &[u8]|
+     -> Result<f32, String> {
+        let bytes = read(va, prefix.len() + 4, true)?;
+        if !bytes.starts_with(prefix) {
+            return Err(format!("unsupported instruction at {va:#x}"));
+        }
+        let val = f32::from_le_bytes(bytes[prefix.len()..].try_into().unwrap());
+        if !val.is_finite() {
+            return Err(format!("non-finite immediate at {va:#x}"));
+        }
+        Ok(val)
+    };
+    let mem_f32 = |read: &mut dyn FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+                   va: u32,
+                   prefix: &[u8]|
+     -> Result<f32, String> {
+        let ins = read(va, prefix.len() + 4, true)?;
+        if !ins.starts_with(prefix) {
+            return Err(format!("unsupported instruction at {va:#x}"));
+        }
+        let ptr = u32::from_le_bytes(ins[prefix.len()..].try_into().unwrap());
+        let val = f32::from_le_bytes(read(ptr, 4, false)?.try_into().unwrap());
+        if !val.is_finite() {
+            return Err(format!("non-finite operand at {ptr:#x}"));
+        }
+        Ok(val)
+    };
+    let default_width = imm_f32(&mut read, 0x5fb15f, &[0xc7, 0x04, 0x24])?;
+    let height = imm_f32(&mut read, 0x5fb16f, &[0xc7, 0x04, 0x24])?;
+    let scale_mul = mem_f32(&mut read, 0x5fb32d, &[0xf3, 0x0f, 0x59, 0x05])?;
+    let border_inset = mem_f32(&mut read, 0x621a00, &[0xf3, 0x0f, 0x10, 0x05])?;
+    let high_threshold = mem_f32(&mut read, 0x65cdd0, &[0x0f, 0x10, 0x0d])?;
+    let mid_offset = mem_f32(&mut read, 0x65cdf7, &[0xf3, 0x0f, 0x5c, 0x0d])?;
+    let channel_max = mem_f32(&mut read, 0x65cdff, &[0xf3, 0x0f, 0x10, 0x05])?;
+    let low_threshold = mem_f32(&mut read, 0x65ce1c, &[0x0f, 0x2f, 0x05])?;
+    let low_divisor = mem_f32(&mut read, 0x65ce30, &[0xf3, 0x0f, 0x5e, 0x05])?;
+    if [default_width, height, scale_mul, low_divisor, channel_max]
+        .iter()
+        .any(|v| *v <= 0.0)
+        || border_inset < 0.0
+        || !(0.0..=1.0).contains(&low_threshold)
+        || !(low_threshold..=1.0).contains(&high_threshold)
+        || !(0.0..=1.0).contains(&mid_offset)
+    {
+        return Err("invalid health bar operand".into());
+    }
+    Ok(HealthBarRules {
+        default_width,
+        height,
+        scale_mul,
+        border_inset,
+        high_threshold,
+        low_threshold,
+        mid_offset,
+        low_divisor,
+        channel_max,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,5 +938,75 @@ mod tests {
         assert_eq!(layout.header_colour, 0xfffcd312);
         assert_eq!(layout.name_colour, 0xffd2d2d2);
         assert!((layout.icon_size[0] - 0.032).abs() < 1e-6);
+    }
+    #[test]
+    fn health_bar_rules_decode_and_compute_colour_ramp() {
+        let mut map = std::collections::BTreeMap::new();
+        let put_imm =
+            |map: &mut std::collections::BTreeMap<u32, Vec<u8>>, va: u32, prefix: &[u8], v: f32| {
+                let mut b = prefix.to_vec();
+                b.extend(v.to_le_bytes());
+                map.insert(va, b);
+            };
+        let put_mem = |map: &mut std::collections::BTreeMap<u32, Vec<u8>>,
+                       va: u32,
+                       prefix: &[u8],
+                       ptr: u32,
+                       v: f32| {
+            let mut b = prefix.to_vec();
+            b.extend(ptr.to_le_bytes());
+            map.insert(va, b);
+            map.insert(ptr, v.to_le_bytes().to_vec());
+        };
+        put_imm(&mut map, 0x5fb15f, &[0xc7, 0x04, 0x24], 0.03);
+        put_imm(&mut map, 0x5fb16f, &[0xc7, 0x04, 0x24], 0.004);
+        put_mem(
+            &mut map,
+            0x5fb32d,
+            &[0xf3, 0x0f, 0x59, 0x05],
+            0x6000,
+            0.0005,
+        );
+        put_mem(&mut map, 0x621a00, &[0xf3, 0x0f, 0x10, 0x05], 0x6004, 0.001);
+        put_mem(&mut map, 0x65cdd0, &[0x0f, 0x10, 0x0d], 0x6008, 0.6);
+        put_mem(&mut map, 0x65cdf7, &[0xf3, 0x0f, 0x5c, 0x0d], 0x600c, 0.5);
+        put_mem(&mut map, 0x65cdff, &[0xf3, 0x0f, 0x10, 0x05], 0x6010, 255.0);
+        put_mem(&mut map, 0x65ce1c, &[0x0f, 0x2f, 0x05], 0x6014, 0.3);
+        put_mem(&mut map, 0x65ce30, &[0xf3, 0x0f, 0x5e, 0x05], 0x6018, 0.8);
+        let rules = decode_health_bar_rules(|va, len, _| {
+            map.get(&va)
+                .filter(|b| b.len() >= len)
+                .map(|b| b[..len].to_vec())
+                .ok_or_else(|| "missing".into())
+        })
+        .unwrap();
+        assert_eq!(rules.hp_colour(1.0), [0, 255, 0, 255]);
+        assert_eq!(rules.hp_colour(0.6), [255, 255, 0, 255]);
+        assert_eq!(rules.hp_colour(0.0), [255, 0, 0, 255]);
+        assert_eq!(rules.hp_colour(f32::NAN), [255, 0, 0, 255]);
+        assert_eq!(rules.hp_colour(1.5), [0, 255, 0, 255]);
+        assert!(health_bar_rules(&[], origin()).is_err());
+    }
+    #[test]
+    #[ignore = "requires explicit PEACECRAFT3_DIALOG_LAYOUT_IMAGE containing the qualified local client"]
+    fn local_original_health_bar_rules_reads_qualified_operands() {
+        let path =
+            std::env::var_os("PEACECRAFT3_DIALOG_LAYOUT_IMAGE").expect("explicit local client");
+        let image = std::fs::read(&path).unwrap();
+        let rules = health_bar_rules(
+            &image,
+            AssetIdentity {
+                source: std::path::PathBuf::from(path).display().to_string(),
+                edition: "selected local legacy".into(),
+                version: "PE VERSIONINFO 1.29.2.9231".into(),
+            },
+        )
+        .unwrap();
+        assert!((rules.default_width - 0.03).abs() < 1e-6);
+        assert!((rules.height - 0.004).abs() < 1e-6);
+        assert!((rules.scale_mul - 0.0005).abs() < 1e-7);
+        assert!((rules.border_inset - 0.001).abs() < 1e-6);
+        assert!((rules.high_threshold - 0.6).abs() < 1e-6);
+        assert!((rules.low_threshold - 0.3).abs() < 1e-6);
     }
 }

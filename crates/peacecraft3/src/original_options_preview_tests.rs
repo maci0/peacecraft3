@@ -171,9 +171,15 @@ fn checkbox_and_slider_restricted_profiles_preserve_raw_units() {
         (b"", None),
         (b"\xff", None),
     ] {
-        let s = snapshot("HealthBarsCheckBox", "healthbars", raw, "CHECKBOX", "A");
+        let s = snapshot(
+            "FormationToggleCheckBox",
+            "formationtoggle",
+            raw,
+            "CHECKBOX",
+            "A",
+        );
         assert_eq!(
-            s.value("HealthBarsCheckBox").and_then(|v| v.checkbox),
+            s.value("FormationToggleCheckBox").and_then(|v| v.checkbox),
             expected
         );
     }
@@ -255,9 +261,15 @@ fn source_replacement_and_unavailable_reset_art_without_behavior() {
     attach(
         &mut world.commands(),
         owner,
-        "HealthBarsCheckBox",
+        "FormationToggleCheckBox",
         &w,
-        &snapshot("HealthBarsCheckBox", "healthbars", b"1", "CHECKBOX", "A"),
+        &snapshot(
+            "FormationToggleCheckBox",
+            "formationtoggle",
+            b"1",
+            "CHECKBOX",
+            "A",
+        ),
     );
     world.flush();
     assert!(world.get::<Checked>(owner).is_some());
@@ -270,9 +282,15 @@ fn source_replacement_and_unavailable_reset_art_without_behavior() {
     attach(
         &mut world.commands(),
         owner,
-        "HealthBarsCheckBox",
+        "FormationToggleCheckBox",
         &w,
-        &snapshot("HealthBarsCheckBox", "healthbars", b"0", "CHECKBOX", "B"),
+        &snapshot(
+            "FormationToggleCheckBox",
+            "formationtoggle",
+            b"0",
+            "CHECKBOX",
+            "B",
+        ),
     );
     world.flush();
     assert!(world.get::<Checked>(owner).is_none());
@@ -294,7 +312,7 @@ fn source_replacement_and_unavailable_reset_art_without_behavior() {
     attach(
         &mut world.commands(),
         owner,
-        "HealthBarsCheckBox",
+        "FormationToggleCheckBox",
         &w,
         &Snapshot::unavailable("B".into(), "No admitted client defaults."),
     );
@@ -357,7 +375,7 @@ fn genuine_event_handlers_cannot_mutate_disabled_preview_settings() {
         .spawn((
             Button,
             crate::menu_screens::SettingControl {
-                name: "HealthBarsCheckBox".into(),
+                name: "FormationToggleCheckBox".into(),
                 widget: Widget::Checkbox,
             },
         ))
@@ -365,9 +383,15 @@ fn genuine_event_handlers_cannot_mutate_disabled_preview_settings() {
     attach(
         &mut app.world_mut().commands(),
         checkbox,
-        "HealthBarsCheckBox",
+        "FormationToggleCheckBox",
         &Widget::Checkbox,
-        &snapshot("HealthBarsCheckBox", "healthbars", b"1", "CHECKBOX", "A"),
+        &snapshot(
+            "FormationToggleCheckBox",
+            "formationtoggle",
+            b"1",
+            "CHECKBOX",
+            "A",
+        ),
     );
     app.world_mut().flush();
     let sw = widget("GammaSlider", "SLIDER");
@@ -382,7 +406,7 @@ fn genuine_event_handlers_cannot_mutate_disabled_preview_settings() {
             },
             SliderValue(7.0),
             crate::menu_screens::SettingControl {
-                name: "HealthBarsCheckBox".into(),
+                name: "FormationToggleCheckBox".into(),
                 widget: sw,
             },
         ))
@@ -540,7 +564,13 @@ fn actual_label_consumer_shows_parsed_preview_without_draft_selection() {
 
 #[test]
 fn notice_error_priority_and_idle_restore_are_explicit() {
-    let s = snapshot("HealthBarsCheckBox", "healthbars", b"1", "CHECKBOX", "A");
+    let s = snapshot(
+        "FormationToggleCheckBox",
+        "formationtoggle",
+        b"1",
+        "CHECKBOX",
+        "A",
+    );
     let c = Control {
         popup: None,
         available: true,
@@ -645,22 +675,22 @@ fn optional_discovery_failure_and_exact_synthetic_client_callback_are_separate()
     let absent = super::super::source_preview(
         Some(&temp.0),
         true,
-        [("HealthBarsCheckBox", &w)],
+        [("FormationToggleCheckBox", &w)],
         Some(""),
         "A".into(),
     );
     assert!(absent.identity.is_none());
-    let (image, _, _) = named_fixture(0x300000, 7, "healthbars", "unused", b"1", b"0");
+    let (image, _, _) = named_fixture(0x300000, 7, "formationtoggle", "unused", b"1", b"0");
     std::fs::write(temp.0.join("Warcraft III.exe"), &image).unwrap();
     let ready = super::super::source_preview(
         Some(&temp.0),
         true,
-        [("HealthBarsCheckBox", &w)],
+        [("FormationToggleCheckBox", &w)],
         Some(""),
         "B".into(),
     );
     assert_eq!(
-        ready.value("HealthBarsCheckBox").unwrap().checkbox,
+        ready.value("FormationToggleCheckBox").unwrap().checkbox,
         Some(true)
     );
     assert!(ready.matches("B"));
@@ -672,14 +702,14 @@ fn optional_discovery_failure_and_exact_synthetic_client_callback_are_separate()
     let malformed = super::super::source_preview(
         Some(&temp.0),
         true,
-        [("HealthBarsCheckBox", &w)],
+        [("FormationToggleCheckBox", &w)],
         Some(""),
         "C".into(),
     );
     assert!(malformed.identity.is_none());
     assert!(
         malformed
-            .description("HealthBarsCheckBox")
+            .description("FormationToggleCheckBox")
             .contains("could not be admitted")
     );
     // The optional API returns a display status, not an audio/preference error.

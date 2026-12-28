@@ -432,6 +432,19 @@ impl UnitActors {
             .count()
     }
 
+    /// Top-center of the unit's authored model extent in Bevy world space.
+    pub(crate) fn unit_health_bar_anchor(&self, id: HandleId) -> Option<Vec3> {
+        let actor = self.actors.get(&id)?;
+        let z_top = actor.model.maximum_extent[2];
+        if !z_top.is_finite() {
+            return None;
+        }
+        let world = actor
+            .world_transform
+            .transform_point(Vec3::new(0.0, 0.0, z_top));
+        world.is_finite().then_some(world)
+    }
+
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "test-fixtures"))]
     pub(crate) fn item_probe(&self, id: HandleId) -> Option<(Entity, Ray3d, f32)> {
         let actor = self.actors.get(&id)?;
