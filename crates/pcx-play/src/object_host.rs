@@ -1203,6 +1203,9 @@ impl ObjectHost {
         if let Some(result) = self.shadowmeld_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
+        if let Some(result) = self.point_summon_native(name, args) {
+            return result.map_err(|e| e.to_string());
+        }
         if let Some(result) = self.unit_timed_life_native(name, args) {
             return result.map_err(|e| e.to_string());
         }
@@ -1873,6 +1876,9 @@ pub(crate) mod divine_shield;
 
 #[path = "shadowmeld_host.rs"]
 mod shadowmeld;
+
+#[path = "point_summon_host.rs"]
+pub(crate) mod point_summon;
 
 #[path = "camera_view_host.rs"]
 mod camera_view;

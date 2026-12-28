@@ -23,6 +23,8 @@ mod experience_kills;
 mod mirror_image;
 #[path = "unit_morph_host_tests.rs"]
 mod morph;
+#[path = "unit_point_summon_tests.rs"]
+mod point_summon;
 #[path = "unit_shadowmeld_tests.rs"]
 mod shadowmeld;
 #[path = "standard_command_host_tests.rs"]
@@ -2714,16 +2716,20 @@ fn holy_tables_with(edits: &[(&str, &str)]) -> DefaultTables {
     holy_tables_profile(edits, false)
 }
 
-fn holy_tables_scout() -> DefaultTables {
-    holy_tables_full(&[], false, true, false)
+fn holy_tables_shadowmeld() -> DefaultTables {
+    holy_tables_full(&[], false, false, true, false)
 }
 
-fn holy_tables_shadowmeld() -> DefaultTables {
-    holy_tables_full(&[], false, false, true)
+fn holy_tables_point_summon() -> DefaultTables {
+    holy_tables_full(&[], false, false, false, true)
 }
 
 fn holy_tables_profile(edits: &[(&str, &str)], mirror: bool) -> DefaultTables {
-    holy_tables_full(edits, mirror, false, false)
+    holy_tables_full(edits, mirror, false, false, false)
+}
+
+fn holy_tables_scout() -> DefaultTables {
+    holy_tables_full(&[], false, true, false, false)
 }
 
 fn holy_tables_full(
@@ -2731,6 +2737,7 @@ fn holy_tables_full(
     mirror: bool,
     scout: bool,
     shadowmeld: bool,
+    point_summon: bool,
 ) -> DefaultTables {
     let mut headers = vec![
         "alias",
@@ -2810,6 +2817,16 @@ fn holy_tables_full(
         rows.push(vec![
             "Sshm", "Ashm", "1", "0", "0", "0", "0.1", "_", "_", "0", "_", "_", "0", "_", "_", "_",
             "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_",
+        ]);
+    }
+    if point_summon {
+        rows.push(vec![
+            "Aeye", "Aeye", "1", "0", "0", "0", "_", "_", "_", "15", "_", "_", "0", "_", "_",
+            "500", "_", "_", "_", "_", "_", "8.0", "_", "_", "u001", "_", "_", "_", "_", "_",
+        ]);
+        rows.push(vec![
+            "AEfn", "AEfn", "1", "1", "0", "1", "2", "_", "_", "20", "_", "_", "20", "_", "_",
+            "800", "_", "_", "tree", "_", "_", "12.0", "_", "_", "u002", "_", "_", "150", "_", "_",
         ]);
     }
     for &(column, value) in edits {
