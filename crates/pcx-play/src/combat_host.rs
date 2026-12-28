@@ -67,7 +67,8 @@ pub struct Weapon {
     pub range: f32,
     pub acquire: f32,
     pub cooldown: f32,
-    /// `None` when the `dmgpt1` cell is empty. A swing refuses; creation and orders do not.
+    /// `None` when the `dmgpt{n}` cell is absent/empty (`""`/`_`); `Some(0.0)` when it is `"-"`.
+    /// A swing refuses when `None`; creation and orders do not.
     pub damage_point: Option<f32>,
     pub base: i32,
     pub dice: i32,
@@ -400,11 +401,20 @@ pub(super) fn read_weapon(d: &Definition, n: u8) -> Result<Option<Weapon>, Strin
             Err(format!("unit field {name} is not a whole integer in range"))
         }
     };
+    let damage_point_name = format!("dmgpt{n}");
+    let damage_point = match column(d, SlkId::UnitWeapons, &damage_point_name)? {
+        // Shipped UnitWeapons.slk writes "-" for unused weapon slots; Undead03.w3m
+        // enables `nhem` (`uaen=3`) without overriding `dmgpt1`, and Legacy
+        // `0x9a1760..0x9a184a` converts "-" to 0.0 (matching `harvest_rules.rs`).
+        Some(FieldValue::Cell(s)) if s.trim() == "-" => Some(0.0),
+        Some(v) => number(v, &damage_point_name)?,
+        None => None,
+    };
     Ok(Some(Weapon {
         range: required(SlkId::UnitWeapons, &format!("rangeN{n}"))?,
         acquire: required(SlkId::UnitWeapons, "acquire")?,
         cooldown: required(SlkId::UnitWeapons, &format!("cool{n}"))?,
-        damage_point: num(SlkId::UnitWeapons, &format!("dmgpt{n}"))?,
+        damage_point,
         base: whole(
             required(SlkId::UnitWeapons, &format!("dmgplus{n}"))?,
             &format!("dmgplus{n}"),

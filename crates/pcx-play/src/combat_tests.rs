@@ -4940,14 +4940,14 @@ fn missile_weapon_without_shipped_missile_speed_refuses_only_at_launch() {
 
 #[test]
 fn weapon_without_shipped_damage_point_refuses_only_at_swing() {
-    // `weapsOn` enables attack 1 and `dmgpt1` is an empty cell: creation and the
+    // `weapsOn` enables attack 1 and `dmgpt1` is empty: creation and the
     // attack order succeed, and the swing, which needs the damage point, refuses.
     let mut fields = flee_fields_with("40", "normal", "1", "8");
     let field = fields
         .iter_mut()
         .find(|(id, _)| id == b"W007")
         .expect("synthetic dmgpt1 field");
-    field.1.value = Ok(FieldValue::Cell("-".into()));
+    field.1.value = Ok(FieldValue::Cell(String::new()));
     let (mut vm, a, b) = flee_fixture_with_margin(&fields, 1.0);
     set_life(&mut vm, b, 20.0);
     vm.host().inner.enable_combat_trace(16);
@@ -4970,6 +4970,26 @@ fn weapon_without_shipped_damage_point_refuses_only_at_swing() {
     assert!(error.contains("dmgpt1"), "{error}");
     assert_eq!(life(&mut vm, b), 20.0);
     assert_eq!(damage_events(&mut vm), 0);
+}
+
+#[test]
+fn dash_damage_point_parses_as_zero_and_completes_swing() {
+    // Shipped UnitWeapons.slk writes "-" for unused weapon slots (e.g. `nhem`
+    // in Undead03.w3m where `uaen=3` leaves `dmgpt1="-"`). Legacy converts "-"
+    // to 0.0 via `0x9a1760..0x9a184a` (matching `harvest_rules.rs`).
+    let mut fields = flee_fields_with("40", "normal", "1", "8");
+    let field = fields
+        .iter_mut()
+        .find(|(id, _)| id == b"W007")
+        .expect("synthetic dmgpt1 field");
+    field.1.value = Ok(FieldValue::Cell("-".into()));
+    let (mut vm, a, b) = flee_fixture_with_margin(&fields, 1.0);
+    set_life(&mut vm, b, 20.0);
+    vm.host().inner.enable_combat_trace(16);
+    issue_attack(&mut vm, a, b);
+    step(&mut vm, 0.25);
+    assert!(life(&mut vm, b) < 20.0);
+    assert!(damage_events(&mut vm) >= 1);
 }
 
 #[test]

@@ -53,13 +53,16 @@ types. Neither the base row nor the map sets `dmgpt1`, so the cell is empty.
 `read_combat` required it at creation, and the nested order issued during
 `CreateUnit` refused.
 
-Fix: `dmgpt1` is read as an absent-capable number, like `Missilespeed`. Creation
-and orders succeed. A swing refuses with `ABSENT_DAMAGE_POINT`, at the unit swing
-and the ground-attack swing. The original's timing for an absent damage point is
-not established, so no default is used.
+Fix (updated): `dmgpt1` is read as an absent-capable number, like `Missilespeed`.
+An absent/empty cell (`""` / `_`) still allows creation and orders and refuses
+at the unit or ground-attack swing with `ABSENT_DAMAGE_POINT`. A shipped SLK
+dash sentinel (`"-"`, as on `nhem` in RoC Undead03) parses as `Some(0.0)`
+(native-code `0x9a1760..0x9a184a` converts `"-"` to `0.0f`, matching
+`harvest_rules.rs` `parse_timing_f32`).
 
-Test (pcx-play `combat_tests`): `weapon_without_shipped_damage_point_refuses_only_at_swing`.
-It failed before the fix at creation with `unit field dmgpt1 is empty`.
+Tests (pcx-play `combat_tests`):
+- `weapon_without_shipped_damage_point_refuses_only_at_swing` (empty cell)
+- `dash_damage_point_parses_as_zero_and_completes_swing` (`"-"` -> `0.0`)
 
 ### Integer death type override
 
