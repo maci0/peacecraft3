@@ -126,32 +126,32 @@ fn stop_gathering_keeps_one_canonical_live_association_and_future_birth() {
             .unwrap()
             .unwrap()
             .association,
-        Some((b, [80.0, 16.0]))
+        Some((a, [16.0, 16.0]))
     );
     assert_eq!(host.inner().handles(), handles);
     host.native(
         "SetUnitPosition",
-        &[Value::Handle(b), Value::Real(112.0), Value::Real(16.0)],
+        &[Value::Handle(a), Value::Real(112.0), Value::Real(16.0)],
     )
     .unwrap();
     let observed = host.campaign_gathering_state(owner).unwrap().unwrap();
     assert_eq!(observed.enabled, Some(false));
-    assert_eq!(observed.association, Some((b, [112.0, 16.0])));
+    assert_eq!(observed.association, Some((a, [112.0, 16.0])));
     host.stop_ai_gathering(4).unwrap();
     assert_eq!(
         host.campaign_gathering_state(owner).unwrap().unwrap(),
         observed
     );
-    host.native("RemoveUnit", &[Value::Handle(b)]).unwrap();
+    host.native("RemoveUnit", &[Value::Handle(a)]).unwrap();
     assert_eq!(
         host.campaign_gathering_state(owner)
             .unwrap()
             .unwrap()
             .association,
-        Some((a, [16.0, 16.0]))
+        Some((b, [80.0, 16.0]))
     );
     host.stop_ai_gathering(4).unwrap();
-    host.native("RemoveUnit", &[Value::Handle(a)]).unwrap();
+    host.native("RemoveUnit", &[Value::Handle(b)]).unwrap();
     assert_eq!(
         host.campaign_gathering_state(owner)
             .unwrap()
@@ -254,7 +254,7 @@ fn owner_transfer_never_exposes_a_foreign_association() {
     host.stop_ai_gathering(4).unwrap();
     host.native(
         "SetUnitOwner",
-        &[Value::Handle(b), Value::Handle(other), Value::Bool(false)],
+        &[Value::Handle(a), Value::Handle(other), Value::Bool(false)],
     )
     .unwrap();
     assert_eq!(
@@ -262,10 +262,10 @@ fn owner_transfer_never_exposes_a_foreign_association() {
             .unwrap()
             .unwrap()
             .association,
-        Some((a, [16.0, 16.0]))
+        Some((b, [80.0, 16.0]))
     );
     host.stop_ai_gathering(4).unwrap();
-    host.native("ShowUnit", &[Value::Handle(a), Value::Bool(false)])
+    host.native("ShowUnit", &[Value::Handle(b), Value::Bool(false)])
         .unwrap();
     assert!(host.campaign_gathering_state(owner).is_err());
 }

@@ -256,10 +256,12 @@ impl ObjectHost {
             }
             let structure = super::unit_types::structure(&record.definition)
                 .map_err(|detail| self.inner.error(native, Failure::UnitActivity(detail)))?;
+            // Native CTown `[town+0x54]` writer `0xac7070` is keep-first, matching
+            // Undead02 p1 (`hhou[38]`) and p2 (`hhou[43]`) first-created houses.
             if structure {
-                preferred = Some(unit);
+                preferred.get_or_insert(unit);
             } else {
-                fallback = Some(unit);
+                fallback.get_or_insert(unit);
             }
         }
         Ok(preferred.or(fallback))

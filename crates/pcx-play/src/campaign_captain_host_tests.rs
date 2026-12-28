@@ -85,13 +85,13 @@ fn creation_before_stop_uses_canonical_anchor_and_setter_changes_selected_homes(
     );
     assert_eq!(
         host.campaign_captain_state(owner).unwrap().unwrap().homes,
-        [Some([80., 16.]); 2]
+        [Some([16., 16.]); 2]
     );
     host.set_ai_captain_home(4, policy.first_selector_mask as i32, [48., 64.])
         .unwrap();
     assert_eq!(
         host.campaign_captain_state(owner).unwrap().unwrap().homes,
-        [Some([48., 64.]), Some([80., 16.])]
+        [Some([48., 64.]), Some([16., 16.])]
     );
     let both = (policy.first_selector_mask | policy.second_selector_mask) as i32;
     host.set_ai_captain_home(4, both, [32., 40.]).unwrap();
@@ -127,12 +127,12 @@ fn empty_anchor_creates_absent_targets_and_selected_set_refuses_atomically() {
 #[test]
 fn initial_home_samples_the_current_anchor_without_changing_gathering_flags() {
     let mut vm = opened();
-    let b = unit(&vm, "B");
+    let a = unit(&vm, "A");
     let (owner, _) = admit(&mut vm);
     let host = &mut vm.host().inner;
     host.native(
         "SetUnitPosition",
-        &[Value::Handle(b), Value::Real(112.), Value::Real(16.)],
+        &[Value::Handle(a), Value::Real(112.), Value::Real(16.)],
     )
     .unwrap();
     host.create_ai_captains(4).unwrap();
