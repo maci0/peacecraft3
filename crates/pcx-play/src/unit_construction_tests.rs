@@ -1738,6 +1738,56 @@ fn linked_mine_construction_hides_the_source_copies_gold_and_restores_it() {
     assert_eq!(resource_amount(h, mine), LINKED_GOLD);
 }
 
+#[test]
+fn linked_mine_death_during_construction_restores_the_source_mine() {
+    let (mut vm, worker, _) = linked_mine_fixture();
+    let owner = vm.host().inner.executed_unit(worker).unwrap().owner;
+    let mine = create_linked_mine(&mut vm, owner, [80., 16.]);
+    let kind = i32::from_be_bytes(*b"b001");
+    let position = vm
+        .host()
+        .inner
+        .executed_unit(mine)
+        .unwrap()
+        .position
+        .unwrap();
+    assert!(
+        vm.host()
+            .inner
+            .request_linked_mine_construction(worker, kind, mine)
+            .unwrap()
+    );
+    let site = vm
+        .host()
+        .inner
+        .begin_unit_construction(worker, kind, position)
+        .unwrap()
+        .unwrap();
+    assert!(hidden(&mut vm.host().inner, mine));
+    assert!(vm.host().inner.unit_construction(site).unwrap().is_some());
+    // Kill the haunted mine before construction completes (`Human04` `t=900`).
+    vm.host()
+        .inner
+        .native("KillUnit", &[Value::Handle(site)])
+        .unwrap();
+    let h = &mut vm.host().inner;
+    assert!(!hidden(h, mine));
+    assert_eq!(resource_amount(h, mine), LINKED_GOLD);
+    assert!(
+        h.executed_unit(site)
+            .unwrap()
+            .combat
+            .as_ref()
+            .is_some_and(|c| c.dead)
+    );
+    // Repeated KillUnit and advancing past the original duration are safe no-ops.
+    h.native("KillUnit", &[Value::Handle(site)]).unwrap();
+    step(&mut vm, 9.);
+    vm.host().inner.advance_unit_construction(site, 9.).unwrap();
+    assert!(!hidden(&mut vm.host().inner, mine));
+    assert_eq!(resource_amount(&mut vm.host().inner, mine), LINKED_GOLD);
+}
+
 struct LinkedMineTargetCatalog(Arc<dyn ObjectCatalog + Send + Sync>);
 
 impl ObjectCatalog for LinkedMineTargetCatalog {

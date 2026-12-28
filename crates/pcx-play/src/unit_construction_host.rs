@@ -1926,18 +1926,13 @@ impl ObjectHost {
         Ok(())
     }
 
-    /// Completed-site death with remaining gold restores the original mine.
-    /// In-progress death and a depleted amount stay refused.
+    /// Restores the original mine with its remaining gold when a linked-mine site dies
+    /// (completed or under construction). Depleted teardown stays refused.
     pub(super) fn restore_linked_mine_on_death(&mut self, site: HandleId) -> Result<(), Error> {
         let record = self.executed_unit(site)?;
         let Some(mine) = record.linked_mine else {
             return Ok(());
         };
-        if record.construction.is_some() {
-            return Err(
-                self.construction_error("haunted-mine death during construction is not qualified")
-            );
-        }
         let remaining = record.resource_amount.ok_or_else(|| {
             self.construction_error("linked construction site has no resource amount")
         })?;
@@ -1956,6 +1951,9 @@ impl ObjectHost {
         self.commit_unit_visibility(mine, reveal, "construction")?;
         if let Entry::Unit { record } = self.inner.entry_mut(site)? {
             record.linked_mine = None;
+            if let Some(state) = &mut record.construction {
+                state.linked_mine = None;
+            }
         }
         Ok(())
     }
