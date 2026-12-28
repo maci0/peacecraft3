@@ -2022,6 +2022,7 @@ impl ObjectHost {
         self.cancel_harvest(unit);
         self.cancel_unit_follow(unit);
         self.cancel_summon_cast(unit);
+        self.forget_cargo_unit(unit);
         self.clear_immolation(unit);
         self.cancel_mana_burn(unit);
         self.cancel_mass_teleport(unit);

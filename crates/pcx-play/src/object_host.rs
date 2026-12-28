@@ -194,6 +194,7 @@ pub struct ObjectHost {
     unit_explosions: Option<unit_explosion::UnitExplosions>,
     unit_food_use: Option<unit_food_use::UnitFoodUse>,
     sentinels: sentinel::Sentinels,
+    cargos: Option<Box<cargo::Cargos>>,
     immolations: Option<Box<immolation::Immolations>>,
     mana_burns: Option<Box<mana_burn::ManaBurns>>,
     mass_teleports: mass_teleport::MassTeleports,
@@ -470,6 +471,7 @@ impl ObjectHost {
             unit_explosions: None,
             unit_food_use: None,
             sentinels: sentinel::Sentinels::default(),
+            cargos: None,
             immolations: None,
             mana_burns: None,
             mass_teleports: mass_teleport::MassTeleports::default(),
@@ -1698,6 +1700,8 @@ mod item_creation;
 mod widget_enumeration;
 pub use item_creation::{ExecutedItem, ItemBudget, ItemCommand, ItemDrop};
 
+#[path = "cargo_host.rs"]
+mod cargo;
 #[path = "immolation_host.rs"]
 mod immolation;
 #[path = "mana_burn_host.rs"]

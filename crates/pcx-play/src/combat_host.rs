@@ -1617,36 +1617,6 @@ impl ObjectHost {
             == Some(order)
     }
 
-    /// `IssueTargetOrder(unit, "load", target)`. Only a cargo-load class ability (`Aloa`
-    /// family, getter `0xb4b840`) answers order `0xd004e`; `0x6a19a0` returns `0xdd` for a unit
-    /// with no ability that answers it, and `0x49b060` then issues nothing and returns false.
-    /// A unit that has such an ability refuses: the load itself is not decoded.
-    fn order_cargo_load(&self, caster: HandleId, target: &Value) -> Result<Value, Error> {
-        let mut claimed = false;
-        let Some(abilities) = self.executed_unit(caster)?.abilities.as_ref() else {
-            return Ok(Value::Bool(false));
-        };
-        for (alias, level) in abilities.levels() {
-            if level <= 0 {
-                continue;
-            }
-            let orders = self.hero_ability_profiles(alias, "Order").map_err(|why| {
-                self.inner
-                    .error(ORDER, Failure::UnitActivity(format!("cargo load: {why}")))
-            })?;
-            claimed |= orders.iter().any(|name| name == CARGO_LOAD);
-        }
-        if !claimed {
-            return Ok(Value::Bool(false));
-        }
-        Err(self.inner.error(
-            ORDER,
-            Failure::UnitActivity(format!(
-                "cargo load by a cargo-load ability is not decoded: unit={caster:?} target={target:?}"
-            )),
-        ))
-    }
-
     pub(super) fn combat_native(
         &mut self,
         name: &str,
@@ -2363,6 +2333,7 @@ impl ObjectHost {
         self.advance_reincarnations(now)?;
         self.advance_unit_expirations(now)?;
         self.advance_summoning(now)?;
+        self.advance_cargo_load()?;
         self.advance_immolation(now)?;
         self.advance_mana_burn(now)?;
         self.advance_mass_teleport(now)?;
