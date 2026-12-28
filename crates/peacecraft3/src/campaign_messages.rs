@@ -160,6 +160,23 @@ struct MessageAssets<'w, 's> {
 fn set_active(node: &mut Node, active: bool) {
     node.display = if active { Display::Flex } else { Display::None };
 }
+/// Native `SetCinematicScene` (`0x5f3290..0x5f3357`) only checks
+/// `ForceCinematicSubtitles` and `opt[0x22]` (`subtitles`) on its
+/// non-cinematic branch; when cinematic mode hides the ordinary interface
+/// (`interface_visible == Some(false)`), speaker and dialogue render
+/// unconditionally.
+fn resolve_scene_show_text(
+    interface_visible: Option<bool>,
+    force_override: Option<bool>,
+    applied: Option<&crate::menu_screens::Settings>,
+    launcher: Option<&crate::launch_gui::Launcher>,
+) -> Result<bool, String> {
+    if interface_visible == Some(false) {
+        return Ok(true);
+    }
+    resolve_show_subtitles(force_override, applied, launcher)
+}
+
 fn resolve_show_subtitles(
     force_override: Option<bool>,
     applied: Option<&crate::menu_screens::Settings>,
@@ -311,11 +328,13 @@ fn project(
             }
         }
         if state.dialogue.is_some() {
-            let force_override = session
+            let presentation = session
                 .host()
-                .and_then(|host| host.objects().presentation())
-                .and_then(|presentation| presentation.cinematic_subtitles);
-            let show_text = match resolve_show_subtitles(
+                .and_then(|host| host.objects().presentation());
+            let interface_visible = presentation.and_then(|p| p.interface_visible);
+            let force_override = presentation.and_then(|p| p.cinematic_subtitles);
+            let show_text = match resolve_scene_show_text(
+                interface_visible,
                 force_override,
                 preferences.as_deref().map(|nav| &nav.applied),
                 launcher.as_deref(),
@@ -1072,5 +1091,31 @@ mod crlf_tests {
         );
         // Absent applied preference without a client image returns an error instead of a guess.
         assert!(resolve_show_subtitles(None, None, None).is_err());
+    }
+
+    #[test]
+    fn cinematic_mode_shows_scene_text_regardless_of_subtitles_preference() {
+        use crate::menu_settings::sound_preference::SUBTITLES_TOGGLE;
+        let mut nav = crate::menu_screens::Navigation::default();
+        nav.applied.toggles.insert(SUBTITLES_TOGGLE.into(), false);
+        // Outside cinematic mode, subtitles=false hides scene text.
+        assert_eq!(
+            resolve_scene_show_text(Some(true), None, Some(&nav.applied), None),
+            Ok(false)
+        );
+        assert_eq!(
+            resolve_scene_show_text(None, None, Some(&nav.applied), None),
+            Ok(false)
+        );
+        // Inside cinematic mode (interface_visible == Some(false)), speaker and
+        // dialogue render unconditionally even with subtitles=false and no ForceCinematicSubtitles.
+        assert_eq!(
+            resolve_scene_show_text(Some(false), None, Some(&nav.applied), None),
+            Ok(true)
+        );
+        assert_eq!(
+            resolve_scene_show_text(Some(false), Some(false), None, None),
+            Ok(true)
+        );
     }
 }
