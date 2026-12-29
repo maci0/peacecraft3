@@ -108,7 +108,7 @@ cinematic needs `ffmpeg` on your `PATH`; without it, the menu opens directly.
 ## How it works
 
 ```mermaid
-%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#17191c", "primaryTextColor": "#f1e4c3", "primaryBorderColor": "#b8892f", "lineColor": "#b8892f", "fontSize": "16px"}}}%%
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#17191c", "primaryTextColor": "#f1e4c3", "primaryBorderColor": "#b8892f", "lineColor": "#b8892f", "fontSize": "16px"}, "flowchart": {"wrappingWidth": 320}}}%%
 flowchart TB
     install[("Your install<br/>MPQ archives")] --> sources["Archives<br/>pcx-mpq, pcx-assets"]
     sources --> art["Models and textures<br/>pcx-mdl, pcx-blp, pcx-tga"]
