@@ -868,6 +868,9 @@ pub struct Sequence {
     /// Clip start, in milliseconds.
     pub start_ms: u32,
     pub loops: bool,
+    /// Authored bounds of this animation alone; unlike the model's, they leave
+    /// out effects that only other animations draw.
+    pub maximum_extent: [f32; 3],
 }
 
 /// Decode a model into Bevy-shaped geometry.
@@ -953,6 +956,7 @@ pub fn load_model(bytes: &[u8], source: &str) -> Result<LoadedModel, crate::Erro
             duration_ms: s.duration(),
             start_ms: s.interval_start,
             loops: !s.non_looping,
+            maximum_extent: s.maximum_extent(),
             name: s.name,
         })
         .collect();

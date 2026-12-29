@@ -14,15 +14,16 @@
 //! live, visible, non-Locust units when `show_all`, selected, or hovered; the
 //! mana bar is additionally gated by `max_mana > 0.0` (`0x5f9ad0`).
 //! World-Z head anchor reuses [`crate::campaign_actors::UnitActors::unit_health_bar_anchor`]
-//! (`maximum_extent[2]`). Because `CPreselectUI`'s per-frame `SetPoint` Y
-//! offset between HP and mana was not located in the binary pass, mana stacks
-//! flush beneath the HP bar (`height_px` pitch).
+//! (the top of the model's `Stand` animation). `CPreselectUI`'s per-frame
+//! `SetPoint` was not located in the binary pass, so that anchor and the Y offset
+//! between HP and mana are unverified inferences: mana stacks flush beneath the
+//! HP bar (`height_px` pitch).
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
 };
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*, ui::widget::NodeImageMode};
 use pcx_play::{
     dialog_layout::{self, HealthBarRules},
     map_startup_host::MapStartupHost,
@@ -365,6 +366,8 @@ fn spawn_bar(
             ImageNode {
                 image,
                 color: tint,
+                // Without this the fill keeps its texture's shape and shrinks to a strip.
+                image_mode: NodeImageMode::Stretch,
                 ..default()
             },
             Pickable::IGNORE,
@@ -710,6 +713,30 @@ mod tests {
             mana_fill_key: "SimpleManaBarConsole".into(),
             mana_colour: [0, 0, 255, 255],
         }
+    }
+
+    #[test]
+    fn fill_stretches_across_the_bar_instead_of_keeping_its_texture_shape() {
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let (_, fill) = spawn_bar(
+            &mut world.commands(),
+            root,
+            0.,
+            0.,
+            115.,
+            8.,
+            1.,
+            1.,
+            0.5,
+            Handle::default(),
+            Color::WHITE,
+            true,
+        );
+        world.flush();
+        let image = world.get::<ImageNode>(fill).unwrap();
+        assert!(matches!(image.image_mode, NodeImageMode::Stretch));
+        assert_eq!(world.get::<Node>(fill).unwrap().width, Val::Percent(50.));
     }
 
     #[test]

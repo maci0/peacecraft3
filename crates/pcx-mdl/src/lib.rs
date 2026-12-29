@@ -638,14 +638,21 @@ pub struct Sequence {
     pub interval_end: u32,
     pub move_speed: f32,
     pub non_looping: bool,
-    /// Rarity, sync-point and extent words, retained losslessly.
+    /// Bounds radius, minimum extent and maximum extent words from byte 104,
+    /// retained losslessly.
     pub trailing: [u32; 7],
 }
 
 impl Sequence {
-    /// Authored SEQS rarity weight at byte 96 of the 132-byte record.
+    /// Meant to be the SEQS rarity weight, which is at byte 96. This is byte 104,
+    /// the bounds radius; `TRACKER.md` ("Animation rarity") has what a fix needs.
     pub fn rarity(&self) -> f32 {
         f32::from_bits(self.trailing[0])
+    }
+    /// Authored maximum extent of this animation, from byte 120.
+    pub fn maximum_extent(&self) -> [f32; 3] {
+        let [_, _, _, _, x, y, z] = self.trailing;
+        [x, y, z].map(f32::from_bits)
     }
     /// Length in milliseconds.
     pub fn duration(&self) -> u32 {
@@ -5548,6 +5555,24 @@ mod tests {
         let m2 = Mdlx::parse(&v2).expect("a walkable container");
         let lights = m2.lights(&v2).expect("a directional light decodes");
         assert_eq!(lights[0].kind, LightKind::Directional);
+    }
+
+    #[test]
+    fn a_sequence_reports_its_own_maximum_extent() {
+        let mut record = [0u8; SEQUENCE_SIZE];
+        record[..5].copy_from_slice(b"Stand");
+        for (word, value) in [7f32, -1., -2., -3., 4., 5., 6.].iter().enumerate() {
+            let at = 104 + word * 4;
+            record[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut file = b"MDLXVERS".to_vec();
+        file.extend_from_slice(&4u32.to_le_bytes());
+        file.extend_from_slice(&800u32.to_le_bytes());
+        file.extend_from_slice(b"SEQS");
+        file.extend_from_slice(&(SEQUENCE_SIZE as u32).to_le_bytes());
+        file.extend_from_slice(&record);
+        let sequences = Mdlx::parse(&file).unwrap().sequences(&file).unwrap();
+        assert_eq!(sequences[0].maximum_extent(), [4., 5., 6.]);
     }
 
     /// An unrecognised track magic is refused rather than given a width.

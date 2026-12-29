@@ -3021,6 +3021,10 @@ fn mounted_main_menu(install: &str, expansion: bool, output: &Path, cpu_workload
     let menu_entry = cpu_workload
         .then(|| bench::EntryWindow::start("enter_menu", bench::adapter_identity(app.world())));
     activate(&mut app, button);
+    // Play hoists the launcher shield first; Escape before the intro skips nothing.
+    until(&mut app, "intro", |world| {
+        world.resource::<crate::intro::Intro>().playing()
+    });
     escape(&mut app, ButtonState::Pressed);
     step(&mut app);
     escape(&mut app, ButtonState::Released);
@@ -3630,21 +3634,19 @@ fn check_mounted_campaign(hud_only: bool, render_only: bool, cpu_workload: bool)
             pressed: false,
         });
         capture(&mut app, &output.join("quest-done-hover.png"));
-        for frame in ["QuestItemListContainer", "QuestDisplay"] {
-            let area = app
-                .world_mut()
-                .query::<(Entity, &Name)>()
-                .iter(app.world())
-                .find(|(_, name)| name.as_str() == frame)
-                .expect("source content frame")
-                .0;
-            assert!(
-                app.world()
-                    .get::<bevy::ui_widgets::ScrollArea>(area)
-                    .is_some(),
-                "{frame} must keep overflowing text reachable"
-            );
-        }
+        let content = app
+            .world_mut()
+            .query::<(Entity, &Name)>()
+            .iter(app.world())
+            .find(|(_, name)| name.as_str() == "QuestDetailsContent")
+            .expect("quest details content")
+            .0;
+        assert!(
+            app.world()
+                .get::<bevy::ui_widgets::ScrollArea>(content)
+                .is_some(),
+            "overflowing quest details must stay reachable"
+        );
 
         app.world_mut()
             .resource_mut::<ButtonVisualDiagnostic>()

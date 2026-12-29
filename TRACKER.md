@@ -1868,6 +1868,22 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       426 to 750 ms before, 18 to 22 ms after. Opening the archives of the new
       selection still happens in the frame. Native only; the browser build is
       not measured.
+- [x] Overhead health and mana bars (2026-12-29): the fill kept its texture's
+      shape and shrank to a strip in the middle of a black bar, and the bar hung
+      at the height of the whole model. Thrall's model is 573 units high only in
+      its `Dissipate` animation, and 231 in `Stand` (shipped bytes). The fill now
+      stretches and the bar sits at the top of `Stand`. Which height the
+      original uses is an unverified inference: the code that places its bar
+      each frame was not found. Seen selected in Prologue02 on a Radeon RX 7900
+      XTX; `Alt`, hover and other units were not looked at.
+- [ ] Animation rarity reads the wrong word: `pcx_mdl::Sequence::rarity()`
+      returns byte 104 of the `SEQS` record, the bounds radius. The weight is at
+      byte 96: shipped Footman and Peon records hold 0, 3, 4, 5 and 10 there, and
+      Legacy 1.29.2.9231 reads it fifth after the name (`0x8f9918`) and uses it
+      unconverted as the chooser's weight (`0x982bea`, `0x983940`). Affects idle
+      portraits and `SetUnitAnimationWithRarity`. With the right word an idle
+      weighing 0 loses every weighted draw to a sibling above 0, so settle how
+      the original picks plain idles before changing the offset.
 - [x] Scene pose and draw-order defects (2026-12-29), found by review and each
       reproduced by a synthetic test first: a refused portrait left its entities
       spawned; a portrait geoset without its material was skipped instead of

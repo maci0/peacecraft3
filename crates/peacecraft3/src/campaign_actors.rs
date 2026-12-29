@@ -414,6 +414,28 @@ struct BuffEffects {
     failed: BTreeSet<BuffEffectKey>,
 }
 
+/// Authored top of the first `Stand` animation, or of the whole model when it has
+/// none. The model's own extent covers every animation: a hero's includes the
+/// column of light it dissolves into.
+///
+/// Which height the original anchors its bars to is an unverified inference.
+fn standing_height(model: &pcx_gfx::LoadedModel) -> Option<f32> {
+    model
+        .sequences
+        .iter()
+        .find(|sequence| {
+            sequence
+                .name
+                .split([' ', '-'])
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("stand"))
+        })
+        .map(|sequence| sequence.maximum_extent[2])
+        .filter(|top| top.is_finite() && *top > 0.)
+        .or(Some(model.maximum_extent[2]))
+        .filter(|top| top.is_finite())
+}
+
 impl UnitActors {
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "test-fixtures"))]
     pub(crate) fn rendered_colors(&self) -> BTreeMap<HandleId, i32> {
@@ -432,13 +454,10 @@ impl UnitActors {
             .count()
     }
 
-    /// Top-center of the unit's authored model extent in Bevy world space.
+    /// Top-center of the standing unit in Bevy world space.
     pub(crate) fn unit_health_bar_anchor(&self, id: HandleId) -> Option<Vec3> {
         let actor = self.actors.get(&id)?;
-        let z_top = actor.model.maximum_extent[2];
-        if !z_top.is_finite() {
-            return None;
-        }
+        let z_top = standing_height(&actor.model)?;
         let world = actor
             .world_transform
             .transform_point(Vec3::new(0.0, 0.0, z_top));
@@ -3633,6 +3652,38 @@ mod tests {
             assert_eq!(bounds_hit(Vec3::ZERO, Vec3::X, min, max, far), None);
         }
         assert_eq!(bounds_hit(Vec3::ZERO, Vec3::X, min, min, 100.0), None);
+    }
+
+    #[test]
+    fn standing_height_ignores_the_tall_effects_of_other_animations() {
+        let sequence = |name: &str, top: f32| pcx_gfx::Sequence {
+            name: name.into(),
+            duration_ms: 1,
+            start_ms: 0,
+            loops: true,
+            maximum_extent: [0., 0., top],
+        };
+        let mut model = pcx_gfx::LoadedModel {
+            name: "synthetic hero".into(),
+            minimum_extent: [0.; 3],
+            maximum_extent: [0., 0., 573.],
+            meshes: Vec::new(),
+            bone_names: Vec::new(),
+            bone_parents: Vec::new(),
+            sequences: vec![
+                sequence("Dissipate", 573.),
+                sequence("Standard", 400.),
+                sequence("stand - 2", 231.),
+            ],
+        };
+        assert_eq!(standing_height(&model), Some(231.));
+        // An animation without geometry stores inverted bounds.
+        model.sequences[2].maximum_extent[2] = f32::MIN;
+        assert_eq!(standing_height(&model), Some(573.));
+        model.sequences.clear();
+        assert_eq!(standing_height(&model), Some(573.));
+        model.maximum_extent[2] = f32::NAN;
+        assert_eq!(standing_height(&model), None);
     }
 
     #[test]
