@@ -10,9 +10,9 @@ detail; it does not restate PLAN.md, TRACKER.md, or the re-notes.
 make doctor   # names any missing toolchain component, sysdep or tool
 ```
 
-- Rust: `rust-version = 1.99`, edition 2024. `rust-toolchain.toml` pins
-  Rust `1.99.0` (rustfmt + clippy, wasm32 targets) via rustup.
-  Warnings are denied workspace-wide.
+- Rust: `rust-version = 1.101`, edition 2024. `rust-toolchain.toml` pins
+  Rust `1.101.0` (rustfmt + clippy, `wasm32-unknown-unknown` and
+  `wasm32-wasip1` targets) via rustup. Warnings are denied workspace-wide.
 - Linux sysdeps for the Bevy native build: `pkg-config`, `libasound2-dev`,
   `libwayland-dev`, `libxkbcommon-dev`, `libudev-dev`, `libx11-dev`
   (`sudo apt install …`). Windows: MSVC build tools / SDK. macOS:
@@ -25,8 +25,8 @@ make doctor   # names any missing toolchain component, sysdep or tool
 No Blizzard assets are committed. Set `PEACECRAFT3_INSTALL` (or
 `PEACECRAFT3_LEGACY_DIR`) to your own install to run the game. Tests that
 need original assets are `#[ignore]`d by default, name their env var in
-the ignore message, and run with `-- --ignored` once it is set. Local-input
-skip behaviour is documented in README “Contributor notes”.
+the ignore message, and run with `-- --ignored` once it is set. See
+[local-input tests](#local-input-tests).
 
 ## Edit–test loop
 
@@ -49,6 +49,40 @@ the Cargo cache. `make test-py-ref` additionally needs the pinned venv
 Run tests headless and muted (AGENTS.md “Test isolation”); use a
 dedicated `CARGO_TARGET_DIR` per checkout/worktree (AGENTS.md “Rust and
 build policy”) so parallel worktrees do not share a target directory.
+
+### Local-input tests
+
+`cargo test -p pcx-mpq` runs the archive tests. Some of them read local game
+files, at these paths and independently of `PEACECRAFT3_INSTALL`. A test that
+skips because its input is absent is not coverage.
+
+- Header and table checks skip if `wc3/game/app` is absent. A present tree
+  must contain the four archives the checks name: `war3.mpq`,
+  `War3x.mpq`, `War3xlocal.mpq` and `War3Patch.mpq`.
+- The decryption check skips if `wc3/game/app/war3.mpq` is absent.
+- The Legacy identity check skips if `PEACECRAFT3_LEGACY_DIR` is unset, or
+  if the `War3.mpq` it names there is missing or isn't a regular file.
+- The file-backed and in-memory archive comparison skips if
+  `PEACECRAFT3_LEGACY_DIR` is unset or doesn't name a directory. If the
+  directory exists, it fails if `War3.mpq` can't be read from it.
+
+The Legacy target (`1.29.2.9231`) and the extracted compatibility tree are
+separate inputs. The compatibility tree contains a `1.26.0.6401` Game.dll and
+serves parser cross-checks. These versions identify the executables. See the
+[artifact evidence](docs/re-notes/glue-coordinate-runtime.md#exact-artifacts)
+for archive and installer scope.
+
+The optional `pcx-blp` `wasm_smoke` example uses `--features local-fixtures` and
+embeds `SelectionCircleLarge.blp`, `Footman.mdx` and `misc.tga` from
+`crates/pcx-blp/tests/fixtures/`. Keep the original inputs and compiled example
+local.
+
+### Analysis tools
+
+- [`tools/rea.sh`](tools/rea.sh) runs Reverse Engineer Anything (REA) with
+  per-target snapshots; `tools/rea.sh doctor` checks the local setup.
+- [`tools/craft.sh`](tools/craft.sh) runs a pinned Craft Anything CLI for quick
+  lookups without Ghidra (see PLAN.md §2.1).
 
 ## Before pushing
 
