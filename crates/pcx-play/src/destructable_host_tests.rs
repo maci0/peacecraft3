@@ -736,7 +736,7 @@ fn drawn_model() -> Arc<Model> {
             interval_end,
             non_looping,
             move_speed: 0.,
-            trailing: [0; 7],
+            trailing: [0; 9],
         },
     )
     .collect();

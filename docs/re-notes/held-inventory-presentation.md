@@ -261,7 +261,7 @@ The renderer keeps source Z-up coordinates and reuses the model renderer's camer
 projection. It does not fit a camera to the model bounds. Models without a camera
 currently refuse. Portrait idle keeps every authored `portrait` sequence without
 a `talk` token; speech prefers authored `portrait talk`, then `talk`. Idle
-variants re-draw over the shipped SEQS rarity weights on each completed loop
+variants re-draw over the weights of their shipped SEQS rarities on each completed loop
 through a deterministic splitmix draw over the unit id and cycle count; the
 draw source is a recreation choice, not native RNG parity. Speech holds Talk
 while the unit's ack row (`<unitSound><Suffix>`, shipped bytes) stays live as

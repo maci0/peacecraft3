@@ -24,6 +24,8 @@ fn binding(rules: &Rules) -> Result<[u8; 32], String> {
         rare,
         sequence_limit,
         rare_initial,
+        weight_one,
+        weight_base,
         seed,
         mask,
         base,
@@ -47,6 +49,8 @@ fn binding(rules: &Rules) -> Result<[u8; 32], String> {
     for value in [rare_initial.to_bits(), *seed, *mask, *base, one.to_bits()] {
         hash.update(value.to_le_bytes());
     }
+    hash.update(weight_one.to_le_bytes());
+    hash.update(weight_base.to_le_bytes());
     number(&mut hash, tags.len())?;
     for (tag, value) in tags {
         text(&mut hash, tag)?;

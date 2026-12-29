@@ -638,20 +638,20 @@ pub struct Sequence {
     pub interval_end: u32,
     pub move_speed: f32,
     pub non_looping: bool,
-    /// Bounds radius, minimum extent and maximum extent words from byte 104,
-    /// retained losslessly.
-    pub trailing: [u32; 7],
+    /// Rarity, sync-point, bounds radius, minimum extent and maximum extent words
+    /// from byte 96, retained losslessly.
+    pub trailing: [u32; 9],
 }
 
 impl Sequence {
-    /// Meant to be the SEQS rarity weight, which is at byte 96. This is byte 104,
-    /// the bounds radius; `TRACKER.md` ("Animation rarity") has what a fix needs.
+    /// Authored SEQS rarity at byte 96 of the 132-byte record: 0 is the common
+    /// variant and larger is rarer. It is not a selection weight.
     pub fn rarity(&self) -> f32 {
         f32::from_bits(self.trailing[0])
     }
     /// Authored maximum extent of this animation, from byte 120.
     pub fn maximum_extent(&self) -> [f32; 3] {
-        let [_, _, _, _, x, y, z] = self.trailing;
+        let [.., x, y, z] = self.trailing;
         [x, y, z].map(f32::from_bits)
     }
     /// Length in milliseconds.
@@ -719,6 +719,8 @@ pub const SEQUENCE_SIZE: usize = 132;
 pub const TEXTURE_SIZE: usize = 268;
 /// Byte offset of the interval fields inside a `SEQS` record.
 const SEQ_INTERVAL: usize = 80;
+/// Byte offset of the rarity, which starts the last nine words of a `SEQS` record.
+const SEQ_RARITY: usize = 96;
 /// Byte length of the `SEQS` name field.
 const SEQ_NAME: usize = 80;
 
@@ -3387,9 +3389,9 @@ impl Mdlx {
         for r in p.as_chunks::<SEQUENCE_SIZE>().0 {
             let start = read_u32(r, SEQ_INTERVAL)?;
             let end = read_u32(r, SEQ_INTERVAL + 4)?;
-            let mut trailing = [0u32; 7];
+            let mut trailing = [0u32; 9];
             for (i, t) in trailing.iter_mut().enumerate() {
-                *t = read_u32(r, 104 + i * 4)?;
+                *t = read_u32(r, SEQ_RARITY + i * 4)?;
             }
             out.push(Sequence {
                 name: read_cstr_bounded(r, 0, SEQ_NAME),
@@ -5558,11 +5560,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sequence_reports_its_own_maximum_extent() {
+    fn a_sequence_reports_its_own_rarity_and_maximum_extent() {
         let mut record = [0u8; SEQUENCE_SIZE];
         record[..5].copy_from_slice(b"Stand");
-        for (word, value) in [7f32, -1., -2., -3., 4., 5., 6.].iter().enumerate() {
-            let at = 104 + word * 4;
+        for (word, value) in [3f32, 0., 7., -1., -2., -3., 4., 5., 6.].iter().enumerate() {
+            let at = 96 + word * 4;
             record[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
         let mut file = b"MDLXVERS".to_vec();
@@ -5572,6 +5574,7 @@ mod tests {
         file.extend_from_slice(&(SEQUENCE_SIZE as u32).to_le_bytes());
         file.extend_from_slice(&record);
         let sequences = Mdlx::parse(&file).unwrap().sequences(&file).unwrap();
+        assert_eq!(sequences[0].rarity(), 3.);
         assert_eq!(sequences[0].maximum_extent(), [4., 5., 6.]);
     }
 

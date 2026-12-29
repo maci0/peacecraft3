@@ -72,7 +72,7 @@ fn row(id: u32, kind: [u8; 4], x: f32) -> PlacedDoodad {
                 interval_end,
                 non_looping,
                 move_speed: 0.,
-                trailing: [0; 7],
+                trailing: [0; 9],
             },
         )
         .collect();

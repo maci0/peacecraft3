@@ -12,6 +12,9 @@ pub struct Rules {
     rare: i32,
     sequence_limit: usize,
     rare_initial: f32,
+    /// A sequence weighs `weight_one / weight_base ^ rarity`.
+    weight_one: f32,
+    weight_base: f64,
     seed: u32,
     mask: u32,
     base: u32,
@@ -177,6 +180,39 @@ impl Rules {
         let load = r.bytes(0x8f9918, 10)?;
         shape(&load, 0, &[0xe8])?;
         shape(&load, 7, &[0xd9, 0x5e, 0x0c])?;
+        // The shared model turns each rarity into the weight the descriptor carries.
+        let weigh = r.bytes(0xcc81d2, 54)?;
+        shape(&weigh, 0, &[0xf2, 0x0f, 0x10, 5])?;
+        shape(
+            &weigh,
+            8,
+            &[0xf3, 0x0f, 0x10, 0x4c, 0x37, 0x10, 0x0f, 0x5a, 0xc9],
+        )?;
+        shape(&weigh, 32, &[0xf3, 0x0f, 0x10, 0x0d])?;
+        shape(
+            &weigh,
+            40,
+            &[
+                0xf2, 0x0f, 0x5a, 0xc0, 0xf3, 0x0f, 0x5e, 0xc8, 0xf3, 0x0f, 0x11, 0x4c, 0x37, 0x84,
+            ],
+        )?;
+        if call(&weigh, 0xcc81d2, 17)? != 0xa781a0 {
+            return Err("animation rarity weight power".into());
+        }
+        let weight_base = r.bytes(word(&weigh, 4)?, 8)?;
+        let weight_base = f64::from_le_bytes(
+            weight_base
+                .try_into()
+                .map_err(|_| "animation rarity weight base")?,
+        );
+        let weight_one = f32::from_bits(word(&r.bytes(word(&weigh, 36)?, 4)?, 0)?);
+        if !weight_base.is_finite()
+            || weight_base <= 0.
+            || !weight_one.is_finite()
+            || weight_one <= 0.
+        {
+            return Err("animation rarity weight operands".into());
+        }
         let descriptor = r.bytes(0xcc2cd2, 18)?;
         shape(&descriptor, 0, &[0x8b, 0x41, 0x10, 0x89, 0x42, 0x10])?;
         let runtime = r.bytes(0x982bea, 10)?;
@@ -329,6 +365,8 @@ impl Rules {
             rare,
             sequence_limit,
             rare_initial,
+            weight_one,
+            weight_base,
             seed: word(&initial, 1)?,
             mask,
             base,
@@ -391,6 +429,14 @@ impl Rules {
         }
         *list = edited;
         Ok(())
+    }
+    /// Selection weight of a sequence: the rarer it is, the less it weighs.
+    pub fn weight(&self, sequence: &pcx_mdl::Sequence) -> Result<f32, String> {
+        let rarity = sequence.rarity();
+        if !rarity.is_finite() || rarity < 0. {
+            return Err("animation rarity requires finite nonnegative SEQS values".into());
+        }
+        Ok(self.weight_one / self.weight_base.powf(f64::from(rarity)) as f32)
     }
     /// Tags of a model sequence name, as the chooser reads them.
     pub(crate) fn sequence_tags(&self, name: &str) -> Result<Vec<i32>, String> {
@@ -465,6 +511,25 @@ impl Rules {
             .map(|s| s.to_ascii_lowercase())
             .collect()
     }
+    /// Extreme weight among `selected`: the Frequent branch keeps the maximum, the
+    /// Rare branch the minimum starting from `rare_initial`.
+    fn extremum(
+        &self,
+        model: &crate::unit_model::Model,
+        rare: bool,
+        selected: &[usize],
+    ) -> Result<f32, String> {
+        let mut extremum = if rare { self.rare_initial } else { 0. };
+        for index in selected {
+            let weight = self.weight(&model.sequences[*index])?;
+            extremum = if rare {
+                extremum.min(weight)
+            } else {
+                extremum.max(weight)
+            };
+        }
+        Ok(extremum)
+    }
     fn portrait_candidates(
         &self,
         model: &crate::unit_model::Model,
@@ -493,22 +558,8 @@ impl Rules {
         if selected.is_empty() {
             return Ok(Vec::new());
         }
-        // Same extremum convention as explicit rarity: the Frequent branch keeps
-        // the maximum SEQS weight, the Rare branch the minimum from rare_initial.
-        let rare = rarity == self.rare;
-        let mut extremum = if rare { self.rare_initial } else { 0. };
-        for index in &selected {
-            let n = model.sequences[*index].rarity();
-            if !n.is_finite() || n < 0. {
-                return Err("animation rarity requires finite nonnegative SEQS weights".into());
-            }
-            extremum = if rare {
-                extremum.min(n)
-            } else {
-                extremum.max(n)
-            };
-        }
-        selected.retain(|index| model.sequences[*index].rarity() == extremum);
+        let extremum = self.extremum(model, rarity == self.rare, &selected)?;
+        selected.retain(|index| self.weight(&model.sequences[*index]) == Ok(extremum));
         Ok(selected)
     }
     /// Portrait idle sequences at the admitted rarity extremum, in source order.
@@ -597,21 +648,10 @@ impl Rules {
                 k += 1
             }
         }
-        let mut extremum = if rare { self.rare_initial } else { 0. };
-        for index in &selected {
-            let n = model.sequences[*index].rarity();
-            if !n.is_finite() || n < 0. {
-                return Err("animation rarity requires finite nonnegative SEQS weights".into());
-            }
-            extremum = if rare {
-                extremum.min(n)
-            } else {
-                extremum.max(n)
-            };
-        }
+        let extremum = self.extremum(model, rare, &selected)?;
         let mut k = 0;
         while k < selected.len() {
-            if model.sequences[selected[k]].rarity() != extremum {
+            if self.weight(&model.sequences[selected[k]])? != extremum {
                 selected.swap_remove(k);
             } else {
                 k += 1
@@ -726,8 +766,8 @@ impl State {
         }
         let weights = indexed
             .iter()
-            .map(|index| model.sequences[*index].rarity())
-            .collect::<Vec<_>>();
+            .map(|index| self.rules.weight(&model.sequences[*index]))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(indexed[self.choose(&weights)?])
     }
 }

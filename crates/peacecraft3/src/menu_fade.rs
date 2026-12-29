@@ -403,7 +403,7 @@ pub(crate) mod tests {
                 interval_end: end,
                 move_speed: 0.,
                 non_looping: true,
-                trailing: [0; 7],
+                trailing: [0; 9],
             })
             .collect();
         (runtime, sequences)

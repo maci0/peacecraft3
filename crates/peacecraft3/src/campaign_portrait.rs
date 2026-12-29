@@ -69,8 +69,8 @@ struct Plan {
     tint: [f32; 3],
     receipts: Vec<AssetReceipt>,
     /// Authored idle variants: sequence indices whose first token is `portrait`
-    /// without a `talk` second token, in source order, with their SEQS rarity
-    /// weights. The `portrait` token itself is already used for the fallback
+    /// without a `talk` second token, in source order, with the weights of their
+    /// SEQS rarities. The `portrait` token itself is already used for the fallback
     /// selection; no new authored name is introduced here.
     idle: Vec<usize>,
     idle_weights: Vec<f32>,
@@ -430,6 +430,7 @@ fn project(
                 key.color,
                 state.palette.as_ref().unwrap(),
                 state.parameters.as_ref().unwrap(),
+                objects.animation_rarity_rules()?,
             )?;
             let mask = if key.transmission {
                 None
@@ -494,8 +495,8 @@ fn project(
         state.scene = Some(scene);
     }
 }
-// Eight independent inputs (resolver, member, definition, fallback, layout,
-// team color, palette, lighting) with three call sites; a carrier struct
+// Nine independent inputs (resolver, member, definition, fallback, layout, team
+// color, palette, lighting, variant weights) with three call sites; a carrier struct
 // would only rename them.
 #[allow(clippy::too_many_arguments)]
 fn prepare(
@@ -508,6 +509,7 @@ fn prepare(
     color: i32,
     palette: &TeamPalette,
     parameters: &pcx_play::menu_lighting::Parameters,
+    variants: &pcx_play::unit_animation_rarity::Rules,
 ) -> Result<Plan, String> {
     let preferred = layout.member(model_member)?;
     let mut receipts = Vec::new();
@@ -549,7 +551,7 @@ fn prepare(
     // Authored idle/speech variants: idle keeps every `portrait` sequence
     // without a `talk` token; speech prefers `portrait talk`, then bare
     // `talk`, keeping source order inside each bucket. Sequence names and
-    // SEQS rarity weights are shipped bytes; the weighted draw over them is
+    // SEQS rarities are shipped bytes; the weighted draw over them is
     // a deterministic recreation choice. XP/panel adjacency stays with the
     // shared `UnitPanel::portrait_binding` parent/viewport and
     // `Portrait::rect` widescreen branch; hero XP is read through
@@ -566,7 +568,7 @@ fn prepare(
             bare_talk.push(index);
         } else if is_portrait_idle(&sequence.name) {
             idle.push(index);
-            idle_weights.push(sequence.rarity());
+            idle_weights.push(variants.weight(sequence)?);
         }
     }
     if idle.is_empty() {
@@ -1430,6 +1432,7 @@ mod tests {
                 campaign_actors::team_color(objects, footman).unwrap(),
                 &palette,
                 &parameters,
+                objects.animation_rarity_rules().unwrap(),
             )
             .unwrap();
             assert!(!footman_plan.runtime.joints.joints().is_empty());
@@ -1458,6 +1461,7 @@ mod tests {
                 color,
                 &palette,
                 &parameters,
+                objects.animation_rarity_rules().unwrap(),
             )
             .unwrap();
             assert_eq!(plan.source.member, expected);

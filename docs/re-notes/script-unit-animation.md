@@ -183,11 +183,16 @@ Animprops key, SEQS import-to-runtime weight join, extremum filter and weighted
 selection operands. The reader pins the reviewed executable identity and bounds
 all byte reads. Synthetic relocated pointers and nonstock tags, flags, seed,
 weights and source fields exercise the derivation independently of original data.
-The named SEQS rarity accessor preserves the authored float at its format offset.
 
-The reviewed wrapper's Frequent branch selects the maximum rarity weight; its
-Rare branch selects the minimum starting at the source operand. This apparently
-inverted relationship is retained rather than inferred from the enum names.
+SEQS stores a rarity at byte 96 (0 on the common variant, larger on rarer ones),
+not a weight. When the client builds a shared model it replaces each rarity with
+`1 / 2^rarity` (native code: loop `0xcc81d0`, base `0xe94570`, numerator
+`0xe69584`, power routine `0xa781a0`, which returned `2^n` when executed in an
+emulator). The rules read both operands. The reviewed wrapper's Frequent branch
+selects the maximum weight, so the lowest rarity; its Rare branch selects the
+minimum starting at the source operand, 1.0. Until 2026-12-30 the accessor read
+the bounds radius at byte 104 and used it as the weight, so units and portraits
+favoured their widest animation.
 Signed cinematic tags do not count as unmatched ordinary tags. Unit Animprops
 come from resolved profile metadata and object overrides; malformed values refuse.
 Missing values contribute no tags. Ordinary Set and Queue selection are unchanged.

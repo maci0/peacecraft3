@@ -1188,6 +1188,15 @@ impl ObjectHost {
         Ok(())
     }
 
+    /// Rules that weigh a model's animation variants, or why they are missing.
+    pub fn animation_rarity_rules(&self) -> Result<&crate::unit_animation_rarity::Rules, String> {
+        match self.units.as_ref().and_then(|units| units.rarity.as_ref()) {
+            Some(Ok(state)) => Ok(&state.rules),
+            Some(Err(error)) => Err(error.clone()),
+            None => Err("animation rarity rules were not admitted".into()),
+        }
+    }
+
     fn set_unit_animation_rarity(&mut self, args: &[Value]) -> Result<Value, Error> {
         let name = "SetUnitAnimationWithRarity";
         let fail = |s| self.inner.error(name, Failure::UnitAnimation(s));
@@ -1254,7 +1263,8 @@ impl ObjectHost {
         for index in candidates {
             let mut next = animation.clone();
             next.select_index(index, now).map_err(fail)?;
-            weights.push(animation.model.sequences[index].rarity());
+            let sequence = &animation.model.sequences[index];
+            weights.push(state.rules.weight(sequence).map_err(fail)?);
             prepared.push(next);
         }
         let selected = state.choose(&weights).map_err(fail)?;

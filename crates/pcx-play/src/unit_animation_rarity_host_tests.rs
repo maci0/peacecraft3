@@ -100,10 +100,10 @@ fn open(value: Result<FieldValue, pcx_sim::world::FieldProblem>) -> VmHost {
     rules.image_sha256 = *policy.image_sha256();
     host.admit_unit_animation_rarity(Ok(rules)).unwrap();
     let model = Arc::new(crate::unit_animation_rarity::tests::model(&[
-        ("still 2", 0.2),
-        ("still", 0.6),
-        ("still cinema", 0.6),
-        ("still wave", 0.9),
+        ("still 2", 3.),
+        ("still", 1.),
+        ("still cinema", 1.),
+        ("still wave", 0.),
     ]));
     host.admit_unit_models(move |_| Ok(Some(Arc::clone(&model))))
         .unwrap();

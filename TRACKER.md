@@ -1876,14 +1876,17 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       original uses is an unverified inference: the code that places its bar
       each frame was not found. Seen selected in Prologue02 on a Radeon RX 7900
       XTX; `Alt`, hover and other units were not looked at.
-- [ ] Animation rarity reads the wrong word: `pcx_mdl::Sequence::rarity()`
-      returns byte 104 of the `SEQS` record, the bounds radius. The weight is at
-      byte 96: shipped Footman and Peon records hold 0, 3, 4, 5 and 10 there, and
-      Legacy 1.29.2.9231 reads it fifth after the name (`0x8f9918`) and uses it
-      unconverted as the chooser's weight (`0x982bea`, `0x983940`). Affects idle
-      portraits and `SetUnitAnimationWithRarity`. With the right word an idle
-      weighing 0 loses every weighted draw to a sibling above 0, so settle how
-      the original picks plain idles before changing the offset.
+- [x] Animation rarity (2026-12-30): `pcx_mdl::Sequence::rarity()` returned the
+      bounds radius, so campaign units, portraits and
+      `SetUnitAnimationWithRarity` favoured the widest variant. It now reads byte
+      96, and the client's own operands turn it into a weight of `1 / 2^rarity`
+      (native code, `0xcc81d0`). Checked against the 1.29.2.9231 executable and
+      the shipped Blademaster. Units still hold one common idle: the random
+      variants the original plays between loops are not reproduced.
+- [x] Music on macOS (2026-12-30): the music clock refused macOS, so no music
+      played there, and a test of the edition change failed both macOS builds. It
+      now reads `CLOCK_MONOTONIC_RAW`, which counts from boot through sleep
+      (Apple's Libc source). Playback on a Mac is not verified by ear.
 - [x] Scene pose and draw-order defects (2026-12-29), found by review and each
       reproduced by a synthetic test first: a refused portrait left its entities
       spawned; a portrait geoset without its material was skipped instead of

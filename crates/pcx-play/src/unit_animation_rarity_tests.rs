@@ -72,13 +72,14 @@ fn selected_model_rarity_relationships() {
                 || (s.name.len() >= 7 && s.name[..7].eq_ignore_ascii_case("stand -"))
                 || s.name.eq_ignore_ascii_case("stand cinematic")
         })
-        .map(pcx_mdl::Sequence::rarity)
+        .map(|sequence| rules.weight(sequence).unwrap())
         .collect::<Vec<_>>();
     let max = all.iter().copied().reduce(f32::max).unwrap();
     let min = all.iter().copied().fold(rules.rare_initial, f32::min);
-    assert!(frequent.iter().all(|i| model.sequences[*i].rarity() == max));
+    let weight = |i: &usize| rules.weight(&model.sequences[*i]).unwrap();
+    assert!(frequent.iter().all(|i| weight(i) == max));
     assert_eq!(rare.is_empty(), !all.contains(&min));
-    assert!(rare.iter().all(|i| model.sequences[*i].rarity() == min));
+    assert!(rare.iter().all(|i| weight(i) == min));
 }
 
 fn origin() -> AssetIdentity {
@@ -141,6 +142,19 @@ fn fixture(delta: u32) -> BTreeMap<u32, Vec<u8>> {
         0x8f9918,
         vec![0xe8, 0, 0, 0, 0, 0x8b, 0xcb, 0xd9, 0x5e, 0x0c],
     );
+    let mut b = vec![0xf2, 0x0f, 0x10, 5];
+    b.extend((0x2800 + delta).to_le_bytes());
+    b.extend([0xf3, 0x0f, 0x10, 0x4c, 0x37, 0x10, 0x0f, 0x5a, 0xc9]);
+    b.resize(32, 0);
+    rel(&mut b, 0xcc81d2, 17, 0xa781a0);
+    b.extend([0xf3, 0x0f, 0x10, 0x0d]);
+    b.extend((0x2900 + delta).to_le_bytes());
+    b.extend([
+        0xf2, 0x0f, 0x5a, 0xc0, 0xf3, 0x0f, 0x5e, 0xc8, 0xf3, 0x0f, 0x11, 0x4c, 0x37, 0x84,
+    ]);
+    m.insert(0xcc81d2, b);
+    m.insert(0x2800 + delta, 4f64.to_le_bytes().to_vec());
+    m.insert(0x2900 + delta, 0.96f32.to_le_bytes().to_vec());
     let mut b = vec![0; 18];
     b[..6].copy_from_slice(&[0x8b, 0x41, 0x10, 0x89, 0x42, 0x10]);
     m.insert(0xcc2cd2, b);
@@ -250,13 +264,13 @@ pub(crate) fn model(rows: &[(&str, f32)]) -> crate::unit_model::Model {
     m.sequences = rows
         .iter()
         .enumerate()
-        .map(|(i, (name, weight))| pcx_mdl::Sequence {
+        .map(|(i, (name, rarity))| pcx_mdl::Sequence {
             name: (*name).into(),
             interval_start: i as u32 * 100,
             interval_end: i as u32 * 100 + 90,
             move_speed: 0.,
             non_looping: false,
-            trailing: [weight.to_bits(), 0, 0, 0, 0, 0, 0],
+            trailing: [rarity.to_bits(), 0, 0, 0, 0, 0, 0, 0, 0],
         })
         .collect();
     m
@@ -267,6 +281,7 @@ fn relocated_nonstock_source_operands_and_malformed_budget_are_distinct() {
         let r = read_fixture(&fixture(delta), 64 << 10).unwrap();
         assert_eq!((r.rare, r.seed, r.fallback), (7, 0xabcd, 13));
         assert_eq!(r.rare_initial, 0.75);
+        assert_eq!((r.weight_one, r.weight_base), (0.96, 4.));
         assert_eq!(r.props, "motionTags");
         assert_eq!(r.tags["cinema"], i32::MIN + 3);
     }
@@ -278,18 +293,24 @@ fn relocated_nonstock_source_operands_and_malformed_budget_are_distinct() {
     let mut m = fixture(0);
     m.get_mut(&0x966da4).unwrap()[12] ^= 1;
     assert!(read_fixture(&m, 64 << 10).is_err());
-    m = fixture(0);
-    m.insert(0x2200, f32::NAN.to_le_bytes().to_vec());
-    assert!(read_fixture(&m, 64 << 10).is_err());
+    for (operand, invalid) in [
+        (0x2200, f32::NAN.to_le_bytes().to_vec()),
+        (0x2800, 0f64.to_le_bytes().to_vec()),
+        (0x2900, f32::INFINITY.to_le_bytes().to_vec()),
+    ] {
+        m = fixture(0);
+        m.insert(operand, invalid);
+        assert!(read_fixture(&m, 64 << 10).is_err());
+    }
 }
 #[test]
 fn source_extrema_tags_signed_category_and_swap_filter_preserve_authored_relationships() {
     let r = rules();
     let m = model(&[
-        ("still 2", 0.2),
-        ("still wave", 0.9),
-        ("still cinema", 0.6),
-        ("still 4", 0.4),
+        ("still 2", 3.),
+        ("still wave", 0.),
+        ("still cinema", 1.),
+        ("still 4", 2.),
     ]);
     assert_eq!(r.candidates(&m, "still", &[], 0).unwrap(), [2]);
     assert_eq!(r.candidates(&m, "still", &[], 7).unwrap(), [0]);
@@ -300,7 +321,7 @@ fn source_extrema_tags_signed_category_and_swap_filter_preserve_authored_relatio
             .unwrap_err()
             .contains("budget")
     );
-    let m = model(&[("still", 0.8), ("still 2", 0.9)]);
+    let m = model(&[("still", 0.), ("still 2", 0.1)]);
     assert!(r.candidates(&m, "still", &[], 7).unwrap().is_empty());
     for n in [f32::NAN, f32::INFINITY, -0.1] {
         assert!(
@@ -308,6 +329,13 @@ fn source_extrema_tags_signed_category_and_swap_filter_preserve_authored_relatio
                 .is_err()
         );
     }
+}
+#[test]
+fn a_rarer_sequence_weighs_less_and_the_common_one_most() {
+    let r = rules();
+    let m = model(&[("still", 0.), ("still 2", 1.), ("still 3", 2.)]);
+    let weights: Vec<f32> = m.sequences.iter().map(|s| r.weight(s).unwrap()).collect();
+    assert_eq!(weights, [0.96, 0.24, 0.06]);
 }
 #[test]
 fn independent_weighted_draws_are_repeatable_include_zero_sum_and_refuse_transactionally() {
@@ -345,13 +373,14 @@ fn engine_properties_select_authored_form_without_changing_explicit_script_selec
 fn portrait_idle_and_talk_use_admitted_delimiters_and_rarity_extremum() {
     let r = rules();
     let m = model(&[
-        ("portrait", 0.2),
-        ("portrait still", 0.9),
-        ("portrait talk", 0.9),
-        ("talk", 0.7),
+        ("portrait", 3.),
+        ("portrait still", 0.),
+        ("portrait talk", 0.),
+        ("talk", 1.),
         ("stand", 0.5),
     ]);
-    // Frequent keeps the maximum SEQS weight; Rare the minimum from rare_initial.
+    // Frequent keeps the lowest rarity; Rare the highest, unless it still outweighs
+    // rare_initial.
     assert_eq!(r.portrait_idle_candidates(&m, 0).unwrap(), [1]);
     assert_eq!(r.portrait_idle_candidates(&m, 7).unwrap(), [0]);
     assert_eq!(r.portrait_talk_candidates(&m, 0).unwrap(), [2]);
@@ -376,10 +405,10 @@ fn portrait_idle_and_talk_use_admitted_delimiters_and_rarity_extremum() {
     let mut a = State::new(r, policy).unwrap();
     let mut b = a.clone();
     let m = model(&[
-        ("portrait", 0.2),
-        ("portrait still", 0.9),
-        ("portrait talk", 0.9),
-        ("talk", 0.7),
+        ("portrait", 3.),
+        ("portrait still", 0.),
+        ("portrait talk", 0.),
+        ("talk", 1.),
     ]);
     assert_eq!(
         a.choose_portrait(&m, false, 0).unwrap(),
