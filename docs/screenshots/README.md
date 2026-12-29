@@ -1,15 +1,15 @@
 # Renderer screenshots
 
-## 0.19.0 gallery
+## 0.26.1 gallery
 
-The five images were captured on 18 November 2026 from the PeaceCraft III
+The five images were captured on 29 December 2026 from the PeaceCraft III
 renderer at 1280×960, using locally supplied Legacy 1.29.2.9231 assets in Reign
-of Chaos mode. The test ran with offscreen Vulkan software rendering and null
-audio.
+of Chaos mode. The source is the 0.26.1 release plus the commits up to
+`7462e01d`. The test ran offscreen on an AMD Radeon RX 7900 XTX with null audio.
 
 - `main-menu.png`: Reign of Chaos main menu.
-- `chapter-selection.png`: campaign and chapter selection; difficulty selection is unavailable.
-- `campaign.png`: selected Thrall in Prologue02, with the unit panel and command card.
+- `chapter-selection.png`: campaign and chapter selection, with the difficulty menu on Normal.
+- `campaign.png`: selected Thrall in Prologue02, with his health and mana bar, the unit panel and the command card.
 - `research-menu.png`: source-derived hero skill menu and readiness states.
 - `quest-log.png`: populated quest dialog with Done hovered and a notification behind it.
 
@@ -18,10 +18,11 @@ and produced byte-identical repeats of the held selected-unit frame. All five
 images were visually reviewed. See [capture provenance](provenance.json) for
 the source revision and PNG hashes.
 
-The gallery has no original-client comparison. Earlier comparisons observed
-gaps in quest borders, row status, scrollbars, world and minimap rendering,
-font metrics, and cursor edges. Those gaps were outside the 0.19.0 capture
-check. See [HUD fidelity notes](../re-notes/gameplay-hud-fidelity.md).
+The gallery has no original-client comparison. The height of the health and mana
+bar above a unit is an inference. Earlier comparisons observed gaps in quest
+borders, row status, scrollbars, world and minimap rendering, font metrics, and
+cursor edges; this capture did not recheck them. See
+[HUD fidelity notes](../re-notes/gameplay-hud-fidelity.md).
 
 ## Historical comparisons
 
@@ -30,7 +31,7 @@ reference series. The live-sight and JPEG entry starts the second. Full-screen
 counts cover 1,228,800 RGB pixels without masking, alignment, resizing or
 tolerance. Simulation tick, animation phase and RNG identity were outside
 scope. Synthetic GPU checks covered the cursor overlay and numeric HUD
-working channel. The 0.19.0 gallery has separate receipts.
+working channel. The current gallery has separate receipts.
 
 From the inventory-heading checkpoint onward, each two-capture series held
 26 clock receipts and matched the five published states. Individual notes

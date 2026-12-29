@@ -39,8 +39,8 @@ campaigns have to run unmodified, scripts and all.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/main-menu.png" alt="The Reign of Chaos main menu" /><br /><sub>Main menu</sub></td>
-    <td width="50%"><img src="docs/screenshots/chapter-selection.png" alt="Campaign and chapter selection" /><br /><sub>Campaign selection</sub></td>
+    <td width="50%"><img src="docs/screenshots/main-menu.png" alt="The Reign of Chaos main menu in the rain" /><br /><sub>Main menu</sub></td>
+    <td width="50%"><img src="docs/screenshots/chapter-selection.png" alt="Campaign and chapter selection, with Thrall in a storm behind it" /><br /><sub>Campaign selection</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/research-menu.png" alt="Thrall's hero skill menu" /><br /><sub>Hero skills</sub></td>
@@ -48,8 +48,8 @@ campaigns have to run unmodified, scripts and all.
   </tr>
 </table>
 
-<sub>Rendered by PeaceCraft III 0.19.0 on 2026-11-18 from a local 1.29.2.9231
-install, and not compared with the original client.
+<sub>Rendered by PeaceCraft III 0.26.1 plus later fixes on 2026-12-29 from a
+local 1.29.2.9231 install, and not compared with the original client.
 <a href="docs/screenshots/README.md">Capture details and rendering limits</a>.</sub>
 
 ## What works today

@@ -1,15 +1,15 @@
 {
-  "version": "0.19.0",
-  "captured": "2026-11-18",
-  "renderer": "PeaceCraft III production Bevy renderer, offscreen Vulkan software adapter (lavapipe)",
+  "version": "0.26.1",
+  "captured": "2026-12-29",
+  "renderer": "PeaceCraft III production Bevy renderer, offscreen Vulkan on an AMD Radeon RX 7900 XTX (RADV, Mesa 26.3.3)",
   "extent": [
     1280,
     960
   ],
   "map": "Maps\\Campaign\\Prologue02.w3m",
   "scope": "Locally supplied Legacy 1.29.2.9231 install in Reign of Chaos mode; rendered screenshots only. No pixel-parity claim.",
-  "source_revision": "46f9ad9dc14d493abea86297579c2b68d0b8d871",
-  "capture_test": "campaign_entry_gpu_tests::mounted_campaign_hud_and_research_states (--features test-fixtures, headless private Xvfb, null audio)",
+  "source_revision": "7462e01d00d2f970caadfcc7f118cf53c6de200e",
+  "capture_test": "campaign_entry_gpu_tests::mounted_campaign_hud_and_research_states (--features pcx-play/test-fixtures,peacecraft3/test-fixtures, no display, null audio)",
   "capture_files": {
     "main-menu.png": "main-menu.png",
     "chapter-selection.png": "chapter-selection.png",
@@ -18,18 +18,19 @@
     "quest-log.png": "quest-done-hover.png"
   },
   "images": {
-    "main-menu.png": "1bc47643c6939a3542bef44d7128b518c20a10ad66a5f057f9d29578eadff2ab",
-    "chapter-selection.png": "d53c03db80badd5876ad312d5448ff1d9cf2d62976f9a26021bb20465266be6c",
-    "campaign.png": "6fbf7258e7c00d5b27dac943913dfe7a0b9f0e36654b3e1f901790ac72c8c806",
-    "research-menu.png": "38352a354424b726d0436eb63e0b600ed73c0fc8734b77ab020f02fe42e439c9",
-    "quest-log.png": "4821bc49db536e14af284fc417f40e94efcd3a60e1dae9333c0dad75df850793"
+    "main-menu.png": "c583e1567af3921d993ba8aacd41c8efa45e63475f7f7d15bc13de85e737936d",
+    "chapter-selection.png": "1a6b598e5a619968a0e42b94eb2b835aa8b67a6dab3ece610244b9f9c8b24a7f",
+    "campaign.png": "661ed22b4801aff96ea439b159abe4bab1dcd45b7c0c7fd04e8d7c498a1ad61e",
+    "research-menu.png": "753cd264f43d41ba22ab0c7ca899374244ff33eec60a13bf8a2e925bc0430513",
+    "quest-log.png": "d10013617d43cd572f84cfb4059e9864f17bd3cafd96f60a6adcd5aff0ed4655"
   },
   "validation": "One exact capture test passed with zero failed or ignored. All 13 acquisition clock receipts held. Repeated selected-unit PNGs match byte for byte. All five published images were visually inspected.",
   "comparison": "No original-client comparison was run for these captures. Historical full-frame comparisons in README.md describe earlier captures.",
-  "capture_executable_sha256": "c5352cb3de1577fac8f222154dbbfa0a09c8c55dad4b530d703040a40c53a002",
-  "toolchain": "rustc/cargo 1.100.0, Rust 2024, -D warnings",
+  "capture_executable_sha256": "1db81b5c263050e10f9778453f12d1c00caf4ccacba0dd99986868d2a479e4e7",
+  "toolchain": "rustc/cargo 1.101.0, Rust 2024, unoptimized test profile",
   "features": [
-    "test-fixtures"
+    "pcx-play/test-fixtures",
+    "peacecraft3/test-fixtures"
   ],
-  "capture_revision_note": "Subsequent release changes replace allocations in an unrelated test fixture and update documentation. Renderer and gameplay sources match the capture revision."
+  "capture_revision_note": "The capture executable was built from this revision before one doc comment on pcx_mdl::Sequence::rarity was reworded. Code is identical."
 }
