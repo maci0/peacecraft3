@@ -501,6 +501,23 @@ impl Rules {
     ) -> Result<Vec<usize>, String> {
         self.candidates_mode(model, name, props, false)
     }
+    /// Maximum extent of the sequence the client measures a unit by (`0x67ddf0`): the
+    /// first commonest one for `stand` and the unit's authored properties, or the
+    /// model's first sequence when none matches. `None` when the model has none.
+    pub(crate) fn standing_extent(
+        &self,
+        model: &crate::unit_model::Model,
+        stand: &str,
+        definition: &pcx_sim::world::Definition,
+    ) -> Result<Option<[f32; 3]>, String> {
+        let props = properties(definition, &self.props)?;
+        let candidates = self.engine_candidates(model, stand, &props)?;
+        let index = candidates.first().copied().unwrap_or(0);
+        Ok(model
+            .sequences
+            .get(index)
+            .map(pcx_mdl::Sequence::maximum_extent))
+    }
     /// Literal portrait words over the admitted model delimiters. Tag ids are
     /// not used here: portrait/talk arbitration (acknowledgement audio drives
     /// the speaking clock) stays with the render layer, which owns that clock.

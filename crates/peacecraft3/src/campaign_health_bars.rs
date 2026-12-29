@@ -13,11 +13,9 @@
 //! (`show_all = healthbars_opt ^ alt_held`). Per-unit bars appear for shown,
 //! live, visible, non-Locust units when `show_all`, selected, or hovered; the
 //! mana bar is additionally gated by `max_mana > 0.0` (`0x5f9ad0`).
-//! World-Z head anchor reuses [`crate::campaign_actors::UnitActors::unit_health_bar_anchor`]
-//! (the top of the model's `Stand` animation). `CPreselectUI`'s per-frame
-//! `SetPoint` was not located in the binary pass, so that anchor and the Y offset
-//! between HP and mana are unverified inferences: mana stacks flush beneath the
-//! HP bar (`height_px` pitch).
+//! A bar hangs at the height the client measures from the unit's standing
+//! animation, is dropped when terrain hides the unit or the point leaves the
+//! world view, and is kept inside that view (`docs/re-notes/overhead-bars.md`).
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
@@ -27,7 +25,9 @@ use bevy::{ecs::system::SystemParam, prelude::*, ui::widget::NodeImageMode};
 use pcx_play::{
     dialog_layout::{self, HealthBarRules},
     map_startup_host::MapStartupHost,
-    playercolor_host::{ExecutedUnit, ObjectHost, VisionCapability, VisionState},
+    playercolor_host::{
+        ExecutedUnit, ObjectHost, PresentationState, VisionCapability, VisionState,
+    },
     scripts::AssetIdentity,
 };
 use pcx_script::HandleId;
@@ -35,12 +35,14 @@ use peacecraft3::{
     browser_configuration::SelectedMapSources,
     campaign_camera::{CampaignCamera, CampaignSceneCamera},
     campaign_presentation::{CampaignHud as HudRoot, CampaignInterface, CampaignPresentationSet},
+    map_ground::GroundPublication,
     map_requests::MapRequests,
     map_script_session::MapScriptSession,
 };
 
 use crate::{
     campaign_hud::upper_buttons::{read, skin_file, text},
+    campaign_input::ground_point,
     menu_skin::SkinTable,
 };
 
@@ -74,7 +76,43 @@ pub(crate) struct CampaignHealthBars {
     bars: HashMap<HandleId, BarEntities>,
     /// Memoized unit `scale` reads for overhead health bars; cleared on session change.
     scalars: crate::campaign_actors::ScalarCache,
+    /// Bar height above each unit, measured once per definition revision.
+    heights: HashMap<HandleId, (u64, Option<f32>)>,
     pub last_error: Option<String>,
+}
+
+impl CampaignHealthBars {
+    /// Height of `unit`'s bars above its position. A failure is reported once and
+    /// leaves that unit without bars.
+    fn unit_height(
+        &mut self,
+        objects: &ObjectHost,
+        id: HandleId,
+        unit: &ExecutedUnit,
+        rules: &HealthBarRules,
+        model_extent: [f32; 3],
+    ) -> Option<f32> {
+        if let Some((revision, height)) = self.heights.get(&id)
+            && *revision == unit.definition_revision
+        {
+            return *height;
+        }
+        // Inferred: `modelScale` is the scale the model has when the client measures it.
+        let height = objects.unit_standing_extent(unit).and_then(|extent| {
+            let scale = self.scalars.scalar(id, unit, "modelScale")?;
+            Ok(rules.unit_height(extent.unwrap_or(model_extent), scale))
+        });
+        let height = match height {
+            Ok(height) => Some(height),
+            Err(error) => {
+                warn!("health bar height: {error}");
+                self.last_error = Some(error);
+                None
+            }
+        };
+        self.heights.insert(id, (unit.definition_revision, height));
+        height
+    }
 }
 
 #[derive(SystemParam)]
@@ -89,6 +127,7 @@ struct Inputs<'w, 's> {
     launcher: Option<Res<'w, crate::launch_gui::Launcher>>,
     requests: Res<'w, MapRequests>,
     sources: Res<'w, SelectedMapSources>,
+    ground: Res<'w, GroundPublication>,
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<CampaignSceneCamera>>,
 }
 
@@ -423,19 +462,76 @@ fn update_bar(
     }
 }
 
-fn bar_geometry_px(
-    screen: Vec2,
-    viewport: Vec2,
+/// The client draws no bars while a script hides the interface, disables it or holds
+/// the player's control (`0x5f6cb0`).
+fn suppressed(state: &PresentationState) -> bool {
+    [
+        state.interface_visible,
+        state.ui_enabled,
+        state.control_enabled,
+    ]
+    .contains(&Some(false))
+}
+
+/// Pixels per UI unit. A window wider than 4:3 shows more of the UI space instead of
+/// stretching it (`0x86c5d0`, `docs/re-notes/glue-coordinate-runtime.md`).
+fn ui_scale(window: Vec2) -> Vec2 {
+    let [width, height] = UI_EXTENT;
+    let widened = (window.x / window.y / (width / height)).max(1.0);
+    Vec2::new(window.x / (width * widened), window.y / height)
+}
+
+/// One unit's bars in window pixels.
+#[derive(Debug, PartialEq)]
+struct Placement {
+    left: f32,
+    hp_top: f32,
+    mana_top: f32,
+    size: Vec2,
+    inset: Vec2,
+}
+
+/// The mana bar's top centre is on `point` and the HP bar's just above it, or on
+/// `point` itself without mana (`0x5feacc..0x5febaf`). `None` when `point` is not
+/// inside the world view.
+fn place(
+    point: Vec2,
+    world: Rect,
+    window: Vec2,
     bar_w_ui: f32,
+    has_mana: bool,
     rules: &HealthBarRules,
-) -> (f32, f32, f32, f32, f32, f32) {
-    let width_px = (bar_w_ui / UI_EXTENT[0] * viewport.x).max(1.0);
-    let height_px = (rules.height / UI_EXTENT[1] * viewport.y).max(1.0);
-    let inset_x = (rules.border_inset / UI_EXTENT[0] * viewport.x).clamp(0.0, width_px * 0.5);
-    let inset_y = (rules.border_inset / UI_EXTENT[1] * viewport.y).clamp(0.0, height_px * 0.5);
-    let left_px = screen.x - width_px * 0.5;
-    let top_px = screen.y - height_px;
-    (left_px, top_px, width_px, height_px, inset_x, inset_y)
+) -> Option<Placement> {
+    if !(point.cmpgt(world.min).all() && point.cmplt(world.max).all()) {
+        return None;
+    }
+    let scale = ui_scale(window);
+    let size = (Vec2::new(bar_w_ui, rules.height) * scale).max(Vec2::ONE);
+    // A view too small for the margins keeps the client's order: left and bottom first.
+    let half = size.x * 0.5;
+    let left_most = world.max.x.min(world.min.x + half);
+    let x = point.x.clamp(left_most, left_most.max(world.max.x - half));
+    let lowest = world.min.y.max(world.max.y - size.y);
+    let y = point.y.clamp(lowest.min(world.min.y + size.y), lowest);
+    Some(Placement {
+        left: x - half,
+        hp_top: y - if has_mana {
+            rules.hp_above_mana * scale.y
+        } else {
+            0.
+        },
+        mana_top: y,
+        size,
+        inset: (Vec2::splat(rules.border_inset) * scale).clamp(Vec2::ZERO, size * 0.5),
+    })
+}
+
+/// Whether terrain stands between the camera and `target` (`0x5f6265..0x5f62f3`).
+fn hidden_by_terrain(eye: Vec3, target: Vec3, terrain: &pcx_map::Terrain, reach: f32) -> bool {
+    let Ok((direction, distance)) = Dir3::new_and_length(target - eye) else {
+        return false;
+    };
+    ground_point(Ray3d::new(eye, direction), terrain, distance * reach).is_some()
 }
 
 fn project(
@@ -493,8 +589,7 @@ fn project(
     let ui_hidden = !inputs.camera.active()
         || inputs.camera.menu_open()
         || inputs.hud.quest_log_open
-        || presentation
-            .is_some_and(|p| p.interface_visible == Some(false) || p.ui_enabled == Some(false));
+        || presentation.is_some_and(suppressed);
     if ui_hidden {
         hide_all_bars(&state, &mut bar_nodes.visibility);
         return;
@@ -503,7 +598,9 @@ fn project(
         hide_all_bars(&state, &mut bar_nodes.visibility);
         return;
     };
-    let Some(viewport) = camera.logical_viewport_size() else {
+    let (Some(world), Some(window)) =
+        (camera.logical_viewport_rect(), camera.logical_target_size())
+    else {
         hide_all_bars(&state, &mut bar_nodes.visibility);
         return;
     };
@@ -543,6 +640,8 @@ fn project(
     for (id, unit) in objects.executed_units() {
         let is_selected = selected.contains(&id);
         let is_hovered = hovered == Some(id);
+        // Showing every bar passes over units that cannot be selected (`0x600ee9`).
+        let show_all = show_all && objects.is_unit_selectable(id);
         if !(show_all || is_selected || is_hovered) {
             continue;
         }
@@ -565,26 +664,41 @@ fn project(
         ) {
             continue;
         }
-        let Some(anchor) = inputs.actors.unit_health_bar_anchor(id) else {
+        let Some((origin, model_extent)) = inputs.actors.unit_origin(id) else {
             continue;
         };
+        let Some(height) = state.unit_height(objects, id, unit, &rules, model_extent) else {
+            continue;
+        };
+        let anchor = origin + Vec3::Y * height;
         let Ok(screen) = camera.world_to_viewport(transform, anchor) else {
             continue;
         };
-        if !screen.x.is_finite() || !screen.y.is_finite() {
-            continue;
-        }
         let unit_scale = state.scalars.scalar(id, unit, "scale").ok();
         let bar_w_ui = bar_width_ui(scale_factor, unit_scale, &rules);
-        let (left_px, base_top_px, width_px, height_px, inset_x, inset_y) =
-            bar_geometry_px(screen, viewport, bar_w_ui, &rules);
         let has_mana = should_show_mana(vitals.max_mana, vitals.mana);
-        let hp_top_px = if has_mana {
-            base_top_px - height_px
-        } else {
-            base_top_px
+        let Some(Placement {
+            left: left_px,
+            hp_top: hp_top_px,
+            mana_top: mana_top_px,
+            size,
+            inset,
+        }) = place(screen, world, window, bar_w_ui, has_mana, &rules)
+        else {
+            continue;
         };
-        let mana_top_px = base_top_px;
+        let [width_px, height_px] = size.to_array();
+        let [inset_x, inset_y] = inset.to_array();
+        if let Some(ground) = &inputs.ground.context
+            && [origin.lerp(anchor, rules.sight_aim), anchor]
+                .into_iter()
+                .any(|target| {
+                    let eye = transform.translation();
+                    hidden_by_terrain(eye, target, &ground.terrain, rules.sight_reach)
+                })
+        {
+            continue;
+        }
         let hp_frac = (vitals.life / vitals.max_life).clamp(0.0, 1.0);
         let [r, g, b, a] = rules.hp_colour(hp_frac);
         let hp_tint = crate::menu_composition::colour_u8(r, g, b, a);
@@ -677,6 +791,7 @@ fn project(
         .filter(|id| !visible_ids.contains(id) && objects.executed_unit(*id).is_err())
         .collect();
     for id in stale {
+        state.heights.remove(&id);
         if let Some(bar) = state.bars.remove(&id) {
             commands.entity(bar.outer).despawn();
             commands.entity(bar.mana_outer).despawn();
@@ -712,6 +827,12 @@ mod tests {
             hp_fill_key: "SimpleHpBarConsoleSmall".into(),
             mana_fill_key: "SimpleManaBarConsole".into(),
             mana_colour: [0, 0, 255, 255],
+            hp_above_mana: 0.004,
+            head_clearance: 15.0,
+            tallest: 800.0,
+            unmeasured_height: 400.0,
+            sight_reach: 0.95,
+            sight_aim: 0.5,
         }
     }
 
@@ -825,20 +946,88 @@ mod tests {
         assert_eq!(strip_quotes(r#""unclosed.blp"#), r#""unclosed.blp"#);
     }
 
+    const WINDOW: Vec2 = Vec2::new(1280.0, 960.0);
+
+    fn world() -> Rect {
+        Rect::new(0.0, 32.0, 1280.0, 752.0)
+    }
+
+    fn placed(point: Vec2, has_mana: bool) -> Option<Placement> {
+        place(point, world(), WINDOW, 0.04, has_mana, &sample_rules())
+    }
+
     #[test]
-    fn bar_geometry_maps_ui_units_to_centered_top_down_pixels() {
-        let rules = sample_rules();
-        let (left, top, w, h, ix, iy) = bar_geometry_px(
-            Vec2::new(640.0, 480.0),
-            Vec2::new(1280.0, 960.0),
-            0.04,
-            &rules,
+    fn a_script_that_takes_the_interface_or_control_hides_the_bars() {
+        assert!(!suppressed(&PresentationState::default()));
+        for hide in [
+            |s: &mut PresentationState| s.interface_visible = Some(false),
+            |s: &mut PresentationState| s.ui_enabled = Some(false),
+            |s: &mut PresentationState| s.control_enabled = Some(false),
+        ] {
+            let mut state = PresentationState::default();
+            hide(&mut state);
+            assert!(suppressed(&state));
+        }
+    }
+
+    #[test]
+    fn mana_hangs_from_the_projected_point_with_hp_flush_above_it() {
+        let bars = placed(Vec2::new(640.0, 480.0), true).unwrap();
+        // Sized by the whole window, not by the shorter world view inside it.
+        assert!(bars.size.abs_diff_eq(Vec2::new(64.0, 6.4), 1e-3));
+        assert!(bars.inset.abs_diff_eq(Vec2::splat(1.6), 1e-3));
+        assert!((bars.left - 608.0).abs() < 1e-3);
+        assert_eq!(bars.mana_top, 480.0);
+        assert!((bars.hp_top - 473.6).abs() < 1e-3);
+        assert_eq!(
+            placed(Vec2::new(640.0, 480.0), false).unwrap().hp_top,
+            480.0
         );
-        assert!((w - 64.0).abs() < 1e-4);
-        assert!((h - 6.4).abs() < 1e-4);
-        assert!((ix - 1.6).abs() < 1e-4);
-        assert!((iy - 1.6).abs() < 1e-4);
-        assert!((left - 608.0).abs() < 1e-4);
-        assert!((top - 473.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_wide_window_widens_the_ui_space_instead_of_the_bars() {
+        let scale = |x, y| ui_scale(Vec2::new(x, y));
+        assert!(scale(1280.0, 960.0).abs_diff_eq(Vec2::splat(1600.0), 0.01));
+        assert!(scale(1920.0, 960.0).abs_diff_eq(Vec2::splat(1600.0), 0.01));
+        // Narrower than 4:3 the client squeezes X.
+        assert!(scale(960.0, 960.0).abs_diff_eq(Vec2::new(1200.0, 1600.0), 0.01));
+    }
+
+    #[test]
+    fn bars_stay_inside_the_world_view_and_vanish_outside_it() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
+        let corner = placed(Vec2::new(1.0, 33.0), true).unwrap();
+        near(corner.left, 0.0);
+        near(corner.hp_top, 32.0);
+        let corner = placed(Vec2::new(1279.0, 751.0), true).unwrap();
+        near(corner.left + corner.size.x, 1280.0);
+        near(corner.mana_top + corner.size.y, 752.0);
+        for outside in [
+            Vec2::new(0.0, 480.0),
+            Vec2::new(1280.0, 480.0),
+            Vec2::new(640.0, 32.0),
+            Vec2::new(640.0, 800.0),
+            Vec2::new(f32::NAN, 480.0),
+        ] {
+            assert_eq!(placed(outside, true), None);
+        }
+        // A view smaller than the bar still places it.
+        let tiny = Rect::new(0.0, 0.0, 4.0, 4.0);
+        assert!(place(Vec2::splat(2.0), tiny, WINDOW, 0.04, true, &sample_rules()).is_some());
+    }
+
+    #[test]
+    fn terrain_between_the_camera_and_the_unit_hides_its_bars() {
+        let terrain = crate::campaign_input::tests::terrain();
+        let surface = pcx_tera::world::sample_world_z(&terrain, 40.0, 70.0).unwrap();
+        let ground = Vec3::new(40.0, surface, -70.0);
+        let eye = ground + Vec3::new(-30.0, 200.0, 45.0);
+        let hidden = |target| hidden_by_terrain(eye, target, &terrain, 0.95);
+        assert!(!hidden(ground + Vec3::Y * 50.0));
+        // The ground at the unit's own feet is past the client's reach.
+        assert!(!hidden(ground));
+        assert!(hidden(ground - Vec3::Y * 100.0));
+        assert!(!hidden(eye));
     }
 }

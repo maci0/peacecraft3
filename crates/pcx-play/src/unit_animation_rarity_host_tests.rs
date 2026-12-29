@@ -189,6 +189,47 @@ fn authored_properties_and_override_select_real_track_and_missing_is_empty() {
     assert_eq!(index(&mut h), 0);
 }
 #[test]
+fn a_unit_is_measured_by_its_commonest_standing_animation_with_its_authored_properties() {
+    let top = |z: f32| [0, 0, 0, 0, 0, 0, 0, 0, z.to_bits()];
+    let mut model = crate::unit_animation_rarity::tests::model(&[
+        ("still cinema", 0.),
+        ("still 2", 3.),
+        ("still", 1.),
+        ("still wave", 0.),
+    ]);
+    for (sequence, z) in model.sequences.iter_mut().zip([10., 20., 30., 40.]) {
+        let rarity = sequence.trailing[0];
+        sequence.trailing = top(z);
+        sequence.trailing[0] = rarity;
+    }
+    let rules = crate::unit_animation_rarity::tests::rules();
+    let missing = || Err(pcx_sim::world::FieldProblem::Missing);
+    for (value, stand, z) in [
+        (missing(), "still", Some(10.)),
+        (Ok(FieldValue::Cell("wave".into())), "still", Some(40.)),
+        // Nothing matches, so the first sequence counts.
+        (missing(), "absent", Some(10.)),
+    ] {
+        let mut h = open(value);
+        let unit = id(&h);
+        let definition = &h.vm.host().inner.executed_unit(unit).unwrap().definition;
+        assert_eq!(
+            rules.standing_extent(&model, stand, definition).unwrap(),
+            z.map(|z| [0., 0., z])
+        );
+    }
+    let mut h = open(missing());
+    let unit = id(&h);
+    let host = &h.vm.host().inner;
+    let unit = host.executed_unit(unit).unwrap();
+    assert_eq!(host.unit_standing_extent(unit), Ok(Some([0.; 3])));
+    model.sequences.clear();
+    assert_eq!(
+        rules.standing_extent(&model, "still", &unit.definition),
+        Ok(None)
+    );
+}
+#[test]
 fn malformed_properties_wrong_family_and_retired_targets_preserve_state() {
     let mut h = open(Ok(FieldValue::Override(pcx_objects::Value::Int(9))));
     let u = id(&h);

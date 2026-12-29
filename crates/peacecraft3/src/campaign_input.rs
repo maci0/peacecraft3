@@ -1557,7 +1557,7 @@ pub(crate) fn run_command_button(app: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[cfg(all(feature = "test-fixtures", not(target_arch = "wasm32")))]
@@ -2106,7 +2106,7 @@ mod tests {
         assert!(app.world().resource::<CampaignInput>().command.is_none());
     }
 
-    fn terrain() -> pcx_map::Terrain {
+    pub(crate) fn terrain() -> pcx_map::Terrain {
         let mut bytes = b"W3E!".to_vec();
         bytes.extend(11u32.to_le_bytes());
         bytes.push(b'L');

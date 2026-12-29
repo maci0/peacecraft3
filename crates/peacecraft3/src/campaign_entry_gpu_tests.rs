@@ -1397,6 +1397,68 @@ fn capture(app: &mut App, output: &Path) -> Image {
     image
 }
 
+/// The overhead bars of every unit while Alt is held, then of the unit under the pointer.
+fn capture_overhead_bars(app: &mut App, output: &Path) {
+    let press = |app: &mut App, down: bool| {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        if down {
+            keys.press(KeyCode::AltLeft);
+        } else {
+            keys.release(KeyCode::AltLeft);
+        }
+    };
+    press(app, true);
+    capture(app, &output.join("bars-alt.png"));
+    press(app, false);
+    let (id, at) = app.world_mut().resource_scope(
+        |world, mut session: Mut<MapScriptSession<MapStartupHost>>| {
+            let actors = world.resource::<crate::campaign_actors::UnitActors>();
+            let origins: Vec<_> = {
+                let objects = session.host().unwrap().objects();
+                objects
+                    .executed_units()
+                    .filter(|(id, unit)| unit.shown && !objects.selection().contains(id))
+                    .filter_map(|(id, _)| Some((id, actors.unit_origin(id)?.0)))
+                    .collect()
+            };
+            let (camera, transform) = world
+                .query_filtered::<(&Camera, &GlobalTransform), With<peacecraft3::campaign_camera::CampaignSceneCamera>>()
+                .single(world)
+                .unwrap();
+            let view = camera.logical_viewport_rect().unwrap();
+            origins
+                .into_iter()
+                .filter_map(|(id, origin)| {
+                    Some((id, camera.world_to_viewport(transform, origin).ok()?))
+                })
+                .min_by(|a, b| {
+                    let from = |at: Vec2| at.distance_squared(view.center());
+                    from(a.1).total_cmp(&from(b.1))
+                })
+                .expect("a second campaign unit")
+        },
+    );
+    let point = |app: &mut App, at: Option<Vec2>| {
+        let mut window = app
+            .world_mut()
+            .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>()
+            .single_mut(app.world_mut())
+            .unwrap();
+        window.focused = at.is_some();
+        window.set_cursor_position(at);
+    };
+    point(app, Some(at));
+    capture(app, &output.join("bars-hover.png"));
+    assert_eq!(
+        app.world()
+            .resource::<crate::campaign_cursor::CampaignCursor>()
+            .hovered_unit,
+        Some(id),
+        "the pointer is on the unit at {at}"
+    );
+    point(app, None);
+}
+
 fn color_snapshot(
     app: &mut App,
 ) -> (
@@ -3728,6 +3790,7 @@ fn check_mounted_campaign(hud_only: bool, render_only: bool, cpu_workload: bool)
             .is_some(),
         "terrain source light submission must occur"
     );
+    capture_overhead_bars(&mut app, &output);
     let skill_menu = app
         .world_mut()
         .query::<(Entity, &crate::campaign_command_card::ButtonOrder)>()

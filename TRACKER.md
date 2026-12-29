@@ -1868,14 +1868,15 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       426 to 750 ms before, 18 to 22 ms after. Opening the archives of the new
       selection still happens in the frame. Native only; the browser build is
       not measured.
-- [x] Overhead health and mana bars (2026-12-29): the fill kept its texture's
-      shape and shrank to a strip in the middle of a black bar, and the bar hung
-      at the height of the whole model. Thrall's model is 573 units high only in
-      its `Dissipate` animation, and 231 in `Stand` (shipped bytes). The fill now
-      stretches and the bar sits at the top of `Stand`. Which height the
-      original uses is an unverified inference: the code that places its bar
-      each frame was not found. Seen selected in Prologue02 on a Radeon RX 7900
-      XTX; `Alt`, hover and other units were not looked at.
+- [x] Overhead health and mana bars (2026-12-29, placement 2026-12-30): the
+      fill kept its texture's shape and shrank to a strip in the middle of a black
+      bar. It now stretches. Placement follows the client's code
+      (`docs/re-notes/overhead-bars.md`): the height comes from the unit's
+      standing animation, bars are sized by the window instead of the world view,
+      stay inside that view, and hide behind terrain and while a script holds
+      control. Viewed selected, hovered and under `Alt` in Prologue01, Prologue02
+      and Human01 on a Radeon RX 7900 XTX; not compared with the original. Open:
+      `[` and `]`, the hovered unit's name label, items and destructables.
 - [x] Animation rarity (2026-12-30): `pcx_mdl::Sequence::rarity()` returned the
       bounds radius, so campaign units, portraits and
       `SetUnitAnimationWithRarity` favoured the widest variant. It now reads byte

@@ -18,8 +18,7 @@ and produced byte-identical repeats of the held selected-unit frame. All five
 images were visually reviewed. See [capture provenance](provenance.json) for
 the source revision and PNG hashes.
 
-The gallery has no original-client comparison. The height of the health and mana
-bar above a unit is an inference. Earlier comparisons observed gaps in quest
+The gallery has no original-client comparison. Earlier comparisons observed gaps in quest
 borders, row status, scrollbars, world and minimap rendering, font metrics, and
 cursor edges; this capture did not recheck them. See
 [HUD fidelity notes](../re-notes/gameplay-hud-fidelity.md).

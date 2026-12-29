@@ -485,7 +485,8 @@ fn decode_campaign_list_layout(
 /// Native overhead unit health and mana bar geometry, skin keys and colour
 /// operands decoded from Legacy 1.29.2.9231 (`CPreselectUI`
 /// `0x5fb144..0x5fb33a`, `CStatBar` `0x621a00`, `0x621ae6..0x621b04`, skin key
-/// table `0xe945e0`/`0xe945f4`, `CStatBar::vt[+0x7c]` `0x65cdd0..0x65ce4b`).
+/// table `0xe945e0`/`0xe945f4`, `CStatBar::vt[+0x7c]` `0x65cdd0..0x65ce4b`), and
+/// their placement above a unit (`docs/re-notes/overhead-bars.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthBarRules {
     pub default_width: f32,
@@ -500,9 +501,33 @@ pub struct HealthBarRules {
     pub hp_fill_key: String,
     pub mana_fill_key: String,
     pub mana_colour: [u8; 4],
+    /// How far the top of the HP bar is above the top of the mana bar.
+    pub hp_above_mana: f32,
+    /// World units between the standing model and its bars.
+    pub head_clearance: f32,
+    /// Models taller than this use `unmeasured_height`.
+    pub tallest: f32,
+    pub unmeasured_height: f32,
+    /// Terrain hides the bars when it is hit within this part of the way to the unit.
+    pub sight_reach: f32,
+    /// Part of the bar height at which the first sight line aims.
+    pub sight_aim: f32,
 }
 
 impl HealthBarRules {
+    /// Height of the bars above the unit's position (`0x67ddf0`), from the maximum
+    /// extent of the sequence it stands in. The client compares Y with Z, so a
+    /// building wider than it is tall lifts its bars by its width.
+    pub fn unit_height(&self, maximum_extent: [f32; 3], scale: f32) -> f32 {
+        let [_, y, z] = maximum_extent.map(|v| v * scale);
+        let height = y.max(z);
+        if (0.0..=self.tallest).contains(&height) {
+            height + self.head_clearance
+        } else {
+            self.unmeasured_height
+        }
+    }
+
     /// Exact `CStatBar::vt[+0x7c]` (`0x65cdd0..0x65ce4b`) HP colour ramp
     /// returning `[r, g, b, a]` bytes (clamping `frac` to `0.0..=1.0`).
     pub fn hp_colour(&self, frac: f32) -> [u8; 4] {
@@ -623,10 +648,28 @@ fn decode_health_bar_rules(
         return Err("unsupported mana colour instruction at 0x621afa".into());
     }
     let mana_colour = [mana_ins[5], mana_ins[4], mana_ins[9], mana_a];
-    if [default_width, height, scale_mul, low_divisor, channel_max]
-        .iter()
-        .any(|v| *v <= 0.0)
+    let hp_above_mana = imm_f32(&mut read, 0x5feb70, &[0xc7, 0x44, 0x24, 0x04])?;
+    let tallest = mem_f32(&mut read, 0x67df1b, &[0x0f, 0x2f, 0x0d])?;
+    let head_clearance = mem_f32(&mut read, 0x67df24, &[0xf3, 0x0f, 0x58, 0x0d])?;
+    let unmeasured_height = imm_f32(&mut read, 0x67df36, &[0xc7, 0x83, 0xd8, 0x04, 0, 0])?;
+    let sight_aim = mem_f32(&mut read, 0x5f6297, &[0xf3, 0x0f, 0x59, 0x15])?;
+    let sight_reach = mem_f32(&mut read, 0x5f62e7, &[0xf3, 0x0f, 0x59, 0x05])?;
+    if [
+        default_width,
+        height,
+        scale_mul,
+        low_divisor,
+        channel_max,
+        tallest,
+        unmeasured_height,
+    ]
+    .iter()
+    .any(|v| *v <= 0.0)
         || border_inset < 0.0
+        || hp_above_mana < 0.0
+        || head_clearance < 0.0
+        || !(0.0..=1.0).contains(&sight_aim)
+        || !(0.0..=1.0).contains(&sight_reach)
         || !(0.0..=1.0).contains(&low_threshold)
         || !(low_threshold..=1.0).contains(&high_threshold)
         || !(0.0..=1.0).contains(&mid_offset)
@@ -646,6 +689,12 @@ fn decode_health_bar_rules(
         hp_fill_key,
         mana_fill_key,
         mana_colour,
+        hp_above_mana,
+        head_clearance,
+        tallest,
+        unmeasured_height,
+        sight_reach,
+        sight_aim,
     })
 }
 
@@ -1008,6 +1057,12 @@ mod tests {
         put_mem(&mut map, 0x65cdff, &[0xf3, 0x0f, 0x10, 0x05], 0x6010, 255.0);
         put_mem(&mut map, 0x65ce1c, &[0x0f, 0x2f, 0x05], 0x6014, 0.3);
         put_mem(&mut map, 0x65ce30, &[0xf3, 0x0f, 0x5e, 0x05], 0x6018, 0.8);
+        put_imm(&mut map, 0x5feb70, &[0xc7, 0x44, 0x24, 0x04], 0.005);
+        put_mem(&mut map, 0x67df1b, &[0x0f, 0x2f, 0x0d], 0x601c, 700.0);
+        put_mem(&mut map, 0x67df24, &[0xf3, 0x0f, 0x58, 0x0d], 0x6020, 20.0);
+        put_imm(&mut map, 0x67df36, &[0xc7, 0x83, 0xd8, 0x04, 0, 0], 300.0);
+        put_mem(&mut map, 0x5f6297, &[0xf3, 0x0f, 0x59, 0x15], 0x6024, 0.4);
+        put_mem(&mut map, 0x5f62e7, &[0xf3, 0x0f, 0x59, 0x05], 0x6028, 0.9);
         let mut put_key = |slot: u32, ptr: u32, text: &str| {
             map.insert(slot, ptr.to_le_bytes().to_vec());
             let mut b = text.as_bytes().to_vec();
@@ -1036,6 +1091,16 @@ mod tests {
         assert_eq!(rules.hp_fill_key, "SimpleHpBarConsoleSmall");
         assert_eq!(rules.mana_fill_key, "SimpleManaBarConsole");
         assert_eq!(rules.mana_colour, [0, 0, 255, 255]);
+        assert_eq!(rules.hp_above_mana, 0.005);
+        assert_eq!([rules.sight_aim, rules.sight_reach], [0.4, 0.9]);
+        // The clearance is added after the model's scale.
+        assert_eq!(rules.unit_height([900., 50., 100.], 2.), 220.);
+        // A model wider along Y than it is tall uses that width.
+        assert_eq!(rules.unit_height([0., 150., 100.], 1.), 170.);
+        assert_eq!(rules.unit_height([0., 0., 700.], 1.), 720.);
+        assert_eq!(rules.unit_height([0., 0., 701.], 1.), 300.);
+        assert_eq!(rules.unit_height([0., -5., -1.], 1.), 300.);
+        assert_eq!(rules.unit_height([0.; 3], 1.), 20.);
         assert!(health_bar_rules(&[], origin()).is_err());
     }
     #[test]
@@ -1062,5 +1127,16 @@ mod tests {
         assert_eq!(rules.hp_fill_key, "SimpleHpBarConsoleSmall");
         assert_eq!(rules.mana_fill_key, "SimpleManaBarConsole");
         assert_eq!(rules.mana_colour, [0, 0, 255, 255]);
+        assert_eq!(rules.hp_above_mana, rules.height);
+        assert_eq!(
+            [
+                rules.head_clearance,
+                rules.tallest,
+                rules.unmeasured_height,
+                rules.sight_aim,
+                rules.sight_reach,
+            ],
+            [15., 800., 400., 0.5, 0.95]
+        );
     }
 }

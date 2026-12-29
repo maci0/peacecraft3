@@ -109,7 +109,7 @@ Ctrl+Enter stay unbound. To finish: decode the edit bar's submit handler (vtable
 | M1 | Alt + left click on the world | The select mode's button handler `0x5fd170` (event `0x10064`): left button with Alt held and `0x5ad790` clear posts an event with id `0xa0068` and the click position (`0x4d71a0`), arms a 0.5 s timer (`0x840980`), and returns handled, so the press is not a selection. That the event is the minimap signal is INF from the tooltip. | EX `0x5fd170`; SS `MINIMAPSIGNALTOOLTIP_UBER` |
 | M2 | Alt + left click on the minimap | The tooltip says Alt and left click on the minimap or the game world signals; the minimap's own handler was not read, so that the click does not also move the camera is INF from "perform the same action". | SS |
 | M3 | Ping visual | `UI\Minimap\Minimap-Ping.mdx` with sequences `Birth`, `Stand`, `Death`, `AllyPing Birth`, `AllyPing Stand`, `AllyPing Death`; colours `[PingColor]` in `MiscData.txt` (`PingColor` 255,0,255,0; attack 255,255,0,0; advisor 255,255,255,0; waypoint 255,255,255,255). The tooltip says the signal shows on the allies' minimaps. Whether the local player's own minimap shows it, and what the world shows, is UNK. | SB, SS |
-| M4 | Health bars | `Alt`, `[` (VK `0xDB`) and `]` (VK `0xDD`) are cases of `CSelectMode`'s key handler (`0x5fcc88`, `0x5fd040`); option `healthbars`. The recreation draws no in-world health bars at all, so the modifiers have nothing to change. | EX; audit B18 |
+| M4 | Health bars | `Alt`, `[` (VK `0xDB`) and `]` (VK `0xDD`) are cases of `CSelectMode`'s key handler (`0x5fcc88`, `0x5fd040`); option `healthbars`. The recreation draws the bars and honours `Alt` and the option; `[` and `]` are not reproduced. | EX; audit B18 |
 | M5 | World hover highlight | `CPreselectUI` exists in the RTTI; its drawing and rule were not read. | RTTI |
 | M6 | Formation toggle | `Alt+F` and the orders' formation flag (`0x5fd2f0`). The simulation has no formation movement. | SB, EX |
 
@@ -130,7 +130,8 @@ Ctrl+Enter stay unbound. To finish: decode the edit bar's submit handler (vtable
 - Ping marker (M3) and the signal event's receivers: the MDX model on the minimap, the 0.5 s
   timer's purpose and the ally recipients are unread. The event id `0xa0068`, the timer and
   the `[PingColor]` values are recorded above for that work.
-- Health-bar modifiers (M4): no world health bars exist to modify.
+- Health-bar modifiers (M4): `[` and `]` are not reproduced; `Alt` is. See
+  [overhead bars](overhead-bars.md).
 - Hover highlight (M5) and formation toggle (M6): the rules are unread or have no consumer.
   The Alt+F key presses the formation button, whose option value is stored but changes nothing.
 - Quick save, load, help, options and quit (`Alt-S`, `Alt-L`, `Alt-H`, `Alt-O`, `Alt-Q`): the

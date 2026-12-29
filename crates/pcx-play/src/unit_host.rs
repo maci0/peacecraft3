@@ -1197,6 +1197,14 @@ impl ObjectHost {
         }
     }
 
+    /// Maximum extent, before scaling, of the sequence the client measures `unit` by to
+    /// place its overhead bars. `None` when its model has no sequences.
+    pub fn unit_standing_extent(&self, unit: &ExecutedUnit) -> Result<Option<[f32; 3]>, String> {
+        let animation = unit.animation.as_ref().ok_or("the unit has no model")?;
+        self.animation_rarity_rules()?
+            .standing_extent(&animation.model, "stand", &unit.definition)
+    }
+
     fn set_unit_animation_rarity(&mut self, args: &[Value]) -> Result<Value, Error> {
         let name = "SetUnitAnimationWithRarity";
         let fail = |s| self.inner.error(name, Failure::UnitAnimation(s));
