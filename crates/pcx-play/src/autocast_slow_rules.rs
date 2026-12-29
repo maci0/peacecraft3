@@ -50,6 +50,22 @@ impl Rules {
             ],
         )?;
 
+        let (data_column, empty_data) =
+            Self::decode_ranked_data_column(read, numeric, zero, 0x6ad1e5)?;
+        Ok(Self {
+            class,
+            data_column,
+            empty_data,
+            attack_victim_alliance,
+        })
+    }
+
+    pub(super) fn decode_ranked_data_column(
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+        numeric: u32,
+        zero: u32,
+        loader: u32,
+    ) -> Result<(String, f32), String> {
         let ranked = read(numeric + 0x33, 32, true)?;
         shape(&ranked, 0, &[0x6b, 0xce, 0x70])?;
         shape(&ranked, 20, &[0x8b, 0x49])?;
@@ -61,10 +77,10 @@ impl Rules {
             return Err("Slow ranked numeric fallback differs from its comparison".into());
         }
 
-        let load = read(0x6ad1e5, 43, true)?;
+        let load = read(loader, 43, true)?;
         shape(&load, 0, &[0xff, 0x35])?;
         shape(&load, 40, &[0x89, 0x47, column_offset])?;
-        if call(&load, 0x6ad1e5, 32)? != 0x6b06a0 {
+        if call(&load, loader, 32)? != 0x6b06a0 {
             return Err("Slow ranked column loader differs".into());
         }
         let column = word(&read(word(&load, 2)?, 4, false)?, 0)?;
@@ -93,13 +109,10 @@ impl Rules {
             crate::script_random::real::from_i32(i32::from(init[1] as i8))
                 .map_err(|e| format!("Slow numeric initialization: {e}"))?,
         );
-        Ok(Self {
-            class,
-            data_column: String::from_utf8(column[..5].to_vec())
-                .map_err(|_| "Slow data column encoding")?,
+        Ok((
+            String::from_utf8(column[..5].to_vec()).map_err(|_| "Slow data column encoding")?,
             empty_data,
-            attack_victim_alliance,
-        })
+        ))
     }
 
     fn victim_alliance(
@@ -115,6 +128,13 @@ impl Rules {
             &[0x8b, 0x01, 0xff, 0x90, 0xec, 0, 0, 0, 0x50, 0x8b, 0xcb],
         )?;
         let helper = call(&relation, candidate + 0xf9, 11)?;
+        Self::decode_alliance_kind(read, helper)
+    }
+
+    pub(super) fn decode_alliance_kind(
+        read: &mut impl FnMut(u32, usize, bool) -> Result<Vec<u8>, String>,
+        helper: u32,
+    ) -> Result<i32, String> {
         let owner = read(helper, 25, true)?;
         shape(&owner, 3, &[0xff, 0x75, 0x08, 0xff, 0xb1, 0x60, 0x01, 0, 0])?;
         let mask = call(&owner, helper, 18)?;

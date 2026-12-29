@@ -134,7 +134,7 @@ impl ObjectHost {
         Ok(Some(crate::autocast_rules::Outcome::Retry))
     }
 
-    fn slow_attack_victim_response(
+    pub(crate) fn slow_attack_victim_response(
         &self,
         caster: HandleId,
         victim: HandleId,
