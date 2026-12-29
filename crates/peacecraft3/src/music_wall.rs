@@ -5,7 +5,13 @@ pub(super) struct Sample {
     pub origin: &'static str,
 }
 
-#[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
+#[cfg(any(
+    test,
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )
+))]
 fn boot_word(seconds: u64, nanoseconds: u32) -> Result<u32, String> {
     if nanoseconds >= 1_000_000_000 {
         return Err("audio wall returned invalid nanoseconds".into());
@@ -14,7 +20,10 @@ fn boot_word(seconds: u64, nanoseconds: u32) -> Result<u32, String> {
     Ok(milliseconds as u32)
 }
 
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
 #[allow(unsafe_code)] // Scoped platform clock ABI; the call and layout contracts are documented below.
 pub(super) fn sample() -> Result<Sample, String> {
     use std::os::raw::{c_int, c_long};
@@ -26,15 +35,16 @@ pub(super) fn sample() -> Result<Sample, String> {
     unsafe extern "C" {
         fn clock_gettime(clock: c_int, result: *mut Timespec) -> c_int;
     }
-    // Linux's CLOCK_BOOTTIME ABI includes suspension in boot-relative time.
-    const CLOCK_BOOTTIME: c_int = 7;
+    // Boot-relative time that includes suspension: Linux's CLOCK_BOOTTIME, and
+    // Darwin's CLOCK_MONOTONIC_RAW, which reads mach_continuous_time.
+    const BOOT_CLOCK: c_int = if cfg!(target_os = "macos") { 4 } else { 7 };
     let mut time = Timespec {
         seconds: 0,
         nanoseconds: 0,
     };
-    // SAFETY: on this 64-bit Linux ABI Timespec matches struct timespec;
+    // SAFETY: on these 64-bit Linux and Darwin ABIs Timespec matches struct timespec;
     // clock_gettime writes only the supplied live object and retains no pointer.
-    if unsafe { clock_gettime(CLOCK_BOOTTIME, &mut time) } != 0 {
+    if unsafe { clock_gettime(BOOT_CLOCK, &mut time) } != 0 {
         return Err(format!(
             "audio boot clock: {}",
             std::io::Error::last_os_error()
@@ -85,7 +95,10 @@ pub(super) fn sample() -> Result<Sample, String> {
 #[cfg(not(any(
     target_arch = "wasm32",
     target_os = "windows",
-    all(target_os = "linux", target_pointer_width = "64")
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )
 )))]
 pub(super) fn sample() -> Result<Sample, String> {
     Err("audio boot-relative clock is unsupported on this platform".into())
@@ -109,10 +122,13 @@ mod tests {
         let supported = cfg!(any(
             target_arch = "wasm32",
             target_os = "windows",
-            all(target_os = "linux", target_pointer_width = "64")
+            all(
+                any(target_os = "linux", target_os = "macos"),
+                target_pointer_width = "64"
+            )
         ));
         if !supported {
-            // No boot-relative clock here (macOS): refused, never faked.
+            // No known boot-relative clock here: refused, never faked.
             assert!(sample().is_err());
             return;
         }
