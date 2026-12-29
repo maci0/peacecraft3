@@ -62,6 +62,10 @@ struct Actor {
     particle_orders: Option<crate::menu_particle_order::SourceOrderView>,
     particle_clock: std::time::Duration,
     particle_started: f64,
+    /// Reported PRE2 batch that could not be admitted. The actor keeps its
+    /// geometry and draws no particles, matching the menu particle policy of
+    /// disabling the whole batch while preserving geometry.
+    particle_gap: Option<String>,
     /// Inputs of the last full update, when it was cacheable.
     update_key: Option<UpdateKey>,
     key_scratch: UpdateKey,
@@ -1216,7 +1220,8 @@ impl Actor {
             expand_layers(&mut model, &mut runtime, available_vertices)?;
         let mut textures = Vec::new();
         let mut remaining = available_images;
-        let mut required: BTreeSet<_> = runtime
+        let mut particle_gap: Option<String> = None;
+        let geometry_ids: BTreeSet<_> = runtime
             .geosets
             .iter()
             .filter_map(|geoset| {
@@ -1234,13 +1239,27 @@ impl Actor {
                 )
             })
             .collect();
+        let mut required = geometry_ids.clone();
         if particle_parameters.is_some() {
-            for emitter in mdl.particles2(bytes).map_err(|e| e.to_string())? {
-                required.insert(emitter.properties().texture_id);
+            match mdl.particles2(bytes) {
+                Ok(emitters) => {
+                    for emitter in emitters {
+                        required.insert(emitter.properties().texture_id);
+                    }
+                }
+                Err(error) => {
+                    particle_gap = Some(format!("{}: PRE2: {error}", source.member));
+                }
             }
         }
         for (index, texture) in runtime.textures.iter_mut().enumerate() {
             if !required.contains(&(index as u32)) {
+                continue;
+            }
+            // A texture referenced only by PRE2 emitters disables the particle
+            // batch when it cannot be resolved; geometry textures still refuse.
+            let particle_only = !geometry_ids.contains(&(index as u32));
+            if particle_only && particle_gap.is_some() {
                 continue;
             }
             if let Visual::Destructable(instance) = visual
@@ -1249,21 +1268,36 @@ impl Actor {
             {
                 texture.path.clone_from(path);
             }
-            if texture.path.is_empty() {
-                texture.path =
-                    empty_slot_path(visual, texture.slot, reader.paths(), palette, color)?;
+            let loaded = (|| -> Result<_, String> {
+                if texture.path.is_empty() {
+                    texture.path =
+                        empty_slot_path(visual, texture.slot, reader.paths(), palette, color)?;
+                }
+                let decoded = assets.textures.get_or_decode(&texture.path, || {
+                    let raw = reader
+                        .resolve_bounded(&texture.path, 16 << 20)
+                        .map_err(|e| e.to_string())?;
+                    pcx_gfx::load_mipmapped_image_bounded(&raw.bytes, &texture.path, remaining)
+                        .map_err(|e| e.to_string())
+                })?;
+                let left = remaining
+                    .checked_sub(decoded.rgba_bytes().ok_or("invalid unit image mip chain")?)
+                    .ok_or("actor image budget exceeded")?;
+                Ok((decoded, left))
+            })();
+            match loaded {
+                Ok((decoded, left)) => {
+                    remaining = left;
+                    textures.push(decoded);
+                }
+                Err(error) if particle_only => {
+                    particle_gap = Some(format!(
+                        "{}: PRE2 texture {}: {error}",
+                        source.member, texture.path
+                    ));
+                }
+                Err(error) => return Err(error),
             }
-            let decoded = assets.textures.get_or_decode(&texture.path, || {
-                let raw = reader
-                    .resolve_bounded(&texture.path, 16 << 20)
-                    .map_err(|e| e.to_string())?;
-                pcx_gfx::load_mipmapped_image_bounded(&raw.bytes, &texture.path, remaining)
-                    .map_err(|e| e.to_string())
-            })?;
-            remaining = remaining
-                .checked_sub(decoded.rgba_bytes().ok_or("invalid unit image mip chain")?)
-                .ok_or("actor image budget exceeded")?;
-            textures.push(decoded);
         }
         let sample = animation
             .sample(now)?
@@ -1283,37 +1317,41 @@ impl Actor {
             &source.member,
         )
         .map_err(|e| e.to_string())?;
-        let particle_prepared = if let Some(parameters) = particle_parameters {
-            let clip = animation.sequence.map(|i| {
-                let sequence = &animation.model.sequences[i];
-                (
-                    pcx_gfx::mdx_particles::Clip {
-                        interval: [sequence.interval_start, sequence.interval_end],
-                        looping: !sequence.non_looping,
-                    },
-                    None,
-                )
-            });
-            match model_scene::particles::prepare(
-                &source.member,
-                &mdl,
-                bytes,
-                &runtime,
-                &textures,
-                clip,
-                Some(parameters),
-            )
-            .map_err(|e| e.to_string())?
-            {
-                model_scene::particles::Admission::Absent => None,
-                model_scene::particles::Admission::Ready(prepared) => Some(prepared),
-                model_scene::particles::Admission::Unsupported(error) => {
-                    return Err(format!("{}: PRE2: {error}", source.member));
+        let particle_prepared =
+            if let Some(parameters) = particle_parameters.filter(|_| particle_gap.is_none()) {
+                let clip = animation.sequence.map(|i| {
+                    let sequence = &animation.model.sequences[i];
+                    (
+                        pcx_gfx::mdx_particles::Clip {
+                            interval: [sequence.interval_start, sequence.interval_end],
+                            looping: !sequence.non_looping,
+                        },
+                        None,
+                    )
+                });
+                match model_scene::particles::prepare(
+                    &source.member,
+                    &mdl,
+                    bytes,
+                    &runtime,
+                    &textures,
+                    clip,
+                    Some(parameters),
+                ) {
+                    Ok(model_scene::particles::Admission::Absent) => None,
+                    Ok(model_scene::particles::Admission::Ready(prepared)) => Some(prepared),
+                    Ok(model_scene::particles::Admission::Unsupported(error)) => {
+                        particle_gap = Some(format!("{}: PRE2: {error}", source.member));
+                        None
+                    }
+                    Err(error) => {
+                        particle_gap = Some(format!("{}: PRE2: {error}", source.member));
+                        None
+                    }
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let (scale, height, tint) = visual.properties(channel_scale)?;
         if !scale.is_finite() || scale <= 0.0 {
             return Err("nonpositive actor model scale".into());
@@ -1444,6 +1482,7 @@ impl Actor {
                 particle_orders,
                 particle_clock,
                 particle_started: animation.started,
+                particle_gap,
                 update_key: None,
                 key_scratch: UpdateKey::default(),
                 face_trig: None,
@@ -1830,7 +1869,7 @@ impl Actor {
         };
         let delta = target
             .checked_sub(self.particle_clock)
-            .ok_or("doodad particle clock moved backward")?;
+            .ok_or("actor particle clock moved backward")?;
         for (entity, shown) in particles
             .advance(
                 delta,
@@ -1879,7 +1918,7 @@ impl Actor {
             let sequence = animation
                 .sequence
                 .and_then(|i| animation.model.sequences.get(i))
-                .ok_or("doodad particles need a selected clip")?;
+                .ok_or("actor particles need a selected clip")?;
             let model = pcx_mdl::Mdlx::parse(&animation.model.bytes).map_err(|e| e.to_string())?;
             let changed = self
                 .particles
@@ -1926,6 +1965,14 @@ fn advance_doodad_particles(
     else {
         return;
     };
+    advance_unit_and_item_particles(
+        &mut state,
+        &mut assets,
+        &mut queries,
+        objects,
+        now,
+        &parameters,
+    );
     destructables::advance_particles(&mut state, &mut assets, &mut queries, now, &parameters);
     doodads::advance_particles(
         &mut state,
@@ -1935,6 +1982,59 @@ fn advance_doodad_particles(
         now,
         &parameters,
     );
+}
+
+/// Advance PRE2 emitters on unit and ground-item actors after their deferred
+/// particle entities have been published, mirroring doodads/destructables.
+fn advance_unit_and_item_particles(
+    state: &mut UnitActors,
+    assets: &mut DrawAssets,
+    queries: &mut ActorQueries,
+    objects: &pcx_play::playercolor_host::ObjectHost,
+    now: f64,
+    parameters: &pcx_play::menu_lighting::Parameters,
+) {
+    let Ok((_, camera, ..)) = queries.scene.single() else {
+        return;
+    };
+    let camera_rotation = camera.rotation;
+    for (id, unit) in objects.executed_units() {
+        let Some(animation) = unit.animation.as_ref() else {
+            continue;
+        };
+        let Some(actor) = state.actors.get_mut(&id) else {
+            continue;
+        };
+        let local =
+            Transform::from_rotation(actor.world_transform.rotation.inverse() * camera_rotation);
+        if let Err(error) = actor.advance_particles(
+            animation,
+            now,
+            &local,
+            assets,
+            &mut queries.visibility,
+            parameters,
+        ) {
+            state.last_error = Some(format!("unit {id:?}: {error}"));
+        }
+    }
+    for (id, animation) in &state.item_animations {
+        let Some(actor) = state.actors.get_mut(id) else {
+            continue;
+        };
+        let local =
+            Transform::from_rotation(actor.world_transform.rotation.inverse() * camera_rotation);
+        if let Err(error) = actor.advance_particles(
+            animation,
+            now,
+            &local,
+            assets,
+            &mut queries.visibility,
+            parameters,
+        ) {
+            state.last_error = Some(format!("item {id:?}: {error}"));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2212,13 +2312,16 @@ fn project(
                     now,
                     channel_scale,
                     cutout,
-                    particle_parameters: None,
+                    particle_parameters: Some(&*parameters),
                     available_images: (512usize << 20).saturating_sub(state.image_bytes),
                     available_vertices: 2_000_000usize.saturating_sub(state.vertices),
                 },
             );
             match result {
                 Ok((actor, bytes, vertices)) => {
+                    if let Some(gap) = &actor.particle_gap {
+                        state.last_error = Some(format!("unit {id:?}: {gap}"));
+                    }
                     state.image_bytes += bytes;
                     state.vertices += vertices;
                     state.actors.insert(id, actor);
