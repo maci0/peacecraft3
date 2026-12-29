@@ -4814,7 +4814,7 @@ fn do_stage(l: &mut Launcher) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -4950,7 +4950,7 @@ mod tests {
 
     /// The smallest archive that opens: a header and one empty hash slot.
     #[cfg(not(target_arch = "wasm32"))]
-    fn empty_archive() -> Vec<u8> {
+    pub(crate) fn empty_archive() -> Vec<u8> {
         let mut raw = b"MPQ\x1a".to_vec();
         raw.extend(32u32.to_le_bytes()); // header size
         raw.extend(48u32.to_le_bytes()); // archive size

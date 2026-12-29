@@ -329,6 +329,9 @@ fn discover_maps(
         if state.discovered_for.take().is_some() || state.discovery.take().is_some() {
             state.selected = None;
         }
+        if chapters.is_reading() {
+            return;
+        }
         let message = chapters
             .error
             .clone()

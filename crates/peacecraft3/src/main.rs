@@ -8,6 +8,8 @@ use peacecraft3::browser_read;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod import_assets;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod background;
 mod button_actions;
 mod campaign_ack;
 mod campaign_actors;

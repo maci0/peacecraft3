@@ -24,21 +24,23 @@ pub(crate) struct SourceFrame {
     pub revision: u64,
     pub bundle: Arc<ClientSources>,
     pub edition: i32,
+    /// Rules already read from `bundle`; `None` reads them on observation.
+    pub rules: Option<MusicRules>,
 }
 
-struct Policy {
-    frame: SourceFrame,
+/// Music rules of one pinned client and its backend module.
+#[derive(Clone)]
+pub(crate) struct MusicRules {
     rules: Arc<RegularMusicRules>,
     volume: Arc<RegularMusicVolumeRules>,
     loops: MusicLoopRules,
 }
 
-impl Policy {
-    fn read(frame: SourceFrame) -> Result<Self, String> {
-        let (origin, main) = frame.bundle.main();
-        let module = frame
-            .bundle
-            .module(frame.bundle.demand(), 4 << 20)?
+impl MusicRules {
+    pub(crate) fn read(bundle: &ClientSources) -> Result<Self, String> {
+        let (origin, main) = bundle.main();
+        let module = bundle
+            .module(bundle.demand(), 4 << 20)?
             .ok_or("music backend module is absent")?;
         let rules = Arc::new(RegularMusicRules::read(main, origin.clone())?);
         let volume = Arc::new(RegularMusicVolumeRules::read(
@@ -48,11 +50,114 @@ impl Policy {
         )?);
         let loops = MusicLoopRules::read(main, &module.bytes)?;
         Ok(Self {
-            frame,
             rules,
             volume,
             loops,
         })
+    }
+
+    /// The menu voice `controller` selects from `skin`, as `(controller, path, looping, position)`.
+    fn menu_voice(
+        &self,
+        mut controller: RegularMusicController,
+        edition: i32,
+        skin: &crate::menu_skin::SkinTable,
+    ) -> Result<(RegularMusicController, String, bool, u32), String> {
+        let (name, mode, index, position, fade) = self.rules.menu_start();
+        let key = self.rules.edition_key(name, edition)?;
+        let text = skin
+            .unique_file(&key)
+            .map_err(|error| error.to_string())?
+            .file;
+        let tracks = self.rules.tracks(&text)?;
+        if position != 0 || fade != 0 || mode != self.rules.ordinary_mode() {
+            return Err("menu music requires an unsupported offset, fade or numeric mode".into());
+        }
+        let looping = self.loops.builtin_looping(
+            mode,
+            tracks.len(),
+            pcx_play::playercolor_host::MusicBackendMode::Builtin,
+        )?;
+        controller.apply(
+            Operation::Select {
+                name: name.into(),
+                index,
+            },
+            None,
+            0,
+            &mut 1024,
+        )?;
+        controller.apply(Operation::StartSelected, Some(tracks), 0, &mut 1024)?;
+        let voice = controller
+            .regular()
+            .ok_or("menu controller produced no voice")?;
+        if voice.looping != looping {
+            return Err("menu loop policies disagree".into());
+        }
+        let path = voice.path.clone();
+        Ok((controller, path, looping, position))
+    }
+
+    /// Check the menu track ahead of [`Epoch::menu_choice`]. A list with several
+    /// tracks draws its own at publication, so this may be another one.
+    pub(crate) fn menu_track(
+        &self,
+        edition: i32,
+        skin: &crate::menu_skin::SkinTable,
+        read: &TrackReader<'_>,
+    ) -> Result<CheckedTrack, String> {
+        let controller = RegularMusicController::new(Arc::clone(&self.rules), 0);
+        let (_, path, looping, position) = self.menu_voice(controller, edition, skin)?;
+        CheckedTrack::read(path, looping, position, read)
+    }
+}
+
+/// A menu track whose every packet decodes and whose start is seekable.
+#[derive(Clone)]
+pub(crate) struct CheckedTrack {
+    path: String,
+    looping: bool,
+    position: u32,
+    source: AudioSource,
+    origin: pcx_play::scripts::AssetIdentity,
+}
+
+impl CheckedTrack {
+    fn read(
+        path: String,
+        looping: bool,
+        position: u32,
+        read: &TrackReader<'_>,
+    ) -> Result<Self, String> {
+        let (bytes, origin) = read(&path, 64 << 20)?;
+        let source = crate::regular_music_playback::checked_source(&path, bytes, &origin)?;
+        if looping {
+            crate::regular_music_playback::loop_seekable(&source, position)?;
+        } else {
+            crate::regular_music_playback::seekable(&source, position)?;
+        }
+        Ok(Self {
+            path,
+            looping,
+            position,
+            source,
+            origin,
+        })
+    }
+}
+
+struct Policy {
+    frame: SourceFrame,
+    music: MusicRules,
+}
+
+impl Policy {
+    fn read(frame: SourceFrame) -> Result<Self, String> {
+        let music = match &frame.rules {
+            Some(rules) => rules.clone(),
+            None => MusicRules::read(&frame.bundle)?,
+        };
+        Ok(Self { frame, music })
     }
 }
 
@@ -101,11 +206,14 @@ impl Epoch {
             Err(error) => return self.unavailable(world, error),
         };
         let controller = match self.playback.as_ref() {
-            Some(playback) => match playback.controller.next_epoch(Arc::clone(&policy.rules)) {
+            Some(playback) => match playback
+                .controller
+                .next_epoch(Arc::clone(&policy.music.rules))
+            {
                 Ok(controller) => controller,
                 Err(error) => return self.unavailable(world, error),
             },
-            None => RegularMusicController::new(Arc::clone(&policy.rules), wall.milliseconds),
+            None => RegularMusicController::new(Arc::clone(&policy.music.rules), wall.milliseconds),
         };
         // Publication revision changes retire voices even when content is identical.
         if let Some(playback) = &mut self.playback {
@@ -149,12 +257,13 @@ impl Epoch {
 
     pub fn rules_for(&self, bundle: &Arc<ClientSources>) -> Option<Arc<RegularMusicRules>> {
         let policy = self.policy.as_ref()?;
-        Arc::ptr_eq(&policy.frame.bundle, bundle).then(|| Arc::clone(&policy.rules))
+        Arc::ptr_eq(&policy.frame.bundle, bundle).then(|| Arc::clone(&policy.music.rules))
     }
 
     pub fn menu_choice(
         &mut self,
         skin: &crate::menu_skin::SkinTable,
+        checked: Option<&CheckedTrack>,
         read: &TrackReader<'_>,
         publish: impl FnOnce(
             String,
@@ -170,47 +279,26 @@ impl Epoch {
             .policy
             .as_ref()
             .ok_or("menu music source is not qualified")?;
-        let (name, mode, index, position, fade) = policy.rules.menu_start();
-        let key = policy.rules.edition_key(name, policy.frame.edition)?;
-        let text = skin
-            .unique_file(&key)
-            .map_err(|error| error.to_string())?
-            .file;
-        let tracks = policy.rules.tracks(&text)?;
-        if position != 0 || fade != 0 || mode != policy.rules.ordinary_mode() {
-            return Err("menu music requires an unsupported offset, fade or numeric mode".into());
-        }
-        let looping = policy.loops.builtin_looping(
-            mode,
-            tracks.len(),
-            pcx_play::playercolor_host::MusicBackendMode::Builtin,
-        )?;
         let playback = self.playback.as_ref().ok_or("menu audio epoch is absent")?;
-        let mut controller = playback.controller.next_epoch(Arc::clone(&policy.rules))?;
-        controller.apply(
-            Operation::Select {
-                name: name.into(),
-                index,
-            },
-            None,
-            0,
-            &mut 1024,
-        )?;
-        controller.apply(Operation::StartSelected, Some(tracks), 0, &mut 1024)?;
-        let voice = controller
-            .regular()
-            .ok_or("menu controller produced no voice")?;
-        if voice.looping != looping {
-            return Err("menu loop policies disagree".into());
-        }
-        let path = voice.path.clone();
-        let (bytes, origin) = read(&path, 64 << 20)?;
-        let source = crate::regular_music_playback::checked_source(&path, bytes, &origin)?;
-        if looping {
-            crate::regular_music_playback::loop_seekable(&source, position)?;
-        } else {
-            crate::regular_music_playback::seekable(&source, position)?;
-        }
+        let controller = playback
+            .controller
+            .next_epoch(Arc::clone(&policy.music.rules))?;
+        let (controller, path, looping, position) =
+            policy
+                .music
+                .menu_voice(controller, policy.frame.edition, skin)?;
+        let track = match checked.filter(|track| {
+            track.path == path && track.looping == looping && track.position == position
+        }) {
+            Some(track) => track.clone(),
+            None => CheckedTrack::read(path, looping, position, read)?,
+        };
+        let CheckedTrack {
+            path,
+            source,
+            origin,
+            ..
+        } = track;
         let entity = publish(path, source.clone(), origin.clone(), looping)?;
         self.playback.as_mut().unwrap().controller.random = controller.random.clone();
         self.menu = Some(Playback::menu(
@@ -269,15 +357,18 @@ impl Epoch {
         if effects.is_empty() && work == 4096 {
             return Ok(());
         }
-        let reader = world
-            .resource::<crate::native_campaign::Chapters>()
+        let chapters = world.resource::<crate::native_campaign::Chapters>();
+        if chapters.is_reading() {
+            return Ok(());
+        }
+        let reader = chapters
             .audio_sources(world.resource::<crate::launch_gui::Launcher>())
             .ok_or("menu music source publication is absent")??
             .1;
         let gain = crate::menu_audio::RegularMusicGain {
             request: pcx_play::playercolor_host::RegularMusicVolumeRequest {
-                rules: Arc::clone(&policy.volume),
-                level: policy.volume.initial_level(),
+                rules: Arc::clone(&policy.music.volume),
+                level: policy.music.volume.initial_level(),
                 revision: 0,
             },
             group: 1.0,
@@ -289,7 +380,7 @@ impl Epoch {
             None,
             Inputs {
                 gain: &gain,
-                loops: Some(&policy.loops),
+                loops: Some(&policy.music.loops),
                 user,
                 read: &|path, limit| {
                     let asset = reader
@@ -408,7 +499,7 @@ impl Epoch {
                     .ok_or("music source epoch is unavailable")?;
                 if !objects
                     .regular_music_rules()
-                    .is_some_and(|rules| Arc::ptr_eq(rules, &policy.rules))
+                    .is_some_and(|rules| Arc::ptr_eq(rules, &policy.music.rules))
                 {
                     return Err("music producer belongs to a retired audio epoch".into());
                 }
@@ -432,8 +523,8 @@ impl Epoch {
             .policy
             .as_ref()
             .ok_or("music source epoch is unavailable")?;
-        if gain.request.rules.image_sha256 != policy.volume.image_sha256
-            || gain.request.rules.backend_sha256 != policy.volume.backend_sha256
+        if gain.request.rules.image_sha256 != policy.music.volume.image_sha256
+            || gain.request.rules.backend_sha256 != policy.music.volume.backend_sha256
         {
             return Err("music source/backend policies disagree".into());
         }
@@ -495,7 +586,7 @@ impl Epoch {
         let (effects, sequence) = if let Some((role, serial)) = finished {
             let resolved = next
                 .selection_name()
-                .map(|name| bank.regular_playlist(&policy.rules, policy.frame.edition, name))
+                .map(|name| bank.regular_playlist(&policy.music.rules, policy.frame.edition, name))
                 .transpose()?;
             (next.finished(role, serial, now, &mut work, resolved)?, None)
         } else {
@@ -512,7 +603,9 @@ impl Epoch {
                     _ => None,
                 };
                 let resolved = name
-                    .map(|name| bank.regular_playlist(&policy.rules, policy.frame.edition, name))
+                    .map(|name| {
+                        bank.regular_playlist(&policy.music.rules, policy.frame.edition, name)
+                    })
                     .transpose()?;
                 (
                     next.apply(command.operation, resolved, now, &mut work)?,
@@ -524,7 +617,9 @@ impl Epoch {
             {
                 let resolved = next
                     .selection_name()
-                    .map(|name| bank.regular_playlist(&policy.rules, policy.frame.edition, name))
+                    .map(|name| {
+                        bank.regular_playlist(&policy.music.rules, policy.frame.edition, name)
+                    })
                     .transpose()?;
                 (
                     next.apply(Operation::StartSelected, resolved, now, &mut work)?,
@@ -541,7 +636,7 @@ impl Epoch {
             sequence,
             Inputs {
                 gain: &gain,
-                loops: Some(&policy.loops),
+                loops: Some(&policy.music.loops),
                 user,
                 read: &|path, limit| bank.music_source(path, limit, policy.frame.edition),
             },
@@ -604,12 +699,14 @@ pub(crate) fn install(app: &mut App) {
         );
 }
 
-fn observe_sources(world: &mut World) {
+pub(crate) fn observe_sources(world: &mut World) {
     let Some(launcher) = world.get_resource::<crate::launch_gui::Launcher>() else {
         return;
     };
-    let frame = world
-        .get_resource::<crate::native_campaign::Chapters>()
+    let chapters = world.get_resource::<crate::native_campaign::Chapters>();
+    // The current music plays on until the newly selected edition's sources arrive.
+    let reading = chapters.is_some_and(|chapters| chapters.is_reading());
+    let frame = chapters
         .and_then(|chapters| chapters.audio_sources(launcher))
         .map(|result| result.map(|(frame, _)| frame));
     let wall = match crate::music_wall::sample() {
@@ -622,7 +719,8 @@ fn observe_sources(world: &mut World) {
         }
     };
     world.resource_scope(|world, mut epoch: Mut<Epoch>| {
-        if let Err(error) = epoch.observe(world, frame, wall)
+        if !reading
+            && let Err(error) = epoch.observe(world, frame, wall)
             && let Some(mut audio) = world.get_resource_mut::<campaign_audio::CampaignAudio>()
         {
             audio.report(error);

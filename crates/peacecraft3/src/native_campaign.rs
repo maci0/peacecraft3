@@ -14,6 +14,7 @@
 //! FDF declares no button anchors for those lists, so item geometry comes from
 //! the authored `CampaignButtonTemplate` and placement inside the hosted frames
 //! is a labelled recreation choice (see `docs/re-notes/menu-entry.md`).
+use crate::background::Job;
 use crate::launch::{Addon, AssetMode, Behaviour, GameMode};
 use bevy::picking::hover::Hovered;
 use bevy::{prelude::*, ui::InteractionDisabled, ui_widgets::Button};
@@ -95,11 +96,37 @@ pub(crate) struct Chapters {
     revision: u64,
     audio_revision: u64,
     audio_reader: Option<Arc<pcx_assets::Resolver>>,
+    /// Menu audio read together with this index; absent when the index was read in the frame.
+    menu_audio: Option<Arc<crate::menu_audio::Prepared>>,
+    /// The index of a newly selected install or edition, still being read.
+    reading: Option<Job<(PathBuf, GameMode), Result<Chapters, String>>>,
     /// The loading screen of the mission just launched, handed to [`begin_loading`].
     loading: Option<peacecraft3::campaign_loading::LoadingRequest>,
 }
 
 impl Chapters {
+    /// The selection changed and its index has not arrived. Nothing is known to
+    /// be missing yet, so callers wait instead of reporting an absent source.
+    pub(crate) fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// Menu audio read with the index [`Self::audio_sources`] reports.
+    pub(crate) fn menu_audio(&self) -> Option<&crate::menu_audio::Prepared> {
+        self.menu_audio.as_deref()
+    }
+
+    /// Drop everything read from the previous selection.
+    fn clear(&mut self) {
+        self.key = None;
+        self.recipe = None;
+        self.audio_reader = None;
+        self.menu_audio = None;
+        self.campaigns.clear();
+        self.entries.clear();
+        self.error = None;
+    }
+
     pub(crate) fn audio_sources(
         &self,
         launcher: &crate::launch_gui::Launcher,
@@ -134,6 +161,7 @@ impl Chapters {
                     revision: self.audio_revision,
                     bundle,
                     edition: recipe.edition(),
+                    rules: self.menu_audio().and_then(|audio| audio.rules()),
                 },
                 reader,
             ))
@@ -364,14 +392,35 @@ fn read_campaigns(dir: &Path, mode: &GameMode) -> Result<Chapters, String> {
     })
 }
 
-fn refresh(launcher: Res<crate::launch_gui::Launcher>, mut chapters: ResMut<Chapters>) {
+/// The index together with the menu audio its edition publishes.
+fn read_edition(dir: &Path, mode: &GameMode, has_preferences: bool) -> Result<Chapters, String> {
+    let mut chapters = read_campaigns(dir, mode)?;
+    if let (Some(recipe), Some(reader)) = (&chapters.recipe, &chapters.audio_reader)
+        && let Some(bundle) = recipe.client_sources()
+    {
+        chapters.menu_audio = Some(Arc::new(crate::menu_audio::Prepared::read(
+            dir,
+            mode.addon == Addon::Tft,
+            has_preferences,
+            &bundle,
+            recipe.edition(),
+            reader,
+        )));
+    }
+    Ok(chapters)
+}
+
+/// Follow the selected install and edition. The first index is read here, before
+/// anything is on screen; reading a later one takes many frames, so it runs beside
+/// them and the old index is dropped at once.
+fn refresh(
+    launcher: Res<crate::launch_gui::Launcher>,
+    settings: Option<Res<crate::menu_settings::Backend>>,
+    mut chapters: ResMut<Chapters>,
+) {
     let Some(dir) = crate::launch_gui::selected_install(&launcher) else {
-        chapters.key = None;
-        chapters.recipe = None;
-        chapters.audio_reader = None;
-        chapters.campaigns.clear();
-        chapters.entries.clear();
-        chapters.error = None;
+        chapters.clear();
+        chapters.reading = None;
         return;
     };
     let key = (dir, launcher.mode());
@@ -379,25 +428,45 @@ fn refresh(launcher: Res<crate::launch_gui::Launcher>, mut chapters: ResMut<Chap
         return;
     }
     let Some(revision) = chapters.audio_revision.checked_add(1) else {
-        chapters.recipe = None;
-        chapters.audio_reader = None;
+        chapters.clear();
         chapters.error = Some("menu audio source publication counter exhausted".into());
         return;
     };
+    let read = if chapters.key.is_none() && chapters.reading.is_none() {
+        read_campaigns(&key.0, &key.1)
+    } else if chapters
+        .reading
+        .as_ref()
+        .is_some_and(|job| job.is_for(&key))
+    {
+        // Waiting is not a change: `populate` rebuilds its rows on one.
+        let waiting = chapters.bypass_change_detection();
+        let Some(read) = waiting.reading.as_mut().and_then(Job::finished) else {
+            return;
+        };
+        read
+    } else {
+        let has_preferences = settings.is_some_and(|settings| settings.has_preferences());
+        let (dir, mode) = key.clone();
+        chapters.clear();
+        chapters.reading = Some(Job::start(key, move || {
+            read_edition(&dir, &mode, has_preferences)
+        }));
+        return;
+    };
+    chapters.reading = None;
     chapters.audio_revision = revision;
-    match read_campaigns(&key.0, &key.1) {
+    match read {
         Ok(index) => {
             chapters.recipe = index.recipe;
             chapters.audio_reader = index.audio_reader;
+            chapters.menu_audio = index.menu_audio;
             chapters.campaigns = index.campaigns;
             chapters.entries = index.entries;
             chapters.error = None;
         }
         Err(error) => {
-            chapters.recipe = None;
-            chapters.audio_reader = None;
-            chapters.campaigns.clear();
-            chapters.entries.clear();
+            chapters.clear();
             chapters.error = Some(error);
         }
     }
@@ -3198,6 +3267,146 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert!(error.starts_with("synthetic.txt: campaign One:"), "{error}");
+    }
+
+    /// Two editions whose archives open and hold nothing, so every index read fails.
+    fn empty_editions(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("pc3-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for archive in ["War3.mpq", "War3x.mpq"] {
+            std::fs::write(
+                root.join(archive),
+                crate::launch_gui::tests::empty_archive(),
+            )
+            .unwrap();
+        }
+        root
+    }
+
+    fn finish_reading(world: &mut World) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while world.resource::<Chapters>().is_reading() {
+            assert!(std::time::Instant::now() < deadline, "index never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            world.run_system_once(refresh).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_changed_edition_is_read_beside_the_frame_and_replaces_the_old_index_at_once() {
+        let root = empty_editions("edition-change");
+        let source = root.display().to_string();
+        let select = |world: &mut World, expansion| {
+            world.insert_resource(crate::launch_gui::Launcher::test_source(
+                source.clone(),
+                expansion,
+            ));
+        };
+        let key = |world: &World| {
+            let launcher = world.resource::<crate::launch_gui::Launcher>();
+            (
+                crate::launch_gui::selected_install(launcher).unwrap(),
+                launcher.mode(),
+            )
+        };
+        let mut world = World::new();
+        world.init_resource::<Chapters>();
+        select(&mut world, false);
+        world.run_system_once(refresh).unwrap();
+        // The first index is complete when its frame ends.
+        let chapters = world.resource::<Chapters>();
+        assert!(!chapters.is_reading() && chapters.error.is_some());
+        assert_eq!(chapters.key, Some(key(&world)));
+
+        let (campaigns, entries) = parse_campaigns("member", FIXTURE).unwrap();
+        let mut chapters = world.resource_mut::<Chapters>();
+        (chapters.campaigns, chapters.entries) = (campaigns, entries);
+        chapters.pending = Some((1, 2));
+        let revision = chapters.audio_revision;
+        select(&mut world, true);
+        world.run_system_once(refresh).unwrap();
+        let chapters = world.resource::<Chapters>();
+        assert!(chapters.is_reading());
+        assert!(chapters.key.is_none() && chapters.error.is_none());
+        assert!(chapters.campaigns.is_empty() && chapters.entries.is_empty());
+        assert_eq!(chapters.pending, Some((1, 2)));
+        assert_eq!(chapters.audio_revision, revision);
+
+        // Going back starts over: only the edition selected last may arrive.
+        select(&mut world, false);
+        world.run_system_once(refresh).unwrap();
+        assert!(world.resource::<Chapters>().is_reading());
+        finish_reading(&mut world);
+        let chapters = world.resource::<Chapters>();
+        assert_eq!(chapters.key, Some(key(&world)));
+        assert!(chapters.error.is_some());
+        assert_eq!(chapters.audio_revision, revision + 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn waiting_for_an_index_neither_rebuilds_rows_nor_stops_the_music() {
+        let root = empty_editions("edition-wait");
+        let launcher = crate::launch_gui::Launcher::test_source(root.display().to_string(), true);
+        let selection = (
+            crate::launch_gui::selected_install(&launcher).unwrap(),
+            launcher.mode(),
+        );
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let mut world = World::new();
+        world.insert_resource(launcher);
+        world.init_resource::<crate::regular_music_epoch::Epoch>();
+        world.insert_resource(Chapters {
+            reading: Some(Job::start(selection.clone(), move || {
+                held.recv().map_err(|error| error.to_string())?;
+                Err("synthetic index failure".into())
+            })),
+            ..default()
+        });
+        let music = world.spawn(crate::menu_audio::MenuMusic).id();
+        let changed = world.resource_ref::<Chapters>().last_changed();
+        for _ in 0..3 {
+            world.run_system_once(refresh).unwrap();
+            world
+                .run_system_once(crate::regular_music_epoch::observe_sources)
+                .unwrap();
+        }
+        assert_eq!(world.resource_ref::<Chapters>().last_changed(), changed);
+        assert!(world.get_entity(music).is_ok());
+        assert!(
+            !world
+                .resource::<crate::regular_music_epoch::Epoch>()
+                .observed
+        );
+
+        release.send(()).unwrap();
+        finish_reading(&mut world);
+        let chapters = world.resource::<Chapters>();
+        assert_eq!(chapters.key, Some(selection));
+        assert_eq!(chapters.error.as_deref(), Some("synthetic index failure"));
+        // An index that arrived without sources is an absence again.
+        world
+            .run_system_once(crate::regular_music_epoch::observe_sources)
+            .unwrap();
+        assert!(world.get_entity(music).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires PCX_NATIVE_CHAPTER_INSTALL with original RoC and TFT campaign and menu music assets"]
+    fn selected_install_reads_the_same_edition_beside_the_frame() {
+        let install =
+            std::env::var("PCX_NATIVE_CHAPTER_INSTALL").expect("set PCX_NATIVE_CHAPTER_INSTALL");
+        for expansion in [false, true] {
+            let launcher = crate::launch_gui::Launcher::test_source(install.clone(), expansion);
+            let first = read_campaigns(Path::new(&install), &launcher.mode()).unwrap();
+            let later = read_edition(Path::new(&install), &launcher.mode(), false).unwrap();
+            assert_eq!(first.campaigns, later.campaigns);
+            assert_eq!(first.entries, later.entries);
+            assert!(!later.entries.is_empty());
+            assert!(first.menu_audio.is_none());
+            later.menu_audio.unwrap().assert_complete();
+        }
     }
 
     #[test]

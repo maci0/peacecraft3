@@ -159,6 +159,7 @@ fn native_menu_single_and_duplicate_or_distinct_eof_use_one_draw_and_keep_ack_du
                 epoch
                     .menu_choice(
                         &skin,
+                        None,
                         &|path, limit| {
                             let asset = reader
                                 .resolve_bounded(path, limit)

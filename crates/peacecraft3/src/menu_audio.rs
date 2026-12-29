@@ -374,6 +374,120 @@ fn member(set: &mut pcx_mpq::MpqSet, path: &str, limit: usize) -> Result<Vec<u8>
     set.extract(path).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Bytes, authored volume and the no-duplicates flag of the menu click.
+#[cfg(not(target_arch = "wasm32"))]
+type Click = (Vec<u8>, f32, bool);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_skin(
+    mut read: impl FnMut(&str, usize) -> Result<Vec<u8>, String>,
+) -> Result<crate::menu_skin::SkinTable, String> {
+    let skin = read(crate::mainmenu::SKIN_TABLE, 8 * 1024 * 1024)?;
+    crate::menu_skin::SkinTable::parse(std::str::from_utf8(&skin).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_click(
+    mut read: impl FnMut(&str, usize) -> Result<Vec<u8>, String>,
+) -> Result<Click, String> {
+    let script = read(r"Scripts\Blizzard.j", 2 * 1024 * 1024)?;
+    let scale = crate::menu_sprites::VolumeScale::checked(&script)?;
+    let table = read(r"UI\SoundInfo\UISounds.slk", 8 * 1024 * 1024)?;
+    let (path, volume, no_duplicates) = click_descriptor(&table, scale.maximum)?;
+    let bytes = read(&path, 16 * 1024 * 1024)?;
+    Ok((bytes, volume, no_duplicates))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolved(reader: &pcx_assets::Resolver, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+    reader
+        .resolve_bounded(path, limit as u64)
+        .map(|asset| asset.bytes)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolved_track(
+    reader: &pcx_assets::Resolver,
+    edition: i32,
+    path: &str,
+    limit: u64,
+) -> Result<(Vec<u8>, pcx_play::scripts::AssetIdentity), String> {
+    let asset = reader
+        .resolve_bounded(path, limit)
+        .map_err(|error| error.to_string())?;
+    let (_, origin) = pcx_play::campaign_assets::identity(
+        &asset,
+        &format!("version enumerand {edition}"),
+        16 << 10,
+    )?;
+    Ok((asset.bytes, origin))
+}
+
+/// Everything [`load`] reads for one install and edition, read ahead of it.
+/// Errors are kept for `load` to report.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Prepared {
+    has_preferences: bool,
+    seed: Result<Option<crate::menu_settings::Seed>, String>,
+    skin: Result<crate::menu_skin::SkinTable, String>,
+    click: Result<Click, String>,
+    rules: Option<crate::regular_music_epoch::MusicRules>,
+    track: Option<crate::regular_music_epoch::CheckedTrack>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Prepared {
+    pub(crate) fn read(
+        install: &std::path::Path,
+        expansion: bool,
+        has_preferences: bool,
+        bundle: &pcx_play::client_module::ClientSources,
+        edition: i32,
+        reader: &pcx_assets::Resolver,
+    ) -> Self {
+        let mut read = |path: &str, limit: usize| resolved(reader, path, limit);
+        let skin = read_skin(&mut read);
+        let click = read_click(&mut read);
+        // A failure here is repeated, and then reported, by the music epoch.
+        let rules = crate::regular_music_epoch::MusicRules::read(bundle).ok();
+        let track = rules
+            .as_ref()
+            .zip(skin.as_ref().ok())
+            .and_then(|(rules, skin)| {
+                rules
+                    .menu_track(edition, skin, &|path, limit| {
+                        resolved_track(reader, edition, path, limit)
+                    })
+                    .ok()
+            });
+        Self {
+            has_preferences,
+            seed: crate::menu_settings::source_audio_candidate(
+                has_preferences,
+                Some(install),
+                expansion,
+            ),
+            skin,
+            click,
+            rules,
+            track,
+        }
+    }
+
+    pub(crate) fn rules(&self) -> Option<crate::regular_music_epoch::MusicRules> {
+        self.rules.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_complete(&self) {
+        assert!(self.seed.as_ref().is_ok_and(Option::is_some));
+        assert!(self.skin.is_ok() && self.click.is_ok());
+        assert!(self.rules.is_some() && self.track.is_some());
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 type MenuVoice = Or<(With<MenuMusic>, With<ClickSound>)>;
 
@@ -447,6 +561,11 @@ pub(crate) fn load(
     } else {
         None
     };
+    let prepared = chapters
+        .as_ref()
+        .filter(|_| qualified.is_some())
+        .and_then(|chapters| chapters.menu_audio())
+        .filter(|prepared| prepared.has_preferences == settings.has_preferences());
     let (source, mode) = launcher.audio_selection();
     if sounds
         .attempted
@@ -471,10 +590,15 @@ pub(crate) fn load(
     let expansion = launcher.expansion();
     // Source preparation and preferences precede every entity/voice write. Errors
     // retain existing media and settings; no neighboring installation is borrowed.
-    let seed = match crate::menu_settings::source_audio_candidate(
-        &settings,
-        install.as_deref(),
-        expansion,
+    let seed = match prepared.map_or_else(
+        || {
+            crate::menu_settings::source_audio_candidate(
+                settings.has_preferences(),
+                install.as_deref(),
+                expansion,
+            )
+        },
+        |prepared| prepared.seed.clone(),
     ) {
         Ok(seed) => seed,
         Err(error) => {
@@ -490,10 +614,7 @@ pub(crate) fn load(
     };
     let mut read = |path: &str, limit: usize| -> Result<Vec<u8>, String> {
         if let Some((reader, _)) = &qualified {
-            return reader
-                .resolve_bounded(path, limit as u64)
-                .map(|asset| asset.bytes)
-                .map_err(|error| error.to_string());
+            return resolved(reader, path, limit);
         }
         let set = set
             .as_mut()
@@ -507,11 +628,10 @@ pub(crate) fn load(
         Legacy(Option<AudioSource>),
     }
     let music = (|| {
-        let skin = read(crate::mainmenu::SKIN_TABLE, 8 * 1024 * 1024)?;
-        let skin = crate::menu_skin::SkinTable::parse(
-            std::str::from_utf8(&skin).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let skin = match prepared {
+            Some(prepared) => prepared.skin.clone()?,
+            None => read_skin(&mut read)?,
+        };
         if qualified.is_some() {
             return Ok::<_, String>(MusicCandidate::Selected(skin));
         }
@@ -522,14 +642,10 @@ pub(crate) fn load(
             bytes: read(&path, 64 * 1024 * 1024)?.into(),
         })))
     })();
-    let click = (|| {
-        let script = read(r"Scripts\Blizzard.j", 2 * 1024 * 1024)?;
-        let scale = crate::menu_sprites::VolumeScale::checked(&script)?;
-        let table = read(r"UI\SoundInfo\UISounds.slk", 8 * 1024 * 1024)?;
-        let (path, volume, no_duplicates) = click_descriptor(&table, scale.maximum)?;
-        let bytes = read(&path, 16 * 1024 * 1024)?;
-        Ok::<_, String>((bytes, volume, no_duplicates))
-    })();
+    let click = match prepared {
+        Some(prepared) => prepared.click.clone(),
+        None => read_click(&mut read),
+    };
     let music = match music {
         Ok(music) => music,
         Err(error) => {
@@ -552,17 +668,16 @@ pub(crate) fn load(
             return;
         }
     };
-    let store_click = |sounds: &mut MenuSounds,
-                       assets: &mut Assets<AudioSource>,
-                       click: Option<(Vec<u8>, f32, bool)>| {
-        sounds.click = click.map(|(bytes, volume, no_duplicates)| {
-            sounds.click_volume = volume;
-            sounds.no_duplicates = no_duplicates;
-            assets.add(AudioSource {
-                bytes: bytes.into(),
-            })
-        });
-    };
+    let store_click =
+        |sounds: &mut MenuSounds, assets: &mut Assets<AudioSource>, click: Option<Click>| {
+            sounds.click = click.map(|(bytes, volume, no_duplicates)| {
+                sounds.click_volume = volume;
+                sounds.no_duplicates = no_duplicates;
+                assets.add(AudioSource {
+                    bytes: bytes.into(),
+                })
+            });
+        };
     if matches!(music, MusicCandidate::Legacy(None)) {
         if let Err(error) =
             crate::menu_settings::activate_source_audio(&mut nav, &mut settings, seed, &launcher)
@@ -645,17 +760,8 @@ pub(crate) fn load(
             let mut receipt = None;
             let result = epoch.as_deref_mut().unwrap().menu_choice(
                 &skin,
-                &|path, limit| {
-                    let asset = reader
-                        .resolve_bounded(path, limit)
-                        .map_err(|error| error.to_string())?;
-                    let (_, origin) = pcx_play::campaign_assets::identity(
-                        &asset,
-                        &format!("version enumerand {edition}"),
-                        16 << 10,
-                    )?;
-                    Ok((asset.bytes, origin))
-                },
+                prepared.and_then(|prepared| prepared.track.as_ref()),
+                &|path, limit| resolved_track(reader, *edition, path, limit),
                 |path, source, origin, looping| {
                     let entity = publish(source, looping)?;
                     receipt = Some((path, origin));

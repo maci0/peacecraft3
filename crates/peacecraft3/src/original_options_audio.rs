@@ -4,6 +4,7 @@ use crate::{fdf::Fdf, menu_screens::Widget};
 use pcx_play::{neutral_player::Sha256Digest, options_defaults::Defaults, scripts::AssetIdentity};
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 pub(crate) struct Seed {
     pub(super) audio: AudioSettings,
     pub(super) values: BTreeMap<String, f32>,

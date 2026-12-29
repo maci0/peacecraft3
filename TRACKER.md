@@ -1859,6 +1859,15 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       because the overlay camera shared the multisampled image, and F6 opened on
       the left. Reviewed in headless software-Vulkan captures of the launcher at
       1280×800 and 480×800. Browser rendering and hardware GPUs are unverified.
+- [x] Launcher edition change (2026-12-29): choosing Reign of Chaos or The
+      Frozen Throne no longer stops the picture. The campaign index, menu audio
+      and display modes were re-read inside one frame; they are now read beside
+      the frames, the old chapters go at once, and the music plays on until the
+      new edition's is ready. Back-to-back headless runs on a Radeon RX 7900 XTX
+      (opt-level 1, trace build, three changes each): longest frame per change
+      426 to 750 ms before, 18 to 22 ms after. Opening the archives of the new
+      selection still happens in the frame. Native only; the browser build is
+      not measured.
 - [x] Scene pose and draw-order defects (2026-12-29), found by review and each
       reproduced by a synthetic test first: a refused portrait left its entities
       spawned; a portrait geoset without its material was skipped instead of

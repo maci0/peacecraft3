@@ -41,6 +41,8 @@ mod picking_tests;
 #[cfg(any(test, not(target_arch = "wasm32")))]
 #[path = "original_options_audio.rs"]
 mod original;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use original::Seed;
 
 #[path = "original_options_preview.rs"]
 pub(crate) mod preview;
@@ -153,7 +155,13 @@ enum DisplayState {
         detail: Option<String>,
     },
     Qualified(std::sync::Arc<pcx_play::options_modes::Policy>),
+    /// Being read for a selection made while the launcher is on screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    Reading(crate::background::Job<(), DisplayPolicy>),
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+type DisplayPolicy = Result<Option<pcx_play::options_modes::Policy>, String>;
 
 #[derive(Resource, Default)]
 pub struct Backend {
@@ -593,11 +601,11 @@ pub(crate) fn source_preview<'a>(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn source_audio_candidate(
-    backend: &Backend,
+    has_preferences: bool,
     install: Option<&std::path::Path>,
     expansion: bool,
 ) -> Result<Option<original::Seed>, String> {
-    if backend.has_preferences {
+    if has_preferences {
         Ok(None)
     } else {
         install
@@ -1110,14 +1118,29 @@ fn display_policy(
     let path = install.join("Warcraft III.exe").display().to_string();
     let expansion = launcher.expansion();
     if backend.display.path != path || backend.display.expansion != expansion {
+        // Startup needs the first policy to size the window. A later one must not hold a frame.
+        let first = matches!(backend.display.state, DisplayState::Unchecked);
+        let install = install.clone();
         backend.display = DisplayAdmission {
             path,
             expansion,
+            state: if first {
+                DisplayState::Unchecked
+            } else {
+                DisplayState::Reading(crate::background::Job::start((), move || {
+                    discover_display_policy(&install, expansion)
+                }))
+            },
             ..Default::default()
         };
     }
-    if matches!(backend.display.state, DisplayState::Unchecked) {
-        backend.display.state = match discover_display_policy(&install, expansion) {
+    let read = match &mut backend.display.state {
+        DisplayState::Unchecked => Some(discover_display_policy(&install, expansion)),
+        DisplayState::Reading(job) => job.finished(),
+        _ => None,
+    };
+    if let Some(read) = read {
+        backend.display.state = match read {
             Ok(Some(policy)) => DisplayState::Qualified(std::sync::Arc::new(policy)),
             Ok(None) => DisplayState::Unqualified { detail: None },
             Err(detail) => DisplayState::Unqualified {
@@ -1412,7 +1435,12 @@ fn environment(
     #[cfg(not(target_arch = "wasm32"))]
     let policy = display_policy(&mut backend, &launcher);
     #[cfg(not(target_arch = "wasm32"))]
-    let (empty_qualified, popup_list) = if let Some(policy) = policy.as_ref() {
+    let reading = matches!(backend.display.state, DisplayState::Reading(_));
+    #[cfg(not(target_arch = "wasm32"))]
+    let (empty_qualified, popup_list) = if reading {
+        // The rows of the previous edition stay until the new policy arrives.
+        (false, false)
+    } else if let Some(policy) = policy.as_ref() {
         if policy.has_popup_profile() {
             match popup_offers(policy, monitors.iter()) {
                 Ok(rows) => {
@@ -1498,6 +1526,10 @@ fn environment(
             nav.notice =
                 "Saved resolution is unavailable on this display; using the current window".into();
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if reading {
+        return;
     }
     #[cfg(not(target_arch = "wasm32"))]
     announce_display(&mut nav, &mut backend, empty_qualified);
@@ -2177,6 +2209,46 @@ fn push_browser_audio(audio: AudioSettings) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_changed_edition_reads_its_display_policy_beside_the_frame() {
+        let root = std::env::temp_dir().join(format!("pc3-display-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for archive in ["War3.mpq", "War3x.mpq"] {
+            std::fs::write(
+                root.join(archive),
+                crate::launch_gui::tests::empty_archive(),
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("Warcraft III.exe"), b"not a client image").unwrap();
+        let launcher = |expansion| {
+            crate::launch_gui::Launcher::test_source(root.display().to_string(), expansion)
+        };
+        let settled = |backend: &Backend| {
+            matches!(
+                backend.display.state,
+                DisplayState::Qualified(_) | DisplayState::Unqualified { .. }
+            )
+        };
+        let mut backend = Backend::default();
+        assert!(display_policy(&mut backend, &launcher(false)).is_none());
+        assert!(
+            settled(&backend),
+            "startup has its policy in the same frame"
+        );
+        assert!(display_policy(&mut backend, &launcher(true)).is_none());
+        assert!(backend.display.expansion);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        assert!(matches!(backend.display.state, DisplayState::Reading(_)));
+        while !settled(&backend) {
+            assert!(std::time::Instant::now() < deadline, "policy never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            display_policy(&mut backend, &launcher(true));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn tooltip_checkbox_draft_cancel_save_and_reload() {
         let mut world = World::new();
