@@ -246,6 +246,7 @@ pub struct NewGameInput {
 pub struct ResolvedNewGame {
     player_colors: Option<crate::player_default_colors::Rules>,
     initial_alliances: Option<crate::player_alliance_rules::Rules>,
+    startup_random: Option<crate::script_random::engine_seed::StartupRandomPolicies>,
     empty: HandleId,
     playing: HandleId,
     none: HandleId,
@@ -290,6 +291,9 @@ pub struct PostConfigObservations {
     /// Explicit source numbers, including players not yet created by the script.
     pub slot_states: Option<Vec<SlotObservation>>,
     pub controllers: Option<Vec<ControllerObservation>>,
+    /// Source-bound startup RNG consumer policies (24-row race resolution, `CAbilityWander`,
+    /// and `CAbilityAttack` initial scan draw).
+    pub startup_random: Option<crate::script_random::engine_seed::StartupRandomPolicies>,
 }
 
 pub struct ResolvedObservations {
@@ -607,6 +611,10 @@ impl MapStartupHost {
         context: &Arc<ParsedMapContext>,
         observations: &ResolvedObservations,
     ) -> Result<(), MapStartupError> {
+        let startup_random = observations
+            .new_game
+            .as_ref()
+            .and_then(|roles| roles.startup_random.clone());
         let fresh = observations
             .new_game
             .as_ref()
@@ -654,6 +662,10 @@ impl MapStartupHost {
             self.objects_mut()
                 .admit_startup_controllers(context, entries)?;
         }
+        if let Some(policies) = startup_random {
+            self.objects_mut().admit_startup_random_policies(policies)?;
+            self.objects_mut().resolve_startup_player_races()?;
+        }
         Ok(())
     }
 }
@@ -679,6 +691,7 @@ pub fn resolve_observations(
             Ok(ResolvedNewGame {
                 player_colors: input.player_colors.clone(),
                 initial_alliances: input.initial_alliances.clone(),
+                startup_random: observations.startup_random.clone(),
                 empty: handle("PLAYER_SLOT_STATE_EMPTY")?,
                 playing: handle("PLAYER_SLOT_STATE_PLAYING")?,
                 none: handle("MAP_CONTROL_NONE")?,
@@ -1628,9 +1641,17 @@ impl MapStartupHost {
                 .admit_current_research(&context, pending.entries, pending.budget)
                 .map_err(|error| error.to_string())?;
         }
-        match strings {
+        let result = match strings {
             Some(strings) => self.world_mut().native_with_strings(name, args, strings),
             None => self.world_mut().native(name, args),
+        }?;
+        if matches!(name, "CreateUnit" | "CreateUnitAtLoc")
+            && let Value::Handle(unit_id) = result
+        {
+            self.objects_mut()
+                .on_unit_created_startup_random(unit_id)
+                .map_err(|error| error.to_string())?;
         }
+        Ok(result)
     }
 }

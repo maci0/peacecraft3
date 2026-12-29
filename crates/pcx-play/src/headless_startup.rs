@@ -164,6 +164,36 @@ pub fn start(
     seed: i32,
     profile: Option<&[u8]>,
 ) -> Result<Startup, StartupError> {
+    start_with(
+        install,
+        mode,
+        map_label,
+        map_bytes,
+        seed,
+        profile,
+        StartOptions::default(),
+    )
+}
+
+/// Caller-selected startup options. The default reproduces [`start`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    /// Select the native counter platform on the fresh host, before script globals run.
+    /// The native counter clock then drives the session through
+    /// [`Startup::step_counter_frame`]. A map without the admitted native clock refuses.
+    pub counter_platform: bool,
+}
+
+/// [`start`] with explicit [`StartOptions`].
+pub fn start_with(
+    install: &Path,
+    mode: GameMode,
+    map_label: &str,
+    map_bytes: &[u8],
+    seed: i32,
+    profile: Option<&[u8]>,
+    options: StartOptions,
+) -> Result<Startup, StartupError> {
     let cache = Arc::new(
         crate::campaign_cache::SessionStorage::new(profile).map_err(StartupError::Profile)?,
     );
@@ -396,14 +426,22 @@ pub fn start(
         .replace_sequenced(
             Arc::clone(&context),
             move |ctx| {
-                campaign_host::create_host(
+                let mut host = campaign_host::create_host(
                     ctx,
                     inputs,
                     Some(reader),
                     placement_map,
                     NO_OCCLUSION_FADING,
                     session_cache,
-                )
+                )?;
+                if options.counter_platform
+                    && !host.objects_mut().select_native_counter_platform()?
+                {
+                    return Err(crate::map_startup_host::MapStartupError::Observation(
+                        "counter platform requires the admitted native game clock".into(),
+                    ));
+                }
+                Ok(host)
             },
             &entrypoints,
             move |vm, completed| campaign_host::apply_after_config(vm, &admitted, completed, &post),
@@ -551,6 +589,28 @@ impl Startup {
 
     pub fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// Delivers one native counter frame of `elapsed` platform time. Requires a session
+    /// started with [`StartOptions::counter_platform`]. Advances the tick counter by one.
+    pub fn step_counter_frame(&mut self, elapsed: Duration) -> Result<u64, StartupError> {
+        let counter = self
+            .session
+            .host()
+            .is_some_and(|host| host.objects().native_counter_platform());
+        if !counter {
+            return Err(StartupError::Clock(
+                "session was not started on the native counter platform".into(),
+            ));
+        }
+        self.tick = self
+            .tick
+            .checked_add(1)
+            .ok_or_else(|| StartupError::Clock("tick counter overflow".into()))?;
+        self.session
+            .advance_native_counter_frame(Some(elapsed), MAX_EXPIRIES_PER_TICK)
+            .map_err(|error| StartupError::Clock(format!("tick {}: {error}", self.tick)))?;
+        Ok(self.tick)
     }
 
     /// Steps the admitted session `ticks` times on the campaign clock and returns the tick

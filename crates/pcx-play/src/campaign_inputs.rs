@@ -335,7 +335,7 @@ pub fn prepare_new_game(
         crate::player_alliance_rules::Rules::reviewed_legacy(image, client.clone())?;
     let research = crate::upgrade_research::Rules::read(
         image,
-        client,
+        client.clone(),
         &inputs.defend.tables,
         &upgrades,
         inputs.catalog.as_ref(),
@@ -363,6 +363,7 @@ pub fn prepare_new_game(
     let default_difficulty_fallback =
         crate::default_difficulty_image::native_default_fallback(image)
             .map_err(|e| format!("GetDefaultDifficulty fallback: {e}"))?;
+    let startup_random = crate::campaign_client::startup_random(image, client)?;
     inputs.post_config = PostConfigObservations {
         new_game: Some(NewGameInput {
             player_colors: Some(crate::player_default_colors::Rules::read(image)?),
@@ -384,6 +385,7 @@ pub fn prepare_new_game(
             hero_vitals: Some(hero_vitals),
             combat: Some(combat),
         }),
+        startup_random: Some(startup_random),
         local_player: Some(local),
         participants: Some(participants),
         settings: Some(SettingsObservation {

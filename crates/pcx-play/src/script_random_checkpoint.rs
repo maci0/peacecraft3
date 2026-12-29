@@ -11,6 +11,7 @@ impl ObjectHost {
             max_secondary,
             state,
             order,
+            startup_policies: _,
         }) = &self.random
         else {
             return self.write_unit_random_checkpoint(out);
@@ -64,6 +65,7 @@ impl ObjectHost {
             max_secondary,
             state,
             order,
+            startup_policies: current.startup_policies.clone(),
         });
         self.commit_unit_random_checkpoint(prepared_unit);
         Ok(())

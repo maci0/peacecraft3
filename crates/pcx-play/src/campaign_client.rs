@@ -57,6 +57,89 @@ pub fn numeric_multiplication(image: &[u8]) -> Result<SourceWindow, String> {
     })
 }
 
+/// Source-bound startup RNG consumer policies for the reviewed Legacy 1.29.2.9231 image.
+pub fn startup_random(
+    image: &[u8],
+    origin: AssetIdentity,
+) -> Result<crate::script_random::engine_seed::StartupRandomPolicies, String> {
+    use crate::script_random::engine_seed::{
+        AttackInitScanBinding, AttackInitScanPolicy, EngineSeedBinding, EngineSeedPolicy,
+        RaceResolutionBinding, RaceResolutionPolicy, StartupRandomPolicies, WanderDelayBinding,
+        WanderDelayPolicy,
+    };
+    if image.len() > BUDGET.image_bytes || sha256(image) != crate::menu_lighting::REVIEWED_IMAGE {
+        return Err(format!("{}: unsupported startup RNG client", origin.source));
+    }
+    let image_sha256 = crate::menu_lighting::REVIEWED_IMAGE;
+    let pe = Pe::parse(image, BUDGET).map_err(|e| e.to_string())?;
+    let window = |va, len| -> Result<SourceWindow, String> {
+        let bytes = pe
+            .read_from(va, true)
+            .map_err(|e| e.to_string())?
+            .get(..len as usize)
+            .ok_or("truncated startup RNG window")?;
+        Ok(SourceWindow {
+            va,
+            len,
+            digest: sha256(bytes),
+        })
+    };
+    let engine_seed = EngineSeedPolicy::read(
+        image,
+        EngineSeedBinding {
+            origin: origin.clone(),
+            image_sha256,
+            accumulator_mix: window(0x51c2a9, 21)?,
+            seed_branch: window(0x51c924, 53)?,
+            secondary_wrapper: window(0x6647c0, 20)?,
+        },
+        BUDGET,
+    )
+    .map_err(|e| e.to_string())?;
+    let race_resolution = RaceResolutionPolicy::read(
+        image,
+        RaceResolutionBinding {
+            origin: origin.clone(),
+            image_sha256,
+            race_resolution: window(0x47ea9e, 119)?,
+            player_reset: window(0x4bdf27, 10)?,
+        },
+        BUDGET,
+    )
+    .map_err(|e| e.to_string())?;
+    let wander_delay = WanderDelayPolicy::read(
+        image,
+        WanderDelayBinding {
+            origin: origin.clone(),
+            image_sha256,
+            wander_duration: window(0xbe6fb0, 136)?,
+            high_init: window(0x41dca0, 16)?,
+            low_init: window(0x41dcb0, 16)?,
+            code_getter: window(0xbe6c10, 6)?,
+        },
+        BUDGET,
+    )
+    .map_err(|e| e.to_string())?;
+    let attack_init_scan = AttackInitScanPolicy::read(
+        image,
+        AttackInitScanBinding {
+            origin,
+            image_sha256,
+            init_scan: window(0xb1928e, 53)?,
+            idle_cadence_init: window(0x4166c0, 53)?,
+            target_cadence_init: window(0x416700, 16)?,
+        },
+        BUDGET,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(StartupRandomPolicies {
+        engine_seed: std::sync::Arc::new(engine_seed),
+        race_resolution: std::sync::Arc::new(race_resolution),
+        wander_delay: std::sync::Arc::new(wander_delay),
+        attack_init_scan: std::sync::Arc::new(attack_init_scan),
+    })
+}
+
 pub fn unit_activity(
     image: &[u8],
     origin: AssetIdentity,

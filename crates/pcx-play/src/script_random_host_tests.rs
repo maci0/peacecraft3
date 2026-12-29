@@ -534,3 +534,42 @@ fn engine_seed_slots_race_resolution_and_wander_preserve_order_and_checkpoint() 
     assert_eq!(restored.script_random_state(), host.script_random_state());
     assert_eq!(restored.script_random_calls(), host.script_random_calls());
 }
+
+#[test]
+fn startup_policies_resolve_24_slot_races_and_preserve_checkpoint_admission() {
+    use crate::script_random::{engine_seed::StartupRandomPolicies, order::CallSite};
+    let policy = Arc::new(profile::fixture());
+    let mut host = host(RANDOM, "")
+        .with_script_random(Arc::clone(&policy), 3)
+        .unwrap();
+    host.initialize_game_random(0x1357_2468).unwrap();
+    host.admit_startup_random_policies(StartupRandomPolicies::fixture())
+        .unwrap();
+    assert!(host.startup_random_policies().is_some());
+    // With no explicit per-slot SetPlayerRacePreference overrides, all 24 engine
+    // rows take the default random preference (0x60) and consume 24 primary draws.
+    let resolved = host.resolve_startup_player_races().unwrap();
+    assert_eq!(resolved.len(), 24);
+    assert!(
+        resolved
+            .iter()
+            .all(|&(_, race)| race.is_some_and(|r| (1..=4).contains(&r)))
+    );
+    let calls = host.script_random_calls().unwrap();
+    assert_eq!(calls.len(), 24);
+    for (slot, record) in calls.iter().enumerate() {
+        assert_eq!(record.site, CallSite::RaceResolution { slot: slot as u32 });
+    }
+    // Restoring a checkpoint retains the admitted startup policies.
+    let bytes = random_section(&host);
+    let mut candidate = self::host(RANDOM, "")
+        .with_script_random(Arc::clone(&policy), 3)
+        .unwrap();
+    candidate
+        .admit_startup_random_policies(StartupRandomPolicies::fixture())
+        .unwrap();
+    restore_random_section(&mut candidate, &bytes).unwrap();
+    assert!(candidate.startup_random_policies().is_some());
+    assert_eq!(candidate.script_random_state(), host.script_random_state());
+    assert_eq!(candidate.script_random_calls(), host.script_random_calls());
+}
