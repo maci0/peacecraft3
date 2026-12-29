@@ -3,6 +3,7 @@ use std::fmt::Write;
 
 use bevy::{
     camera::visibility::RenderLayers,
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
 };
@@ -13,7 +14,46 @@ pub use debug::DebugOverlay;
 
 #[path = "performance_history.rs"]
 mod history;
-use history::{History, SAMPLES as GRAPH_SAMPLES};
+use history::{History, PacingTier, SAMPLES as GRAPH_SAMPLES, TARGET_60_MS, TARGET_120_MS};
+
+/// Dark panels with gold trim, after the launcher.
+const PANEL_BG: Color = Color::srgba(0.035, 0.043, 0.055, 0.88);
+const PANEL_BORDER: Color = Color::srgba(0.60, 0.52, 0.35, 0.70);
+const PANEL_ACCENT_TOP: Color = Color::srgba(0.99, 0.83, 0.07, 0.88);
+const CARD_BG: Color = Color::srgba(0.06, 0.072, 0.092, 0.78);
+const CARD_BORDER: Color = Color::srgba(0.60, 0.52, 0.35, 0.32);
+const DIVIDER: Color = Color::srgba(0.60, 0.52, 0.35, 0.28);
+const GOLD_TEXT: Color = Color::srgb(0.99, 0.83, 0.07);
+const PARCHMENT_TEXT: Color = Color::srgb(0.96, 0.93, 0.84);
+const MUTED_TEXT: Color = Color::srgb(0.72, 0.66, 0.53);
+const KEYCAP_BG: Color = Color::srgba(0.11, 0.125, 0.15, 0.90);
+
+fn tier_accent(tier: PacingTier) -> Color {
+    match tier {
+        PacingTier::Fps120 => Color::srgb(0.20, 0.83, 0.60),
+        PacingTier::Fps60 => GOLD_TEXT,
+        PacingTier::Fps30 => Color::srgb(0.98, 0.57, 0.24),
+        PacingTier::Below30 => Color::srgb(0.97, 0.44, 0.44),
+    }
+}
+
+fn tier_bar_fill(tier: PacingTier) -> Color {
+    match tier {
+        PacingTier::Fps120 => Color::srgba(0.20, 0.83, 0.60, 0.24),
+        PacingTier::Fps60 => Color::srgba(0.99, 0.83, 0.07, 0.22),
+        PacingTier::Fps30 => Color::srgba(0.98, 0.57, 0.24, 0.28),
+        PacingTier::Below30 => Color::srgba(0.97, 0.44, 0.44, 0.34),
+    }
+}
+
+fn tier_pill_bg(tier: PacingTier) -> Color {
+    match tier {
+        PacingTier::Fps120 => Color::srgba(0.20, 0.83, 0.60, 0.16),
+        PacingTier::Fps60 => Color::srgba(0.99, 0.83, 0.07, 0.15),
+        PacingTier::Fps30 => Color::srgba(0.98, 0.57, 0.24, 0.18),
+        PacingTier::Below30 => Color::srgba(0.97, 0.44, 0.44, 0.22),
+    }
+}
 
 /// Shows and hides the FPS overlay. F8 is the original client's idle-worker key
 /// (`docs/re-notes/input-camera.md`), so the overlay does not use it; the original
@@ -92,11 +132,26 @@ struct OverlayCamera;
 #[derive(Component)]
 struct OverlayRoot;
 #[derive(Component)]
-struct CounterText;
+enum TelemetryText {
+    HeroFps,
+    Counter,
+    Badge,
+    Stat(usize),
+    GraphLabel,
+}
 #[derive(Component)]
-struct GraphLabel;
+struct StatusBadge;
 #[derive(Component)]
-struct GraphBar(usize);
+struct BudgetFillBar;
+#[derive(Component)]
+struct GraphBar {
+    index: usize,
+    tier: Option<PacingTier>,
+}
+#[derive(Component)]
+struct TargetLine {
+    ms: f64,
+}
 #[derive(Component)]
 struct LiveMarker;
 #[derive(Component)]
@@ -108,33 +163,124 @@ type OverlayPanels<'w, 's> = Query<
     (&'static mut Visibility, &'static mut Node, Has<DebugRoot>),
     Or<(With<OverlayRoot>, With<DebugRoot>)>,
 >;
+type TelemetryTextQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static TelemetryText,
+        &'static mut Text,
+        &'static mut TextColor,
+    ),
+>;
+type BadgeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut BackgroundColor, &'static mut BorderColor),
+    (With<StatusBadge>, Without<GraphBar>, Without<BudgetFillBar>),
+>;
+type BudgetBarQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Node, &'static mut BackgroundColor),
+    (
+        With<BudgetFillBar>,
+        Without<GraphBar>,
+        Without<LiveMarker>,
+        Without<TargetLine>,
+        Without<StatusBadge>,
+    ),
+>;
+type GraphBarQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut GraphBar,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+        &'static mut BorderColor,
+    ),
+    (
+        Without<LiveMarker>,
+        Without<TargetLine>,
+        Without<BudgetFillBar>,
+        Without<StatusBadge>,
+    ),
+>;
+type TargetLineQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static TargetLine, &'static mut Node),
+    (
+        Without<GraphBar>,
+        Without<LiveMarker>,
+        Without<BudgetFillBar>,
+    ),
+>;
+type MarkerQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Node,
+    (
+        With<LiveMarker>,
+        Without<GraphBar>,
+        Without<TargetLine>,
+        Without<BudgetFillBar>,
+    ),
+>;
 
 fn panel() -> Node {
     Node {
         display: Display::None,
-        width: Val::Rem(20.0),
+        width: Val::Rem(21.5),
         max_width: Val::Percent(100.0),
         min_width: Val::Px(0.0),
         flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
-        padding: UiRect::all(Val::Rem(0.625)),
-        border: UiRect::all(Val::Px(1.0)),
-        border_radius: BorderRadius::all(Val::Px(6.0)),
-        row_gap: Val::Rem(0.375),
+        padding: UiRect::all(Val::Rem(0.7)),
+        border: UiRect {
+            left: Val::Px(1.0),
+            right: Val::Px(1.0),
+            top: Val::Px(2.0),
+            bottom: Val::Px(1.0),
+        },
+        border_radius: BorderRadius::all(Val::Px(4.0)),
+        row_gap: Val::Rem(0.45),
         ..default()
+    }
+}
+
+fn panel_border_color() -> BorderColor {
+    BorderColor {
+        top: PANEL_ACCENT_TOP,
+        right: PANEL_BORDER,
+        bottom: PANEL_BORDER,
+        left: PANEL_BORDER,
     }
 }
 
 fn setup(mut commands: Commands) {
     let camera = commands
         .spawn((
-            Camera2d,
+            // 2D cameras on one window share a depth buffer whatever their sample
+            // counts, which fails validation next to a multisampled one.
+            Camera3d::default(),
+            Tonemapping::None,
+            DebandDither::Disabled,
             Camera {
                 order: 100,
-                clear_color: bevy::camera::ClearColorConfig::None,
+                clear_color: ClearColorConfig::Custom(Color::NONE),
+                output_mode: bevy::camera::CameraOutputMode::Write {
+                    blend_state: Some(
+                        bevy::render::render_resource::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                    ),
+                    clear_color: ClearColorConfig::None,
+                },
                 is_active: false,
                 ..default()
             },
+            // A separate transparent buffer: sharing the multisampled image of the
+            // cameras below would replace the interface they drew.
+            Msaa::Off,
             // Exclude game meshes; this camera draws only its explicitly targeted UI.
             RenderLayers::layer(31),
             OverlayCamera,
@@ -145,10 +291,13 @@ fn setup(mut commands: Commands) {
         .spawn((
             Node {
                 width: Val::Percent(100.0),
+                // Otherwise F7's preferred width widens it past a narrow window.
+                min_width: Val::Px(0.0),
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::RowReverse,
                 flex_wrap: FlexWrap::Wrap,
-                justify_content: JustifyContent::Start,
+                // The right edge in a reversed row, unlike `Start`.
+                justify_content: JustifyContent::FlexStart,
                 align_items: AlignItems::Start,
                 align_content: AlignContent::Start,
                 column_gap: Val::Rem(0.5),
@@ -166,8 +315,8 @@ fn setup(mut commands: Commands) {
                 panel(),
                 Visibility::Hidden,
                 OverlayRoot,
-                BackgroundColor(Color::srgba(0.012, 0.018, 0.016, 0.32)),
-                BorderColor::all(Color::srgba(0.85, 0.95, 0.9, 0.10)),
+                BackgroundColor(PANEL_BG),
+                panel_border_color(),
                 Pickable::IGNORE,
             ))
             .with_children(|panel| {
@@ -175,84 +324,230 @@ fn setup(mut commands: Commands) {
                     .spawn((
                         Node {
                             justify_content: JustifyContent::SpaceBetween,
-                            padding: UiRect::bottom(Val::Rem(0.375)),
+                            align_items: AlignItems::Center,
+                            padding: UiRect::bottom(Val::Rem(0.4)),
                             border: UiRect::bottom(Val::Px(1.0)),
+                            column_gap: Val::Rem(0.4),
                             ..default()
                         },
-                        BorderColor::all(Color::srgba(0.85, 0.95, 0.95, 0.12)),
+                        BorderColor::all(DIVIDER),
                         Pickable::IGNORE,
                     ))
                     .with_children(|row| {
-                        for text in ["PERFORMANCE", format!("{FPS_KEY:?}").as_str()] {
-                            row.spawn((
-                                Text::new(text),
-                                TextFont {
-                                    font_size: bevy::text::FontSize::Rem(0.65),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(0.71, 0.86, 0.77)),
-                                Pickable::IGNORE,
-                            ));
-                        }
+                        row.spawn((
+                            Text::new("PERFORMANCE"),
+                            TextFont {
+                                font_size: bevy::text::FontSize::Rem(0.68),
+                                ..default()
+                            },
+                            TextColor(GOLD_TEXT),
+                            Pickable::IGNORE,
+                        ));
+                        row.spawn((
+                            Node {
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Rem(0.35),
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|right| {
+                            right
+                                .spawn((
+                                    Node {
+                                        padding: UiRect::axes(Val::Rem(0.35), Val::Rem(0.1)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(tier_pill_bg(PacingTier::Fps60)),
+                                    BorderColor::all(CARD_BORDER),
+                                    Pickable::IGNORE,
+                                    StatusBadge,
+                                ))
+                                .with_children(|pill| {
+                                    pill.spawn((
+                                        Text::new("SAMPLING"),
+                                        TextFont {
+                                            font_size: bevy::text::FontSize::Rem(0.56),
+                                            ..default()
+                                        },
+                                        TextColor(MUTED_TEXT),
+                                        Pickable::IGNORE,
+                                        TelemetryText::Badge,
+                                    ));
+                                });
+                            right
+                                .spawn((
+                                    Node {
+                                        padding: UiRect::axes(Val::Rem(0.3), Val::Rem(0.1)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(KEYCAP_BG),
+                                    BorderColor::all(CARD_BORDER),
+                                    Pickable::IGNORE,
+                                ))
+                                .with_children(|keycap| {
+                                    keycap.spawn((
+                                        Text::new(format!("{FPS_KEY:?}")),
+                                        TextFont {
+                                            font_size: bevy::text::FontSize::Rem(0.56),
+                                            ..default()
+                                        },
+                                        TextColor(PARCHMENT_TEXT),
+                                        Pickable::IGNORE,
+                                    ));
+                                });
+                        });
                     });
+
                 panel
                     .spawn((
                         Node {
                             justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Baseline,
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
                     .with_children(|row| {
                         row.spawn((
-                            Text::new("FPS\nFrame interval"),
+                            Text::new("-- FPS"),
                             TextFont {
-                                font_size: bevy::text::FontSize::Rem(0.85),
+                                font_size: bevy::text::FontSize::Rem(1.45),
                                 ..default()
                             },
-                            TextColor(Color::srgb(0.82, 0.88, 0.85)),
+                            TextColor(PARCHMENT_TEXT),
                             TextShadow {
                                 offset: Vec2::splat(1.0),
                                 ..default()
                             },
                             Pickable::IGNORE,
+                            TelemetryText::HeroFps,
                         ));
                         row.spawn((
-                            Text::new("-\n- ms"),
+                            Text::new("- ms\n60fps budget -%"),
                             TextLayout::justify(Justify::Right),
                             TextFont {
-                                font_size: bevy::text::FontSize::Rem(0.85),
+                                font_size: bevy::text::FontSize::Rem(0.72),
                                 ..default()
                             },
-                            TextColor(Color::srgb(0.96, 0.98, 0.96)),
+                            TextColor(MUTED_TEXT),
                             TextShadow {
                                 offset: Vec2::splat(1.0),
                                 ..default()
                             },
                             Pickable::IGNORE,
-                            CounterText,
+                            TelemetryText::Counter,
                         ));
                     });
-                panel.spawn((
-                    Text::new("Frame-time history unavailable"),
-                    TextFont {
-                        font_size: bevy::text::FontSize::Rem(0.65),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.66, 0.75, 0.73)),
-                    Pickable::IGNORE,
-                    GraphLabel,
-                ));
+
+                // Share of the 60 FPS frame budget in use.
                 panel
                     .spawn((
                         Node {
                             width: Val::Percent(100.0),
-                            height: Val::Rem(3.0),
-                            align_items: AlignItems::End,
+                            height: Val::Px(4.0),
+                            border_radius: BorderRadius::all(Val::Px(2.0)),
                             overflow: Overflow::clip(),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.08)),
+                        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|track| {
+                        track.spawn((
+                            Node {
+                                width: Val::Percent(0.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            BackgroundColor(GOLD_TEXT),
+                            Pickable::IGNORE,
+                            BudgetFillBar,
+                        ));
+                    });
+
+                // In the order of `TelemetryText::Stat`.
+                panel
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            column_gap: Val::Rem(0.3),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|strip| {
+                        for (index, label) in ["1% LOW", "P95", "JITTER", "PEAK"].iter().enumerate()
+                        {
+                            strip
+                                .spawn((
+                                    Node {
+                                        flex_grow: 1.0,
+                                        flex_basis: Val::Px(0.0),
+                                        flex_direction: FlexDirection::Column,
+                                        padding: UiRect::axes(Val::Rem(0.3), Val::Rem(0.25)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                                        row_gap: Val::Px(2.0),
+                                        ..default()
+                                    },
+                                    BackgroundColor(CARD_BG),
+                                    BorderColor::all(CARD_BORDER),
+                                    Pickable::IGNORE,
+                                ))
+                                .with_children(|cell| {
+                                    cell.spawn((
+                                        Text::new(*label),
+                                        TextFont {
+                                            font_size: bevy::text::FontSize::Rem(0.52),
+                                            ..default()
+                                        },
+                                        TextColor(MUTED_TEXT),
+                                        Pickable::IGNORE,
+                                    ));
+                                    cell.spawn((
+                                        Text::new("-"),
+                                        TextFont {
+                                            font_size: bevy::text::FontSize::Rem(0.72),
+                                            ..default()
+                                        },
+                                        TextColor(PARCHMENT_TEXT),
+                                        Pickable::IGNORE,
+                                        TelemetryText::Stat(index),
+                                    ));
+                                });
+                        }
+                    });
+
+                panel.spawn((
+                    Text::new("Frame-time history unavailable"),
+                    TextFont {
+                        font_size: bevy::text::FontSize::Rem(0.58),
+                        ..default()
+                    },
+                    TextColor(MUTED_TEXT),
+                    Pickable::IGNORE,
+                    TelemetryText::GraphLabel,
+                ));
+
+                // Frame-time history, coloured by tier.
+                panel
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Rem(3.6),
+                            align_items: AlignItems::End,
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.015, 0.02, 0.028, 0.72)),
+                        BorderColor::all(CARD_BORDER),
                         Pickable::IGNORE,
                     ))
                     .with_children(|graph| {
@@ -265,8 +560,26 @@ fn setup(mut commands: Commands) {
                                     height: Val::Px(1.0),
                                     ..default()
                                 },
-                                BackgroundColor(Color::srgba(0.7, 0.85, 0.9, 0.12)),
+                                BackgroundColor(Color::srgba(0.60, 0.52, 0.35, 0.12)),
                                 Pickable::IGNORE,
+                            ));
+                        }
+                        for (ms, color) in [
+                            (TARGET_120_MS, Color::srgba(0.20, 0.83, 0.60, 0.42)),
+                            (TARGET_60_MS, Color::srgba(0.99, 0.83, 0.07, 0.50)),
+                        ] {
+                            graph.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    bottom: Val::Percent(0.0),
+                                    width: Val::Percent(100.0),
+                                    height: Val::Px(1.0),
+                                    display: Display::None,
+                                    ..default()
+                                },
+                                BackgroundColor(color),
+                                Pickable::IGNORE,
+                                TargetLine { ms },
                             ));
                         }
                         for index in 0..GRAPH_SAMPLES {
@@ -276,13 +589,13 @@ fn setup(mut commands: Commands) {
                                     flex_grow: 1.0,
                                     min_width: Val::Px(0.0),
                                     height: Val::Percent(0.0),
-                                    border: UiRect::top(Val::Px(1.0)),
+                                    border: UiRect::top(Val::Px(1.5)),
                                     ..default()
                                 },
-                                BackgroundColor(Color::srgba(0.35, 0.8, 1.0, 0.10)),
-                                BorderColor::all(Color::srgba(0.5, 0.88, 1.0, 0.85)),
+                                BackgroundColor(tier_bar_fill(PacingTier::Fps60)),
+                                BorderColor::all(tier_accent(PacingTier::Fps60)),
                                 Pickable::IGNORE,
-                                GraphBar(index),
+                                GraphBar { index, tier: None },
                             ));
                         }
                         graph.spawn((
@@ -295,7 +608,7 @@ fn setup(mut commands: Commands) {
                                 margin: UiRect::bottom(Val::Px(-1.0)),
                                 ..default()
                             },
-                            BackgroundColor(Color::WHITE),
+                            BackgroundColor(PARCHMENT_TEXT),
                             Pickable::IGNORE,
                             LiveMarker,
                         ));
@@ -303,7 +616,7 @@ fn setup(mut commands: Commands) {
             });
             root.spawn((
                 Node {
-                    width: Val::Rem(34.0),
+                    width: Val::Rem(35.0),
                     max_width: Val::Percent(100.0),
                     flex_shrink: 0.0,
                     margin: UiRect::right(Val::Auto),
@@ -314,8 +627,8 @@ fn setup(mut commands: Commands) {
                 Visibility::Hidden,
                 DebugRoot,
                 ScrollPosition::default(),
-                BackgroundColor(Color::srgba(0.012, 0.018, 0.016, 0.32)),
-                BorderColor::all(Color::srgba(0.85, 0.95, 0.9, 0.10)),
+                BackgroundColor(PANEL_BG),
+                panel_border_color(),
                 Pickable::IGNORE,
             ))
             .with_children(|panel| {
@@ -323,25 +636,46 @@ fn setup(mut commands: Commands) {
                     .spawn((
                         Node {
                             justify_content: JustifyContent::SpaceBetween,
-                            padding: UiRect::bottom(Val::Rem(0.375)),
+                            align_items: AlignItems::Center,
+                            padding: UiRect::bottom(Val::Rem(0.4)),
                             border: UiRect::bottom(Val::Px(1.0)),
                             ..default()
                         },
-                        BorderColor::all(Color::srgba(0.85, 0.95, 0.95, 0.12)),
+                        BorderColor::all(DIVIDER),
                         Pickable::IGNORE,
                     ))
                     .with_children(|row| {
-                        for text in ["RENDERER / WORLD", "F7 | PgUp / PgDn"] {
-                            row.spawn((
-                                Text::new(text),
+                        row.spawn((
+                            Text::new("RENDERER / WORLD"),
+                            TextFont {
+                                font_size: bevy::text::FontSize::Rem(0.68),
+                                ..default()
+                            },
+                            TextColor(GOLD_TEXT),
+                            Pickable::IGNORE,
+                        ));
+                        row.spawn((
+                            Node {
+                                padding: UiRect::axes(Val::Rem(0.35), Val::Rem(0.1)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: BorderRadius::all(Val::Px(3.0)),
+                                ..default()
+                            },
+                            BackgroundColor(KEYCAP_BG),
+                            BorderColor::all(CARD_BORDER),
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|keycap| {
+                            keycap.spawn((
+                                Text::new("F7 | PgUp / PgDn"),
                                 TextFont {
-                                    font_size: bevy::text::FontSize::Rem(0.65),
+                                    font_size: bevy::text::FontSize::Rem(0.56),
                                     ..default()
                                 },
-                                TextColor(Color::srgb(0.71, 0.86, 0.77)),
+                                TextColor(PARCHMENT_TEXT),
                                 Pickable::IGNORE,
                             ));
-                        }
+                        });
                     });
                 panel
                     .spawn((
@@ -349,8 +683,8 @@ fn setup(mut commands: Commands) {
                             width: Val::Percent(100.0),
                             min_width: Val::Px(0.0),
                             flex_wrap: FlexWrap::Wrap,
-                            column_gap: Val::Rem(0.75),
-                            row_gap: Val::Rem(0.75),
+                            column_gap: Val::Rem(0.5),
+                            row_gap: Val::Rem(0.5),
                             ..default()
                         },
                         Pickable::IGNORE,
@@ -360,17 +694,22 @@ fn setup(mut commands: Commands) {
                             sections
                                 .spawn((
                                     Node {
-                                        flex_basis: Val::Rem(15.0),
+                                        flex_basis: Val::Rem(15.5),
                                         flex_grow: 1.0,
                                         min_width: Val::Px(0.0),
+                                        padding: UiRect::all(Val::Rem(0.45)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(3.0)),
                                         ..default()
                                     },
+                                    BackgroundColor(CARD_BG),
+                                    BorderColor::all(CARD_BORDER),
                                     Text::new(format!("{title}\n")),
                                     TextFont {
-                                        font_size: bevy::text::FontSize::Rem(0.7),
+                                        font_size: bevy::text::FontSize::Rem(0.64),
                                         ..default()
                                     },
-                                    TextColor(Color::srgb(0.71, 0.86, 0.77)),
+                                    TextColor(GOLD_TEXT),
                                     TextShadow {
                                         offset: Vec2::splat(1.0),
                                         ..default()
@@ -381,10 +720,10 @@ fn setup(mut commands: Commands) {
                                     section.spawn((
                                         TextSpan::new("Unavailable"),
                                         TextFont {
-                                            font_size: bevy::text::FontSize::Rem(0.7),
+                                            font_size: bevy::text::FontSize::Rem(0.66),
                                             ..default()
                                         },
-                                        TextColor(Color::srgb(0.96, 0.98, 0.96)),
+                                        TextColor(PARCHMENT_TEXT),
                                         debug::DebugText(index),
                                     ));
                                 });
@@ -478,14 +817,21 @@ fn toggle(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct RefreshUi<'w, 's> {
+    texts: TelemetryTextQuery<'w, 's>,
+    badge: BadgeQuery<'w, 's>,
+    budget_bar: BudgetBarQuery<'w, 's>,
+    bars: GraphBarQuery<'w, 's>,
+    target_lines: TargetLineQuery<'w, 's>,
+    marker: MarkerQuery<'w, 's>,
+}
+
 fn refresh(
     time: Res<Time<Real>>,
     diagnostics: Res<DiagnosticsStore>,
     mut state: ResMut<OverlayState>,
-    mut counters: Query<&mut Text, With<CounterText>>,
-    mut labels: Query<&mut Text, (With<GraphLabel>, Without<CounterText>)>,
-    mut bars: Query<(&GraphBar, &mut Node), Without<LiveMarker>>,
-    mut marker: Query<&mut Node, With<LiveMarker>>,
+    mut ui: RefreshUi,
 ) {
     if !state.visible {
         return;
@@ -496,11 +842,28 @@ fn refresh(
         // Non-finite samples are refused by History::push (no zero reading stored).
         let _ = state.history.push(elapsed_ms);
     }
-    let (heights, ceiling, count) = state.history.graph();
-    for (bar, mut node) in &mut bars {
-        node.height = Val::Percent(heights[bar.0]);
+    let (heights, raw_ms, ceiling, count) = state.history.graph_with_ms();
+    for (mut bar, mut node, mut bg, mut border) in &mut ui.bars {
+        node.height = Val::Percent(heights[bar.index]);
+        let ms = raw_ms[bar.index];
+        if ms > 0.0 {
+            let tier = PacingTier::from_ms(ms);
+            if bar.tier != Some(tier) {
+                bar.tier = Some(tier);
+                *bg = BackgroundColor(tier_bar_fill(tier));
+                *border = BorderColor::all(tier_accent(tier));
+            }
+        }
     }
-    for mut node in &mut marker {
+    for (line, mut node) in &mut ui.target_lines {
+        if count > 0 && line.ms < ceiling {
+            node.display = Display::Flex;
+            node.bottom = Val::Percent((line.ms / ceiling * 100.0) as f32);
+        } else {
+            node.display = Display::None;
+        }
+    }
+    for mut node in &mut ui.marker {
         node.bottom = Val::Percent(heights[GRAPH_SAMPLES - 1]);
     }
     if !state.refresh.tick(time.delta()).just_finished() {
@@ -514,21 +877,88 @@ fn refresh(
         .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
         .and_then(|value| value.smoothed())
         .filter(|value| value.is_finite() && *value >= 0.0);
-    for mut counter in &mut counters {
-        counter.0.clear();
-        match (fps, frame_ms) {
-            (Some(fps), Some(ms)) => {
-                let _ = write!(counter.0, "{fps:.2}\n{ms:.2} ms");
+    let tier = frame_ms.map(PacingTier::from_ms);
+
+    let summary = state.history.summary();
+    for (kind, mut text, mut color) in &mut ui.texts {
+        match *kind {
+            TelemetryText::HeroFps => {
+                text.0.clear();
+                if let Some(fps) = fps {
+                    let _ = write!(text.0, "{fps:.1} FPS");
+                } else {
+                    text.0.push_str("-- FPS");
+                }
+                color.0 = tier.map_or(PARCHMENT_TEXT, tier_accent);
             }
-            _ => counter.0.push_str("-\n- ms"),
+            TelemetryText::Counter => {
+                text.0.clear();
+                if let Some(ms) = frame_ms {
+                    let pct = (ms / TARGET_60_MS * 100.0).min(999.0);
+                    let _ = write!(text.0, "{ms:.2} ms\n60fps budget {pct:.0}%");
+                } else {
+                    text.0.push_str("- ms\n60fps budget -%");
+                }
+            }
+            TelemetryText::Badge => {
+                if let Some(tier) = tier {
+                    text.0.clear();
+                    text.0.push_str(tier.label());
+                    color.0 = tier_accent(tier);
+                }
+            }
+            TelemetryText::Stat(index) => {
+                text.0.clear();
+                match (index, summary) {
+                    (
+                        0,
+                        Some(history::Summary {
+                            one_percent_low_fps: Some(fps),
+                            ..
+                        }),
+                    ) => {
+                        let _ = write!(text.0, "{fps:.0}");
+                    }
+                    (1, Some(s)) => {
+                        let _ = write!(text.0, "{:.1}ms", s.p95_ms);
+                    }
+                    (2, Some(s)) => {
+                        let _ = write!(text.0, "{:.2}ms", s.jitter_ms);
+                    }
+                    (3, Some(s)) => {
+                        let _ = write!(text.0, "{:.1}ms", s.peak_ms);
+                    }
+                    _ => text.0.push('-'),
+                }
+            }
+            TelemetryText::GraphLabel => {
+                text.0.clear();
+                if count == 0 {
+                    text.0.push_str("Frame-time history unavailable");
+                } else {
+                    let _ = write!(
+                        text.0,
+                        "{count} frames | 120/60fps lines | 0..{ceiling:.0} ms"
+                    );
+                }
+            }
         }
     }
-    for mut label in &mut labels {
-        label.0 = if count == 0 {
-            "Frame-time history unavailable".into()
+    if let Some(tier) = tier {
+        let accent = tier_accent(tier);
+        for (mut bg, mut border) in &mut ui.badge {
+            *bg = BackgroundColor(tier_pill_bg(tier));
+            *border = BorderColor::all(accent.with_alpha(0.55));
+        }
+    }
+    for (mut node, mut bg) in &mut ui.budget_bar {
+        if let Some(ms) = frame_ms {
+            let fill = (ms / TARGET_60_MS * 100.0).clamp(0.0, 100.0) as f32;
+            node.width = Val::Percent(fill);
+            *bg = BackgroundColor(tier.map_or(GOLD_TEXT, tier_accent));
         } else {
-            format!("{count} frames | older peaks 2x..32x | 0..{ceiling:.0} ms")
-        };
+            node.width = Val::Percent(0.0);
+        }
     }
 }
 
@@ -536,6 +966,91 @@ fn refresh(
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    /// The panels' left, right and top edges, after opening them with `keys`.
+    fn open(size: UVec2, keys: &[KeyCode]) -> (App, Vec<[f32; 3]>) {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(bevy::render::RenderPlugin {
+                    render_creation: bevy::render::settings::WgpuSettings {
+                        backends: None,
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        resolution: size.into(),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .disable::<bevy::log::LogPlugin>()
+                .disable::<bevy::winit::WinitPlugin>(),
+        )
+        .init_resource::<OverlayState>()
+        .init_resource::<DebugOverlay>()
+        .add_systems(Startup, setup)
+        .add_systems(PostUpdate, fit_debug.after(bevy::ui::UiSystems::Layout));
+        app.finish();
+        app.cleanup();
+        app.update();
+        for key in keys {
+            let world = app.world_mut();
+            world.resource_mut::<ButtonInput<KeyCode>>().press(*key);
+            world.run_system_once(toggle).unwrap();
+            // Paging bounds settle over the next layouts.
+            for _ in 0..4 {
+                app.update();
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+        }
+        let world = app.world_mut();
+        let mut edges = Vec::new();
+        for (node, place) in world
+            .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<OverlayRoot>>()
+            .iter(world)
+        {
+            let (half, centre) = (node.size() / 2.0, place.translation);
+            edges.push([centre.x - half.x, centre.x + half.x, centre.y - half.y]);
+        }
+        for (node, place) in world
+            .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<DebugRoot>>()
+            .iter(world)
+        {
+            let (half, centre) = (node.size() / 2.0, place.translation);
+            edges.push([centre.x - half.x, centre.x + half.x, centre.y - half.y]);
+        }
+        (app, edges)
+    }
+
+    #[test]
+    fn the_overlay_opens_at_the_right_edge_in_its_own_buffer() {
+        for size in [UVec2::new(1280, 800), UVec2::new(480, 800)] {
+            let right = size.x as f32 - 0.5 * bevy::text::RemSize::default().0;
+            let (mut app, alone) = open(size, &[FPS_KEY]);
+            let [left, edge, _] = alone[0];
+            assert!(edge - left > 100.0, "the panel is laid out");
+            assert_eq!(edge, right, "{size}");
+            let (_, both) = open(size, &[FPS_KEY, KeyCode::F7]);
+            assert_eq!(both[0], alone[0], "F7 must not move F6 at {size}: {both:?}");
+            let world = app.world_mut();
+            let (camera, msaa) = world
+                .query_filtered::<(&Camera, &Msaa), (With<OverlayCamera>, Without<Camera2d>)>()
+                .single(world)
+                .unwrap();
+            // Cameras share an image unless their sample counts differ.
+            assert_eq!(*msaa, Msaa::Off);
+            assert!(matches!(
+                camera.clear_color,
+                ClearColorConfig::Custom(Color::NONE)
+            ));
+        }
+    }
 
     #[test]
     fn wrapped_debug_fits_below_performance_and_pages_without_changing_game_input() {

@@ -5,9 +5,20 @@ compressed frame-time history. The newest band keeps up to 32 individual samples
 at the right edge; older pairs fold into peak buckets spanning 2, 4, 8, 16 and
 32 frames toward the left. Peaks preserve stutters rather than averaging them
 away. At most 192 buckets retain up to 2,016 frames, independent of uptime.
-The graph redraws every frame, with a faint reference grid and a white current-value
-marker; numeric labels refresh four times per second. Its labelled vertical range
-adapts to the retained peaks. Reopening F6 starts a new contiguous history.
+The graph redraws every frame, with a faint reference grid, a current-value
+marker, and lines at 120 and 60 FPS when they fit its range; numeric labels
+refresh four times per second. Its labelled vertical range adapts to the
+retained peaks. Reopening F6 starts a new contiguous history.
+
+Bars, FPS and the badge are coloured by the fastest rate the frame time keeps up
+with: 120, 60, 30, or under 30 FPS. Each allows 5% over its budget, because
+frames synchronized to a display land slightly either side of its interval. The
+meter shows the share of a 60 FPS frame budget in use.
+
+Four figures cover the latest 1,000 frames: **1% low** is the mean rate of the
+slowest 1% and stays blank for the first 100 frames, **P95** is the frame time
+95% of frames stay within, **jitter** is the mean change from one frame to the
+next, and **peak** is the slowest frame.
 These are real frame timings, independent of accelerated simulation ticks.
 
 This follows the logarithmic-age history principle in the local
@@ -32,19 +43,20 @@ Unavailable memory reports are labelled rather than replaced with zero.
 Both panels start hidden and do not intercept input. F6 stays on the right;
 F7 uses the left side. If the window cannot fit both widths, F7 wraps beneath
 F6 instead of overlapping it.
-The compact panels use a translucent charcoal background, quiet borders and
-aligned frame metrics. F7 separates renderer/scene data from campaign data and
-reports total mesh assets alongside CPU-retained vertices and indices; these
-remain asset counts rather than rendered geometry or GPU buffer totals.
+The panels use the launcher's dark background and gold trim. F7 separates
+renderer/scene data from campaign data and reports total mesh assets alongside
+CPU-retained vertices and indices; these remain asset counts rather than
+rendered geometry or GPU buffer totals.
 They share a full-window UI camera separate from the original menu's authored
-viewport. When both are hidden the camera does no rendering, and panel sampling
+viewport. It draws into its own transparent buffer, blended over the finished
+frame. When both are hidden the camera does no rendering, and panel sampling
 and formatting stop. Focus the game window or browser canvas before using the
 keys. These diagnostics report Bevy frame cadence, not cinematic video frame
 rate, and do not change simulation state or consume random draws.
 
-The native diagnostic component is visually checked at 1280×800 and 480×800.
-Its wide/narrow captures show actual RADV allocator and whole-GPU VRAM values;
-the synthetic fixture runs no campaign. Unit tests cover independent toggles,
+The panels are visually checked over the launcher at 1280×800 and 480×800 with
+software Vulkan, which reports no whole-GPU VRAM. Captures of the earlier design
+showed actual RADV allocator and VRAM values. Neither set runs a campaign. Unit tests cover independent toggles,
 bounded history, invalid samples, mesh counts and unavailable memory reports.
 Campaign text is bounded to three error excerpts; complete errors remain in
 the existing diagnostic log. Browser compilation passes; these native captures

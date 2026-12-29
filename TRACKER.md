@@ -1852,6 +1852,13 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       panel scroll past its content. Reviewed in headless software-Vulkan
       captures from 640×800 to 1920×1080 with pointer and keyboard input.
       Browser rendering and hardware GPU cost are unmeasured.
+- [x] F6/F7 performance panels (2026-12-29): redesigned in the launcher's dark
+      and gold, with frame-rate tiers, a 60 FPS budget meter, 1% low, P95,
+      jitter and peak over the latest 1,000 frames. Two older defects are fixed
+      with a regression: opening either panel blanked the rest of the screen,
+      because the overlay camera shared the multisampled image, and F6 opened on
+      the left. Reviewed in headless software-Vulkan captures of the launcher at
+      1280×800 and 480×800. Browser rendering and hardware GPUs are unverified.
 - [x] Scene pose and draw-order defects (2026-12-29), found by review and each
       reproduced by a synthetic test first: a refused portrait left its entities
       spawned; a portrait geoset without its material was skipped instead of
