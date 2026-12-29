@@ -48,7 +48,7 @@ campaigns have to run unmodified, scripts and all.
   </tr>
 </table>
 
-<sub>Rendered by PeaceCraft III 0.26.1 plus later fixes on 2026-12-29 from a
+<sub>Rendered by PeaceCraft III 0.26.1 plus later fixes on 2026-12-30 from a
 local 1.29.2.9231 install, and not compared with the original client.
 <a href="docs/screenshots/README.md">Capture details and rendering limits</a>.</sub>
 

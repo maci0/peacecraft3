@@ -1,6 +1,6 @@
 {
   "version": "0.26.1",
-  "captured": "2026-12-29",
+  "captured": "2026-12-30",
   "renderer": "PeaceCraft III production Bevy renderer, offscreen Vulkan on an AMD Radeon RX 7900 XTX (RADV, Mesa 26.3.3)",
   "extent": [
     1280,
@@ -8,7 +8,7 @@
   ],
   "map": "Maps\\Campaign\\Prologue02.w3m",
   "scope": "Locally supplied Legacy 1.29.2.9231 install in Reign of Chaos mode; rendered screenshots only. No pixel-parity claim.",
-  "source_revision": "7462e01d00d2f970caadfcc7f118cf53c6de200e",
+  "source_revision": "353fa821850f28dc0ef8d065f3837623eb9a6089",
   "capture_test": "campaign_entry_gpu_tests::mounted_campaign_hud_and_research_states (--features pcx-play/test-fixtures,peacecraft3/test-fixtures, no display, null audio)",
   "capture_files": {
     "main-menu.png": "main-menu.png",
@@ -20,17 +20,16 @@
   "images": {
     "main-menu.png": "c583e1567af3921d993ba8aacd41c8efa45e63475f7f7d15bc13de85e737936d",
     "chapter-selection.png": "1a6b598e5a619968a0e42b94eb2b835aa8b67a6dab3ece610244b9f9c8b24a7f",
-    "campaign.png": "661ed22b4801aff96ea439b159abe4bab1dcd45b7c0c7fd04e8d7c498a1ad61e",
-    "research-menu.png": "753cd264f43d41ba22ab0c7ca899374244ff33eec60a13bf8a2e925bc0430513",
+    "campaign.png": "a1b99edea6f1612ed3734e9560496e21c899bf02eaa1e12e04f45106e7c058c6",
+    "research-menu.png": "1d9402dff21ba7f33495818e1411658cae69d584299cd9d47c7b34ffbd0d2e1b",
     "quest-log.png": "d10013617d43cd572f84cfb4059e9864f17bd3cafd96f60a6adcd5aff0ed4655"
   },
-  "validation": "One exact capture test passed with zero failed or ignored. All 13 acquisition clock receipts held. Repeated selected-unit PNGs match byte for byte. All five published images were visually inspected.",
+  "validation": "One exact capture test passed with zero failed or ignored. All 15 acquisition clock receipts held. Repeated selected-unit PNGs match byte for byte. campaign.png and research-menu.png were visually inspected; the other three are byte-identical to the previously inspected images.",
   "comparison": "No original-client comparison was run for these captures. Historical full-frame comparisons in README.md describe earlier captures.",
-  "capture_executable_sha256": "1db81b5c263050e10f9778453f12d1c00caf4ccacba0dd99986868d2a479e4e7",
+  "capture_executable_sha256": "d4a26c2e70d511506ebbe80687dd580978f31f949e2fc754f0fd7c908d0c0ef3",
   "toolchain": "rustc/cargo 1.101.0, Rust 2024, unoptimized test profile",
   "features": [
     "pcx-play/test-fixtures",
     "peacecraft3/test-fixtures"
-  ],
-  "capture_revision_note": "The capture executable was built from this revision before one doc comment on pcx_mdl::Sequence::rarity was reworded. Code is identical."
+  ]
 }

@@ -2,10 +2,10 @@
 
 ## 0.26.1 gallery
 
-The five images were captured on 29 December 2026 from the PeaceCraft III
+The five images were captured on 30 December 2026 from the PeaceCraft III
 renderer at 1280×960, using locally supplied Legacy 1.29.2.9231 assets in Reign
 of Chaos mode. The source is the 0.26.1 release plus the commits up to
-`7462e01d`. The test ran offscreen on an AMD Radeon RX 7900 XTX with null audio.
+`353fa821`. The test ran offscreen on an AMD Radeon RX 7900 XTX with null audio.
 
 - `main-menu.png`: Reign of Chaos main menu.
 - `chapter-selection.png`: campaign and chapter selection, with the difficulty menu on Normal.
@@ -13,10 +13,11 @@ of Chaos mode. The source is the 0.26.1 release plus the commits up to
 - `research-menu.png`: source-derived hero skill menu and readiness states.
 - `quest-log.png`: populated quest dialog with Done hovered and a notification behind it.
 
-The capture test passed with `test-fixtures`, verified 13 held-clock receipts,
-and produced byte-identical repeats of the held selected-unit frame. All five
-images were visually reviewed. See [capture provenance](provenance.json) for
-the source revision and PNG hashes.
+The capture test passed with `test-fixtures`, verified 15 held-clock receipts,
+and produced byte-identical repeats of the held selected-unit frame. The two
+images with a health bar were visually reviewed; the other three are
+byte-identical to the previously reviewed set. See
+[capture provenance](provenance.json) for the source revision and PNG hashes.
 
 The gallery has no original-client comparison. Earlier comparisons observed gaps in quest
 borders, row status, scrollbars, world and minimap rendering, font metrics, and
