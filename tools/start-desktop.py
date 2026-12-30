@@ -30,7 +30,7 @@ def start(archive, target, directory):
         with tarfile.open(archive) as bundle:
             bundle.extractall(directory, filter="data")
     program = directory / ("peacecraft3.exe" if "windows" in target else "peacecraft3")
-    plan = subprocess.run([program, "launch", "plan", "roc"], capture_output=True, text=True, timeout=120)
+    plan = subprocess.run([program, "launch", "plan", "1.28c+tft+vanilla+vanilla"], capture_output=True, text=True, timeout=120)
     print(plan.stdout + plan.stderr, flush=True)
     if plan.returncode != 0 or not plan.stdout.startswith("mode "):
         return [f"`launch plan` exited with {plan.returncode}"]
