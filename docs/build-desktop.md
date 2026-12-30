@@ -158,6 +158,18 @@ default. Billing blocked the later October run at
 [`122ecd0`](https://github.com/maci0/peacecraft3/actions/runs/38456169192)
 before its jobs started.
 
+In December 2026 the four archives were first built on Linux, from the sources
+of 0.26.1:
+
+- **Imports**: both macOS executables import the same symbols from the same
+  libraries as the last Xcode builds (388 on ARM64, 398 on Intel). Windows ARM64
+  matches its Visual Studio build; Windows x64 adds two `KERNEL32` functions.
+- **Start**: both Windows archives started on GitHub's runners and kept the game
+  window open for 20 seconds with software Direct3D 12.
+- **Repeatability**: separate runs produced identical macOS and Windows x64
+  executables. This holds for one checkout and Cargo directory, because
+  dependency paths are part of the executable.
+
 The packaging self-test covers all four executable headers and rejects
 malformed or wrong-architecture inputs. A historical Linux cross-check with
 Rust 1.99.0 checked the Windows x64 Rust code and built Blake3 assembly without
