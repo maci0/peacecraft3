@@ -130,9 +130,9 @@ jobs:
             desktop-cross-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-vendor-${{ hashFiles('vendor/**') }}-
       # restore-keys can bring back a registry older than Cargo.lock; the
       # offline build then misses new crates. --locked fetches exactly the
-      # lockfile's checksummed versions.
+      # lockfile's checksummed versions. A cross build also needs the host's.
       - name: Fetch locked dependencies
-        run: rustup run "${PCX_RUST_TOOLCHAIN}" cargo fetch --locked --target '${{ matrix.target }}'
+        run: rustup run "${PCX_RUST_TOOLCHAIN}" cargo fetch --locked --target '${{ matrix.target }}' --target x86_64-unknown-linux-gnu
       - name: Pin SOURCE_DATE_EPOCH to the commit time
         run: |
           sde=$(git log -1 --format=%ct)
