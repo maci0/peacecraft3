@@ -47,11 +47,17 @@ fn statics() -> Vec<(&'static str, bool)> {
         vec![
             ("NSFilenamesPboardType", !NSFilenamesPboardType.is_null()),
             ("AVMediaTypeVideo", !AVMediaTypeVideo.is_null()),
-            ("kTISPropertyUnicodeKeyLayoutData", !kTISPropertyUnicodeKeyLayoutData.is_null()),
+            (
+                "kTISPropertyUnicodeKeyLayoutData",
+                !kTISPropertyUnicodeKeyLayoutData.is_null(),
+            ),
             ("kCFRunLoopDefaultMode", !kCFRunLoopDefaultMode.is_null()),
             ("kCGColorSpaceSRGB", !kCGColorSpaceSRGB.is_null()),
             ("kCTFontAttributeName", !kCTFontAttributeName.is_null()),
-            ("kCVPixelBufferPixelFormatTypeKey", !kCVPixelBufferPixelFormatTypeKey.is_null()),
+            (
+                "kCVPixelBufferPixelFormatTypeKey",
+                !kCVPixelBufferPixelFormatTypeKey.is_null(),
+            ),
             ("NSKeyValueChangeNewKey", !NSKeyValueChangeNewKey.is_null()),
             ("UNErrorDomain", !UNErrorDomain.is_null()),
         ]
@@ -81,7 +87,7 @@ unsafe extern "C" {
 }
 #[link(name = "OpenGL", kind = "framework")]
 unsafe extern "C" {
-    fn glGetError() -> u32;
+    fn CGLGetCurrentContext() -> *mut c_void;
 }
 #[link(name = "QuartzCore", kind = "framework")]
 unsafe extern "C" {
@@ -112,11 +118,17 @@ fn main() {
         failed |= CACurrentMediaTime() <= 0.0;
         println!("NSWindow class: {class:?}, iconv: {converter:?}");
         println!("default Metal device: {:?}", MTLCreateSystemDefaultDevice());
-        println!("default output: {:?}",
-            AudioComponentFindNext(std::ptr::null_mut(), &[0x61756f75, 0x64656620, 0x6170706c, 0, 0]));
+        println!(
+            "default output: {:?}",
+            AudioComponentFindNext(
+                std::ptr::null_mut(),
+                &[0x61756f75, 0x64656620, 0x6170706c, 0, 0]
+            )
+        );
         println!("display 0 UUID: {:?}", CGDisplayCreateUUIDFromDisplayID(0));
-        println!("trusted {}, keyboard {}, OpenGL error {}",
-            AXIsProcessTrusted(), LMGetKbdType(), glGetError());
+        println!("trusted for accessibility: {}", AXIsProcessTrusted());
+        println!("keyboard type: {}", LMGetKbdType());
+        println!("current OpenGL context: {:?}", CGLGetCurrentContext());
     }
     std::process::exit(failed.into());
 }

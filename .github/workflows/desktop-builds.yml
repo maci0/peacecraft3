@@ -51,11 +51,11 @@ on:
 permissions:
   contents: read
 
-# Superseded pull-request runs queue behind nothing: cancel them so the
-# 90-minute native jobs are not spent on a commit nobody will ship.
-# Push and manual runs are never cancelled.
+# A new commit on a pull request cancels the run it supersedes. Every push and
+# manual run gets its own group: in a shared one, each would wait for the
+# native tests of the run before it.
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  group: desktop-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
