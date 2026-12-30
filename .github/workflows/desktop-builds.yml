@@ -148,7 +148,7 @@ jobs:
         timeout-minutes: 80
         run: python3 tools/build-desktop.py --cross "$RUNNER_TEMP/cross" '${{ matrix.target }}'
       - name: Save Rust dependencies
-        if: always()
+        if: always() && steps.rust-cache.outcome == 'success'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
@@ -271,7 +271,7 @@ jobs:
         run: ${{ matrix.python }} tools/build-desktop.py --test-only '${{ matrix.target }}'
       # Only main saves: these caches and the Linux ones share one 10 GB limit.
       - name: Save Rust dependencies
-        if: always() && github.ref == 'refs/heads/main'
+        if: always() && steps.rust-cache.outcome == 'success' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |

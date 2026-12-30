@@ -44,7 +44,7 @@ case "$target" in
         cat > "$scratch/channel.json" <<JSON
 {"channelItems":[{"id":"Microsoft.VisualStudio.Manifests.VisualStudio","version":"17.14.38010.16","type":"Manifest","payloads":[{"fileName":"VisualStudio.vsman","sha256":"$id","size":30443625,"url":"$url"}]}]}
 JSON
-        "$scratch/xwin" --accept-license --arch "${target%%-*}" --cache-dir "$scratch/cache" \
+        "$scratch/xwin" --accept-license --http-retry 5 --arch "${target%%-*}" --cache-dir "$scratch/cache" \
             --manifest "$scratch/channel.json" --crt-version 14.44.17.14 --sdk-version 10.0.22621 \
             splat --output "$scratch/splat"
         mv "$scratch/splat" "$dir/windows"
