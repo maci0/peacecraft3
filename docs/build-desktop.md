@@ -164,10 +164,12 @@ of 0.26.1:
 - **Imports**: both macOS executables import the same symbols from the same
   libraries as the last Xcode builds (388 on ARM64, 398 on Intel). Windows ARM64
   matches its Visual Studio build; Windows x64 adds two `KERNEL32` functions.
-- **Start**: both Windows archives started on GitHub's runners and kept the game
-  window open for 20 seconds with software Direct3D 12.
-- **Repeatability**: separate runs produced identical macOS and Windows x64
-  executables. This holds for one checkout and Cargo directory, because
+- **Start**: all four archives started on GitHub's runners and kept the game
+  window open for 20 seconds, with software Direct3D 12 on Windows and Metal on
+  macOS 15. The macOS loader found every import, and `codesign` accepted the
+  ARM64 signature.
+- **Repeatability**: separate runs produced identical executables for each
+  target. This holds for one checkout and Cargo directory, because
   dependency paths are part of the executable.
 
 The packaging self-test covers all four executable headers and rejects
