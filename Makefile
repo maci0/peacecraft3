@@ -103,9 +103,10 @@ test: ## Common loop: test one package (gated features auto-on), e.g. `make test
 test-full: ## Full workspace gate (PLAN.md): features + all tests, local-input gates ignored
 	$(CARGO) test --workspace $(LOCKED) --features $(FULL_FEATURES)
 
-test-py: ## Python tool tests: profile helpers + rea driver (stdlib only)
+test-py: ## Python tool tests: profile helpers, rea driver, macOS stubs (stdlib only)
 	python3 -m unittest discover -s tools -p 'test_profile*.py'
 	python3 -m unittest discover -s tests/tools -p 'test_*.py'
+	python3 tools/apple-stubs/test_apple_stubs.py
 	@printf 'test-py: not running tools/test_wasm_gate.py here (32-bit WASM gate guard; run manually: python3 -m unittest discover -s tools -t tools -p test_wasm_gate.py; see docs/re-notes/wasm-test-gate.md)\n'
 # Pinned venv per tools/original-game-reference/README.md; plain
 # python3 without jsonschema skips/fails those suites with a bare

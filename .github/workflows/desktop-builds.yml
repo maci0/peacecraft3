@@ -15,6 +15,8 @@ on:
       # crates/ (pcx-play chapter scenarios, generator and RPL fixtures).
       - 'tests/play/**'
       - 'tools/build-desktop.py'
+      - 'tools/setup-desktop-cross.sh'
+      - 'tools/apple-stubs/**'
       - '.github/workflows/desktop-builds.yml'
   pull_request:
     paths:
@@ -29,14 +31,27 @@ on:
       # crates/ (pcx-play chapter scenarios, generator and RPL fixtures).
       - 'tests/play/**'
       - 'tools/build-desktop.py'
+      - 'tools/setup-desktop-cross.sh'
+      - 'tools/apple-stubs/**'
       - '.github/workflows/desktop-builds.yml'
+
+# What is checked before an archive is published, and what is not:
+#   desktop       builds on Linux and uploads the archive. It checks the
+#                 executable's format, CPU and, on macOS, imports and signature,
+#                 then the archive's checksum. NO test runs before the upload:
+#                 neither Windows nor macOS programs can run there.
+#   native-tests  runs the unit tests on the target OS, from a separate native
+#                 build. A failure turns the run red but does not stop or
+#                 withdraw the archive.
+#   native-start  starts the published executable on the target OS.
+# Before using an archive for a release, wait for all three.
 
 # Path filter note: the push/pull_request paths lists above are allow-lists, so a change touching only paths outside them creates no run at all and prints nothing here. This workflow only builds, tests and packages the desktop binary, whose inputs are the listed paths; the wider checks (make verify) are local/pre-push.
 
 permissions:
   contents: read
 
-# Superseded pull-request runs queue behind nothing: cancel them so four
+# Superseded pull-request runs queue behind nothing: cancel them so the
 # 90-minute native jobs are not spent on a commit nobody will ship.
 # Push and manual runs are never cancelled.
 concurrency:
@@ -57,6 +72,134 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # The SDE step reads HEAD's commit time; pinning depth 1 keeps
+          # that single commit explicit instead of relying on checkout's
+          # default shallow fetch.
+          fetch-depth: 1
+      - name: Install pinned Rust and LLVM
+        run: |
+          rustup toolchain install "${PCX_RUST_TOOLCHAIN}" --profile minimal --target '${{ matrix.target }}'
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 llvm-18
+      # Downloads are pinned by SHA-256. The Windows files are Microsoft's CRT
+      # and SDK, under their licence. macOS uses no Apple SDK. Neither is part
+      # of the archive.
+      - name: Install cross-build tools
+        env:
+          LLVM_BIN: /usr/lib/llvm-18/bin
+        run: tools/setup-desktop-cross.sh '${{ matrix.target }}' "$RUNNER_TEMP/cross"
+      # Cargo judges the vendored [patch] path crates fresh by mtime, and a
+      # fresh checkout makes every one newer than the cached build, which
+      # rebuilt them and the whole Bevy graph above them on every run. Pin
+      # their mtimes; the cache prefix carries the vendor/ content hash, so
+      # a vendor change never restores a target built from older sources.
+      - name: Pin vendored source mtimes
+        run: find vendor -type f -exec touch -t 200001010000 {} +
+      # Restore and save are split so a failed or timed-out job still saves.
+      # Each run saves under its own key and restores the newest by prefix:
+      # an exact-key hit would skip the save and never keep what this run
+      # added (the test build's artifacts).
+      - name: Restore Rust dependencies
+        id: rust-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: desktop-cross-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-vendor-${{ hashFiles('vendor/**') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            desktop-cross-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-vendor-${{ hashFiles('vendor/**') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}-
+            desktop-cross-${{ matrix.target }}-rust-${{ env.PCX_RUST_TOOLCHAIN }}-vendor-${{ hashFiles('vendor/**') }}-
+      # restore-keys can bring back a registry older than Cargo.lock; the
+      # offline build then misses new crates. --locked fetches exactly the
+      # lockfile's checksummed versions.
+      - name: Fetch locked dependencies
+        run: rustup run "${PCX_RUST_TOOLCHAIN}" cargo fetch --locked --target '${{ matrix.target }}'
+      - name: Pin SOURCE_DATE_EPOCH to the commit time
+        run: |
+          sde=$(git log -1 --format=%ct)
+          echo "SOURCE_DATE_EPOCH=$sde" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$sde"
+      - name: Check packaging helper
+        run: |
+          python3 tools/build-desktop.py --self-test
+          python3 tools/apple-stubs/test_apple_stubs.py
+      # Ten minutes inside the job limit: a slow build fails here instead of
+      # cancelling the job, so the cache save below still runs.
+      - name: Build and package (tests run in native-tests)
+        timeout-minutes: 80
+        run: python3 tools/build-desktop.py --cross "$RUNNER_TEMP/cross" '${{ matrix.target }}'
+      - name: Save Rust dependencies
+        if: always()
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      # Verify before publishing: upload-artifact copies dist/ verbatim, so
+      # a checksum-mismatched pair must fail here, before it is uploaded as
+      # a job artifact a reader could download as a verified release.
+      - name: Verify archive pair before upload
+        if: success()
+        run: |
+          python3 - '${{ matrix.target }}' <<'PY'
+          import glob, hashlib, os, sys
+          target = sys.argv[1]
+          archives = sorted(
+              p for pat in (f"dist/peacecraft3-*-{target}.zip", f"dist/peacecraft3-*-{target}.tar.gz")
+              for p in glob.glob(pat))
+          if len(archives) != 1:
+              print(f"error: expected one archive for {target} in dist/, found {archives}", file=sys.stderr)
+              sys.exit(1)
+          archive = archives[0]
+          fields = open(archive + ".sha256", encoding="utf-8").read().split()
+          digest = hashlib.sha256()
+          with open(archive, "rb") as stream:
+              for block in iter(lambda: stream.read(1024 * 1024), b""):
+                  digest.update(block)
+          if len(fields) != 2 or fields[0] != digest.hexdigest() or fields[1] != os.path.basename(archive):
+              print(f"error: checksum pair mismatch for {archive}", file=sys.stderr)
+              sys.exit(1)
+          print(f"{archive}: OK")
+          PY
+      # if-no-files-found: warn (not error) with if: always(): a failed build
+      # must still upload whatever dist/ holds for diagnosis, and must not
+      # fail a second time for having nothing to upload. A successful build
+      # was already checked by the verify step above.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: peacecraft3-${{ matrix.target }}
+          path: dist/peacecraft3-*-${{ matrix.target }}.*
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  # The unit tests need the target OS. This job is separate so that nobody
+  # waits for these runners to get an archive.
+  native-tests:
+    name: tests ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -121,15 +264,14 @@ jobs:
           sde=$(git log -1 --format=%ct)
           echo "SOURCE_DATE_EPOCH=$sde" >> "$GITHUB_ENV"
           echo "SOURCE_DATE_EPOCH=$sde"
-      - name: Check packaging helper
-        run: ${{ matrix.python }} tools/build-desktop.py --self-test
       # Ten minutes inside the job limit: a slow build fails here instead of
       # cancelling the job, so the cache save below still runs.
-      - name: Build, test, and package
+      - name: Build and run the tests
         timeout-minutes: 80
-        run: ${{ matrix.python }} tools/build-desktop.py '${{ matrix.target }}'
+        run: ${{ matrix.python }} tools/build-desktop.py --test-only '${{ matrix.target }}'
+      # Only main saves: these caches and the Linux ones share one 10 GB limit.
       - name: Save Rust dependencies
-        if: always()
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
@@ -137,43 +279,44 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
-      # Verify before publishing: upload-artifact copies dist/ verbatim, so
-      # a checksum-mismatched pair must fail here, before it is uploaded as
-      # a job artifact a reader could download as a verified release.
-      # Python (not sha256sum): macOS runners have no GNU sha256sum.
-      - name: Verify archive pair before upload
-        if: success()
-        run: |
-          ${{ matrix.python }} - '${{ matrix.target }}' <<'PY'
-          import glob, hashlib, os, sys
-          target = sys.argv[1]
-          archives = sorted(
-              p for pat in (f"dist/peacecraft3-*-{target}.zip", f"dist/peacecraft3-*-{target}.tar.gz")
-              for p in glob.glob(pat))
-          if len(archives) != 1:
-              print(f"error: expected one archive for {target} in dist/, found {archives}", file=sys.stderr)
-              sys.exit(1)
-          archive = archives[0]
-          fields = open(archive + ".sha256", encoding="utf-8").read().split()
-          digest = hashlib.sha256()
-          with open(archive, "rb") as stream:
-              for block in iter(lambda: stream.read(1024 * 1024), b""):
-                  digest.update(block)
-          if len(fields) != 2 or fields[0] != digest.hexdigest() or fields[1] != os.path.basename(archive):
-              print(f"error: checksum pair mismatch for {archive}", file=sys.stderr)
-              sys.exit(1)
-          print(f"{archive}: OK")
-          PY
-      # if-no-files-found: warn (not error) with if: always(): a failed build
-      # must still upload whatever dist/ holds for diagnosis, and must not
-      # fail a second time for having nothing to upload. A successful build
-      # was already checked by the verify step above.
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
+
+  # Proves that the published executable loads: every system library and symbol
+  # it imports exists there, and macOS accepts its signature. No game assets are
+  # on the runner, so it does not show that the game renders.
+  native-start:
+    name: start ${{ matrix.target }}
+    needs: desktop
+    # A failed build of one target must not hide the result of the others.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            python: python
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            python: python
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            python: python3
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            python: python3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: peacecraft3-${{ matrix.target }}
-          path: dist/peacecraft3-*-${{ matrix.target }}.*
-          if-no-files-found: warn
-          retention-days: 14
-          compression-level: 0
-          overwrite: true
+          path: dist
+      - name: Start the published executable
+        run: ${{ matrix.python }} tools/start-desktop.py dist '${{ matrix.target }}'

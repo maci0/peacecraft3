@@ -7,9 +7,10 @@ bump all three together) and committed `Cargo.lock`. An ambient
 `PCX_RUST_TOOLCHAIN` naming anything else makes the helper refuse, so a
 shipped binary is never silently built by a drifting `stable`. Build and test commands
 treat warnings as errors, including when `RUSTFLAGS` is already set. Workspace
-crates apply the same policy to local Cargo commands. Each job builds and tests
-the executable on its target OS and CPU, verifies its header, and uploads an
-archive with a SHA-256 checksum. Upload runs even when the build step fails
+crates apply the same policy to local Cargo commands. Linux runners build all
+four targets, verify each executable's header, and upload an archive with a
+SHA-256 checksum. No test runs before that upload; see
+[What is checked](#what-is-checked-before-and-after-publishing). Upload runs even when the build step fails
 (`if: always()`, `if-no-files-found: warn`, `overwrite: true`) so partial
 `dist/` output survives for diagnosis; a separate success-only step
 before the upload requires exactly one archive for the job's target and
@@ -26,7 +27,7 @@ runner cannot require that runner's CPU. An ambient `RUSTFLAGS` or
 refuse rather than silently raise the shipped level: features compose
 around the generic pin instead of being shadowed by it.
 
-| OS | CPU | Rust target | GitHub runner | Download |
+| OS | CPU | Rust target | Runner for tests | Download |
 | --- | --- | --- | --- | --- |
 | Windows | Intel / AMD x64 | `x86_64-pc-windows-msvc` | `windows-2025` | `.zip` |
 | Windows | ARM64 | `aarch64-pc-windows-msvc` | `windows-11-arm` | `.zip` |
@@ -35,15 +36,53 @@ around the generic pin instead of being shadowed by it.
 
 These explicit runner labels match the architectures documented in
 [GitHub's runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-Windows uses the
+A native Windows build uses the
 [MSVC targets](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html)
-and the runner's Visual Studio C++ tools / Windows SDK; macOS uses the
+and Visual Studio's C++ tools and Windows SDK; a native macOS build uses the
 [Darwin targets](https://doc.rust-lang.org/rustc/platform-support/apple-darwin.html)
 and Xcode's SDK. The local Python helper uses only the standard library.
 [upload-artifact v6](https://github.com/actions/upload-artifact/tree/v6) requires
 Actions runner 2.327.1 or newer, as provided by the hosted runners.
 
-## Run a build
+## Build on Linux
+
+An x86_64 Linux machine with `clang`, LLVM and rustup builds every target:
+
+```sh
+rustup toolchain install 1.101.0 --profile minimal --target aarch64-apple-darwin
+tools/setup-desktop-cross.sh aarch64-apple-darwin .scratch/cross-mac
+cargo fetch --locked
+python3 tools/build-desktop.py --cross .scratch/cross-mac aarch64-apple-darwin
+```
+
+Set `LLVM_BIN` if the LLVM tools are not on `PATH`. Use one tools directory per
+target. All targets link with the LLD in the pinned Rust toolchain, and need a C
+compiler only for the hashing code in `blake3`.
+
+- **Windows** uses Microsoft's C runtime and Windows SDK. The setup script
+  downloads them with [xwin](https://github.com/Jake-Shadle/xwin) and accepts
+  Microsoft's licence. `/Brepro` replaces the link time in the header with a
+  hash, so repeated builds match.
+- **macOS** uses no Apple SDK.
+  [`tools/apple-stubs`](../tools/apple-stubs/README.md) writes the linker stubs
+  from the bindings in the crates being linked, plus the libSystem export list
+  that ships with Zig. The executable records SDK 15.5, as the Xcode builds did,
+  because AppKit picks its behaviour from that number.
+
+## What is checked before and after publishing
+
+| When | Job | What it checks |
+| --- | --- | --- |
+| Before the upload | `desktop` | Format and CPU header, archive checksum; on macOS also that every import has a known origin, and the arm64 signature |
+| After the upload | `native-tests` | The unit tests on the target OS, from a separate native build |
+| After the upload | `native-start` | The published executable starts on the target OS, finds every library and symbol, and keeps its window open for 20 seconds |
+
+An archive can therefore appear before its tests finish, and a failed test does
+not withdraw it. It turns the workflow run red. The tests cover the same source
+built by the native toolchain, not the published executable. Before using an
+archive in a release, wait for all three jobs.
+
+## Build and test on the target OS
 
 On a Windows or macOS machine of the matching architecture, install Python 3,
 Rust through rustup, and the platform compiler. Use Visual Studio C++ build
@@ -65,13 +104,14 @@ The helper rejects a different compiler host, builds release binaries, runs unit
 tests in that same release profile, checks PE / Mach-O OS and CPU headers, reads
 the version and licence from the workspace manifest, and packages into `dist/`.
 Tests reuse the built dependencies instead of compiling
-Bevy again in a second profile.
+Bevy again in a second profile. `--test-only` runs just the tests.
 macOS tar archives preserve executable permissions during artifact download.
 The workflow `.github/workflows/desktop-builds.yml` runs this same helper on
+Linux with `--cross`, and on the target OS with `--test-only`, for
 pushes / pull requests affecting the build, and offers a manual **Desktop builds**
 action. Download the target archive and SHA-256 checksum from its successful job.
-Artifacts are retained for 14 days. Each job is independent, so a failure on
-one target does not cancel the others.
+Artifacts are retained for 14 days. A failure on one target does not cancel the
+others.
 
 ## Run the packaged game
 
@@ -121,10 +161,11 @@ The packaging self-test covers all four executable headers and rejects
 malformed or wrong-architecture inputs. A historical Linux cross-check with
 Rust 1.99.0 checked the Windows x64 Rust code and built Blake3 assembly without
 linking a Windows executable. The ARM64 cross-check stopped at missing
-Microsoft CRT headers. The native Windows runners supply the SDK and CRT.
+Microsoft CRT headers, which the setup script now supplies.
 
 The runners do not supply original game assets. Tests that need them are
 ignored or return early without exercising those paths. Native rendering and
 audio behavior remain unverified.
-The executables are unsigned and ship without installers or notarization.
+The executables ship without installers or notarization. Windows and Intel Mac
+executables are unsigned; Apple Silicon ones carry only an ad-hoc signature.
 Compatibility with macOS versions older than the macOS 15 runners is unverified.

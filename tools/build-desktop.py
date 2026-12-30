@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Compile and test on the target OS, then package the game executable.
+"""Compile the game executable for a desktop OS and package it.
+
+On the target OS this also runs the unit tests before packaging. With
+`--cross DIR` a Linux host builds and packages it instead, using the tools that
+`tools/setup-desktop-cross.sh` put in DIR; the tests cannot run there, so
+`--test-only` runs them on the target OS separately.
 
 The archive ships the executable plus the licence texts and run notes its
 recipients need: the workspace licence (`MIT OR Apache-2.0`), the embedded
@@ -20,6 +25,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -49,6 +55,14 @@ SHIPPED_TARGET_CPU = "generic"
 # local build; a different one is refused so a shipped binary is never
 # silently built by an ambient `stable` that drifted.
 SHIPPED_RUST_TOOLCHAIN = "1.101.0"
+
+# SDK version recorded in macOS executables linked on Linux. AppKit picks its
+# behaviour from it, so keep the one Xcode recorded in the native builds.
+SHIPPED_MACOS_SDK = "15.5"
+
+# Symbols whose Rust binding names an umbrella framework, with the framework
+# that owns them (from the import table of the native Xcode build).
+MACOS_SYMBOL_OWNERS = ("UCKeyTranslate=CoreServices",)
 
 # Archive timestamps honour SOURCE_DATE_EPOCH (reproducible-builds.org):
 # CI sets it from the commit time; unset, the ZIP epoch floor applies, so
@@ -241,6 +255,41 @@ def shipped_rustflags(environment, root=None):
     return flags + (" " + remap if remap else "")
 
 
+def add_rustflags(environment, flags):
+    """Append flags to whichever variable shipped_rustflags() filled."""
+    if "CARGO_ENCODED_RUSTFLAGS" in environment:
+        environment["CARGO_ENCODED_RUSTFLAGS"] += "".join("\x1f" + flag for flag in flags)
+    else:
+        environment["RUSTFLAGS"] += "".join(" " + flag for flag in flags)
+
+
+def cross_environment(environment, target, tools, deployment_target):
+    """Compiler, linker and library settings to build `target` on Linux."""
+    env = dict(environment)
+    name = target.replace("-", "_")
+    env["PATH"] = str(tools / "bin") + os.pathsep + env.get("PATH", "")
+    # The pinned Rust toolchain ships the linker, so its version is pinned too.
+    env[f"CARGO_TARGET_{name.upper()}_LINKER"] = "rust-lld"
+    if "windows" in target:
+        arch = target.split("-")[0]
+        crt, sdk = tools / "windows" / "crt", tools / "windows" / "sdk"
+        env["LIB"] = ";".join(str(path) for path in (
+            crt / "lib" / arch, sdk / "lib" / "um" / arch, sdk / "lib" / "ucrt" / arch))
+        env["INCLUDE"] = ";".join(str(path) for path in (
+            crt / "include", *(sdk / "include" / part for part in ("ucrt", "um", "shared"))))
+        env[f"CC_{name}"], env[f"AR_{name}"] = "clang-cl", "llvm-lib"
+        # Without /Brepro the header holds the link time, so no two builds match.
+        add_rustflags(env, ["-Clink-arg=/Brepro"])
+    else:
+        env["SDKROOT"] = str(tools / "macos-stubs")
+        env[f"CC_{name}"], env[f"AR_{name}"] = "clang", "llvm-ar"
+        # rustc would record the oldest supported macOS as the SDK version.
+        add_rustflags(env, ["-Clinker-flavor=ld64.lld"] + [
+            "-Clink-arg=" + value for value in
+            ("-platform_version", "macos", deployment_target, SHIPPED_MACOS_SDK)])
+    return env
+
+
 def verify_header(data, target):
     """Reject an executable for the wrong OS or CPU before naming its archive."""
     arm = target.startswith("aarch64")
@@ -325,6 +374,17 @@ def self_test():
     assert shipped_build_env({}, PurePosixPath("C:/a=b%c"))["BUILD_PATH_PREFIX_MAP"] == "C%./a%+b%#c=."
     assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({}, PurePosixPath("/some/checkout"))
     assert "--remap-path-prefix=/some/checkout=." in shipped_rustflags({"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=generic"}, PurePosixPath("/some/checkout"))
+    # Cross builds: settings are per target, appended after the shipped pins.
+    windows = cross_environment(
+        {"RUSTFLAGS": "-Dwarnings", "PATH": "/bin"}, TARGETS[1], PurePosixPath("/t"), None)
+    assert windows["RUSTFLAGS"] == "-Dwarnings -Clink-arg=/Brepro"
+    assert windows["CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER"] == "rust-lld"
+    assert windows["LIB"].split(";")[0] == "/t/windows/crt/lib/aarch64"
+    assert windows["PATH"].startswith("/t/bin")
+    mac = cross_environment({"CARGO_ENCODED_RUSTFLAGS": "-Dwarnings"}, TARGETS[2], PurePosixPath("/t"), "10.12")
+    assert mac["SDKROOT"] == "/t/macos-stubs" and mac["CC_x86_64_apple_darwin"] == "clang"
+    assert mac["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")[-2:] == [
+        "-Clink-arg=10.12", "-Clink-arg=" + SHIPPED_MACOS_SDK]
     member = deterministic_member("x", 3, 0o755, _ZIP_EPOCH_FLOOR)
     assert (member.mtime, member.uid, member.gid, member.uname, member.gname) == (_ZIP_EPOCH_FLOOR, 0, 0, "", "")
     # Baseline enables cannot widen the level and stay accepted.
@@ -623,12 +683,18 @@ def write_checksum(archive):
     return checksum_target
 
 
-def build(target):
+def build(target, cross=None, test_only=False):
     root = Path(__file__).resolve().parent.parent
     os.chdir(root)
-    toolchain = shipped_toolchain(os.environ) + "-" + target
+    toolchain = shipped_toolchain(os.environ) + ("" if cross else "-" + target)
     version = subprocess.check_output(["rustup", "run", toolchain, "rustc", "-Vv"], text=True)
-    if "host: " + target not in version.splitlines():
+    if cross:
+        cross = Path(cross).resolve()
+        if "host: x86_64-unknown-linux-gnu" not in version.splitlines():
+            raise RuntimeError("--cross needs an x86_64 Linux host")
+        if not (cross / "bin").is_dir():
+            raise RuntimeError(f"{cross} has no cross tools; run tools/setup-desktop-cross.sh {target} {cross}")
+    elif "host: " + target not in version.splitlines():
         raise RuntimeError("build on the target OS with its native Rust toolchain")
     print(version, flush=True)
     cargo = ["rustup", "run", toolchain, "cargo"]
@@ -652,11 +718,35 @@ def build(target):
         print(f"build-desktop: {label} {time.monotonic() - started:.1f}s", file=sys.stderr, flush=True)
         return result
 
-    timed("build --release", lambda: subprocess.run(cargo + ["build", "--release"] + args, check=True, env=environment))
-    timed("test --release", lambda: subprocess.run(cargo + ["test", "--release"] + args, check=True, env=environment))
+    stubs_tool = [sys.executable, str(root / "tools" / "apple-stubs" / "apple_stubs.py")]
+    if cross:
+        deployment_target = None
+        if "apple" in target:
+            deployment_target = subprocess.check_output(
+                ["rustup", "run", toolchain, "rustc", "--print", "deployment-target", "--target", target],
+                text=True).strip().partition("=")[2]
+            generate = [*stubs_tool, "generate", "--arch", "arm64" if target.startswith("aarch64") else "x86_64",
+                        "--out", str(cross / "macos-stubs"), "--libsystem", str(cross / "libSystem.tbd"),
+                        "--cargo-manifest", str(root / "Cargo.toml")]
+            for owner in MACOS_SYMBOL_OWNERS:
+                generate += ["--owner", owner]
+            timed("macOS stubs", lambda: subprocess.run(generate, check=True))
+        environment = cross_environment(environment, target, cross, deployment_target)
+        for tool in ("clang", "clang-cl", "llvm-ar", "llvm-lib"):
+            if shutil.which(tool, path=environment["PATH"]) is None:
+                raise RuntimeError(f"{tool} not found; run tools/setup-desktop-cross.sh")
+    if not test_only:
+        timed("build --release", lambda: subprocess.run(cargo + ["build", "--release"] + args, check=True, env=environment))
+    if not cross:
+        timed("test --release", lambda: subprocess.run(cargo + ["test", "--release"] + args, check=True, env=environment))
+    if test_only:
+        print("Tested " + target + "; nothing packaged", flush=True)
+        return
     binary_name = "peacecraft3.exe" if "windows" in target else "peacecraft3"
     binary = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / target / "release" / binary_name
     verify_header(binary.read_bytes(), target)
+    if cross and "apple" in target:
+        subprocess.run([*stubs_tool, "check", str(binary), "--stubs", str(cross / "macos-stubs")], check=True)
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     version, license_expr = workspace_metadata(root)
@@ -711,17 +801,21 @@ def build(target):
         staging.unlink(missing_ok=True)
         raise
     write_checksum(archive)
-    print("Built, tested, and verified " + str(archive), flush=True)
+    outcome = "Built on Linux, NOT tested, and packaged " if cross else "Built, tested, and verified "
+    print(outcome + str(archive), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=TARGETS, nargs="?")
     parser.add_argument("--self-test", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cross", metavar="DIR", help="build on Linux with the tools in DIR; tests do not run")
+    mode.add_argument("--test-only", action="store_true", help="run the tests on the target OS; package nothing")
     options = parser.parse_args()
     if options.self_test:
         self_test()
     elif options.target:
-        build(options.target)
+        build(options.target, options.cross, options.test_only)
     else:
         parser.error("supply a target or --self-test")
