@@ -182,6 +182,7 @@ class Declarations:
         self.arch = arch
         self.libraries = set()   # (kind, name)
         self.symbols = {}        # name -> {library or None: origin}
+        self.inferred = set()    # (name, library) taken from the crate, not the block
 
     def add(self, symbol, library, origin):
         self.symbols.setdefault(symbol, {}).setdefault(library, origin)
@@ -191,7 +192,7 @@ class Declarations:
         if not directory.is_dir():
             raise StubError(f"source directory not found: {directory}")
         label = label or directory.name
-        crate_links, unnamed = set(), []
+        crate_links, unnamed, explicit = set(), [], set()
         for path in sorted(directory.rglob("*")):
             if path.suffix not in (".rs", ".zig") or not path.is_file():
                 continue
@@ -219,11 +220,12 @@ class Declarations:
                 continue
             for kind, name in _BUILD_LINK.findall(raw):
                 crate_links.add((kind or "dylib", name))
+            file_links, file_unnamed = set(), []
             for block in _RUST_BLOCK.finditer(text):
                 links = linked_libraries(attributes_before(text, block.start()), self.arch, features)
                 if links is None:
                     continue
-                self.libraries.update(links)
+                explicit.update(links)
                 opening = block.end() - 1
                 body = text[opening:matching(text, opening, "{", "}")]
                 items, renamed = [], None
@@ -235,19 +237,29 @@ class Declarations:
                     items.append((renamed or item.group(2), f"{origin}:{line}"))
                     renamed = None
                 if not items:
-                    crate_links.update(links)
+                    file_links.update(links)
                 for symbol, place in items:
                     if links:
                         for library in links:
                             self.add(symbol, library, place)
                     else:
-                        unnamed.append((symbol, place))
-        self.libraries.update(crate_links)
-        # A binding crate names its framework once and declares symbols elsewhere.
-        named = {link for link in crate_links
-                 if link[0] == "framework" or link[1] not in (*SYSTEM_ALIASES, "objc")}
-        for symbol, place in unnamed:
-            self.add(symbol, next(iter(named)) if len(named) == 1 else None, place)
+                        file_unnamed.append((symbol, place))
+            unnamed.append((file_links, file_unnamed))
+        self.libraries.update(crate_links | explicit)
+        # An empty `#[link]` block names the library for the other blocks in its
+        # file. Failing that, a binding crate names its one framework once and
+        # declares symbols in other files. Several candidates are no hint at all.
+        # That is only an inference, so an Objective-C runtime name outranks it:
+        # objc2 names Foundation at crate level but declares libobjc's functions.
+        for file_links, items in unnamed:
+            named = {link for link in file_links or crate_links | explicit
+                     if link[0] == "framework" or link[1] not in (*SYSTEM_ALIASES, "objc")}
+            for symbol, place in items:
+                inferred = len(named) == 1 and not OBJC_RUNTIME.match(symbol)
+                library = next(iter(named)) if inferred else None
+                self.add(symbol, library, place)
+                if library:
+                    self.inferred.add((symbol, library))
 
 
 def cargo_packages(manifest, target):
@@ -347,7 +359,7 @@ def generate(options):
     libraries |= {("dylib", name) for name in options.library}
 
     system = tbd_exports(options.libsystem, arch)
-    exports, reexports, origins, unassigned = {}, {}, {}, {}
+    exports, reexports, origins, unassigned, conflicts = {}, {}, {}, {}, {}
 
     def export(library, symbol, origin):
         exports.setdefault(library, set()).add(symbol)
@@ -356,6 +368,9 @@ def generate(options):
     for symbol, claims in declared.symbols.items():
         named = {library: place for library, place in claims.items()
                  if library and library[1] not in SYSTEM_ALIASES}
+        stated = {library: place for library, place in named.items()
+                  if (symbol, library) not in declared.inferred}
+        named = stated or named
         if symbol in owners:
             export(owners[symbol], symbol, "--owner")
             # The program asks for the declared library, which passes the owner through.
@@ -365,6 +380,8 @@ def generate(options):
         elif "_" + symbol in system:
             continue
         elif named:
+            if len(named) > 1:
+                conflicts["_" + symbol] = {":".join(library): place for library, place in named.items()}
             for library, place in named.items():
                 export(library, symbol, place)
         elif OBJC_RUNTIME.match(symbol):
@@ -410,7 +427,7 @@ def generate(options):
     manifest = {
         "arch": arch,
         "libsystem_sha256": hashlib.sha256(Path(options.libsystem).read_bytes()).hexdigest(),
-        "origins": origins, "unassigned": unassigned, "unknown_libraries": sorted(skipped),
+        "origins": origins, "conflicts": conflicts, "unassigned": unassigned, "unknown_libraries": sorted(skipped),
     }
     (out / "apple-stubs.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"apple-stubs: {len(system)} libSystem symbols, {len(origins)} from bindings; "
@@ -507,6 +524,9 @@ def check(options):
         for symbol, library in program["imports"].items():
             if library != system and symbol not in origins:
                 problems.append(f"{symbol} ({library}) has no recorded origin")
+            elif library != system and symbol in manifest["conflicts"]:
+                problems.append(f"{symbol} was bound to {library}, but the sources name " +
+                                " and ".join(sorted(manifest["conflicts"][symbol])) + "; add --owner")
     different = {}
     if options.reference:
         reference = read_program(options.reference)

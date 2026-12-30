@@ -147,6 +147,41 @@ class Generate(unittest.TestCase):
             '#[link(name = "CoreMIDI", kind = "framework")]\nextern "C" {}\n')
         self.assertIn("AudioObjectGetPropertyData", self.generate()["unassigned"])
 
+    def test_empty_link_block_speaks_for_its_file_not_a_crate_with_several(self):
+        (self.source / "ffi.rs").write_text(
+            '#[link(name = "CoreVideo", kind = "framework")]\nextern "C" {}\n'
+            '#[link(name = "Carbon", kind = "framework")]\nextern "C" { fn LMGetKbdType(); }\n'
+            'extern "C" { fn CVDisplayLinkRelease(); }\n')
+        (self.source / "loop.rs").write_text('extern "C" { fn CFRunLoopPerformBlock(); }\n')
+        manifest = self.generate()
+        self.assertIn("CFRunLoopPerformBlock", manifest["unassigned"])
+        self.assertNotIn("CFRunLoopPerformBlock", self.framework("CoreVideo"))
+        self.assertIn("'_CVDisplayLinkRelease'", self.framework("CoreVideo"))
+
+    def test_two_named_libraries_conflict_until_an_owner_is_given(self):
+        for name in ("One", "Two"):
+            (self.source / f"{name}.rs").write_text(
+                f'#[link(name = "{name}", kind = "framework")]\nextern "C" {{ fn shared(); }}\n')
+        self.assertEqual(list(self.generate()["conflicts"]), ["_shared"])
+        manifest = self.generate("--owner", "shared=Two")
+        self.assertEqual(manifest["conflicts"], {})
+        self.assertNotIn("_shared", self.framework("One"))
+
+    def test_runtime_functions_belong_to_libobjc_not_the_crates_framework(self):
+        (self.source / "lib.rs").write_text(
+            '#[link(name = "objc")]\nextern "C" {}\n'
+            '#[link(name = "Foundation", kind = "framework")]\nextern "C" {}\n'
+            'extern_c! { pub fn class_addIvar(); pub fn sel_getName(); }\n'
+            'extern "C" { fn NSLog(); }\n'
+            '#[link(name = "Named", kind = "framework")]\nextern "C" { fn object_create(); }\n')
+        self.generate()
+        runtime, foundation = (self.out / "usr/lib/libobjc.tbd").read_text(), self.framework("Foundation")
+        for symbol in ("'_class_addIvar'", "'_sel_getName'"):
+            self.assertIn(symbol, runtime)
+            self.assertNotIn(symbol, foundation)
+        self.assertIn("'_NSLog'", foundation)
+        self.assertIn("'_object_create'", self.framework("Named"))
+
     def test_zig_sources_and_named_owners(self):
         (self.source / "a.zig").write_text(
             'extern "c" fn objc_getClass(name: [*:0]const u8) ?*anyopaque;\n'

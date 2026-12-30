@@ -69,6 +69,8 @@ Starting the program on the oldest macOS you support is the real test.
 
 - No framework or Objective-C headers. `usr/include` has only a small `assert.h`
   and `string.h`, so most C, C++ and Objective-C files will not compile.
+- When two sources name different libraries for one symbol, both stubs export it.
+  `check` fails if the program imports such a symbol; `--owner` settles it.
 - Library names that reach a link attribute through a macro argument are not seen.
 - Objective-C classes referenced at link time (`OBJC_CLASS_$_NAME`) need `--owner`.
   Classes looked up at run time need nothing.

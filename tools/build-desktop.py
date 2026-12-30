@@ -61,8 +61,21 @@ SHIPPED_RUST_TOOLCHAIN = "1.101.0"
 SHIPPED_MACOS_SDK = "15.5"
 
 # Symbols whose Rust binding names an umbrella framework, with the framework
-# that owns them (from the import table of the native Xcode build).
-MACOS_SYMBOL_OWNERS = ("UCKeyTranslate=CoreServices",)
+# that owns them (from the import tables of the native Xcode builds). Intel
+# builds support macOS 10.12, where ColorSync is still inside the umbrella
+# framework ApplicationServices, so they keep the binding's name.
+MACOS_SYMBOL_OWNERS = {
+    "x86_64-apple-darwin": (
+        "UCKeyTranslate=CoreServices",
+        "CFStringGetCStringPtr=CoreFoundation",
+    ),
+    "aarch64-apple-darwin": (
+        "UCKeyTranslate=CoreServices",
+        "CFStringGetCStringPtr=CoreFoundation",
+        "CGDisplayCreateUUIDFromDisplayID=ColorSync",
+        "CGDisplayGetDisplayIDFromUUID=ColorSync",
+    ),
+}
 
 # Archive timestamps honour SOURCE_DATE_EPOCH (reproducible-builds.org):
 # CI sets it from the commit time; unset, the ZIP epoch floor applies, so
@@ -728,7 +741,7 @@ def build(target, cross=None, test_only=False):
             generate = [*stubs_tool, "generate", "--arch", "arm64" if target.startswith("aarch64") else "x86_64",
                         "--out", str(cross / "macos-stubs"), "--libsystem", str(cross / "libSystem.tbd"),
                         "--cargo-manifest", str(root / "Cargo.toml")]
-            for owner in MACOS_SYMBOL_OWNERS:
+            for owner in MACOS_SYMBOL_OWNERS[target]:
                 generate += ["--owner", owner]
             timed("macOS stubs", lambda: subprocess.run(generate, check=True))
         environment = cross_environment(environment, target, cross, deployment_target)
