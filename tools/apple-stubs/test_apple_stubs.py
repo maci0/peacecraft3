@@ -202,6 +202,13 @@ class Generate(unittest.TestCase):
         self.assertNotIn("UCKeyTranslate", carbon)
         self.assertIn("'_UCKeyTranslate'", self.framework("CoreServices"))
 
+    def test_reexported_dylib_has_a_stub_at_its_install_name(self):
+        (self.source / "a.rs").write_text(
+            '#[link(name = "Foundation", kind = "framework")]\nextern "C" { fn objc_retain(); }\n')
+        self.generate("--owner", "objc_retain=objc")
+        self.assertIn("'/usr/lib/libobjc.A.dylib'", self.framework("Foundation"))
+        self.assertIn("'_objc_retain'", (self.out / "usr/lib/libobjc.A.tbd").read_text())
+
     def test_refuses_to_replace_a_directory_it_did_not_write(self):
         self.out.mkdir()
         (self.out / "keep").write_text("mine")

@@ -424,6 +424,11 @@ def generate(options):
                 (top / f"{name}.tbd").symlink_to(path.relative_to(top))
         else:
             (lib / f"lib{name}.tbd").write_text(text, encoding="utf-8")
+            # The linker looks a re-exported library up by its install name.
+            versioned = out / (install.removeprefix("/").removesuffix(".dylib") + ".tbd")
+            if not versioned.exists():
+                versioned.parent.mkdir(parents=True, exist_ok=True)
+                versioned.write_text(text, encoding="utf-8")
     manifest = {
         "arch": arch,
         "libsystem_sha256": hashlib.sha256(Path(options.libsystem).read_bytes()).hexdigest(),
