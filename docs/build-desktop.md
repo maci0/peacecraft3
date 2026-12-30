@@ -62,7 +62,8 @@ compiler only for the hashing code in `blake3`.
 - **Windows** uses Microsoft's C runtime and Windows SDK. The setup script
   downloads them with [xwin](https://github.com/Jake-Shadle/xwin) and accepts
   Microsoft's licence. `/Brepro` replaces the link time in the header with a
-  hash, so repeated builds match.
+  hash, and `/DEBUG:NONE` leaves out the ID of a debug file that is not shipped,
+  so that repeated builds match.
 - **macOS** uses no Apple SDK.
   [`tools/apple-stubs`](../tools/apple-stubs/README.md) writes the linker stubs
   from the bindings in the crates being linked, plus the libSystem export list

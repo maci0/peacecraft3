@@ -292,7 +292,9 @@ def cross_environment(environment, target, tools, deployment_target):
             crt / "include", *(sdk / "include" / part for part in ("ucrt", "um", "shared"))))
         env[f"CC_{name}"], env[f"AR_{name}"] = "clang-cl", "llvm-lib"
         # Without /Brepro the header holds the link time, so no two builds match.
-        add_rustflags(env, ["-Clink-arg=/Brepro"])
+        # The PDB is not shipped, but its ID, which changes with every link, is
+        # copied into the executable.
+        add_rustflags(env, ["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"])
     else:
         env["SDKROOT"] = str(tools / "macos-stubs")
         env[f"CC_{name}"], env[f"AR_{name}"] = "clang", "llvm-ar"
@@ -390,7 +392,7 @@ def self_test():
     # Cross builds: settings are per target, appended after the shipped pins.
     windows = cross_environment(
         {"RUSTFLAGS": "-Dwarnings", "PATH": "/bin"}, TARGETS[1], PurePosixPath("/t"), None)
-    assert windows["RUSTFLAGS"] == "-Dwarnings -Clink-arg=/Brepro"
+    assert windows["RUSTFLAGS"] == "-Dwarnings -Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE"
     assert windows["CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER"] == "rust-lld"
     assert windows["LIB"].split(";")[0] == "/t/windows/crt/lib/aarch64"
     assert windows["PATH"].startswith("/t/bin")
