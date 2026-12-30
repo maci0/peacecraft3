@@ -147,8 +147,10 @@ jobs:
       - name: Build and package (tests run in native-tests)
         timeout-minutes: 80
         run: python3 tools/build-desktop.py --cross "$RUNNER_TEMP/cross" '${{ matrix.target }}'
+      # Only main saves: one set of caches for all jobs is about 8.4 GB, and
+      # branches would push it out of the repository's 10 GB limit.
       - name: Save Rust dependencies
-        if: always() && steps.rust-cache.outcome == 'success'
+        if: always() && steps.rust-cache.outcome == 'success' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
@@ -269,7 +271,7 @@ jobs:
       - name: Build and run the tests
         timeout-minutes: 80
         run: ${{ matrix.python }} tools/build-desktop.py --test-only '${{ matrix.target }}'
-      # Only main saves: these caches and the Linux ones share one 10 GB limit.
+      # Only main saves, as in the desktop job.
       - name: Save Rust dependencies
         if: always() && steps.rust-cache.outcome == 'success' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
