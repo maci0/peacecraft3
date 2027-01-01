@@ -827,6 +827,32 @@ struct RefreshUi<'w, 's> {
     marker: MarkerQuery<'w, 's>,
 }
 
+/// Returns true when the F6/F7 overlays need a full ECS update to refresh their UI.
+pub fn overlay_needs_full_update(world: &World, delta: std::time::Duration) -> bool {
+    if world
+        .get_resource::<DebugOverlay>()
+        .is_some_and(|debug| debug.visible)
+    {
+        return true;
+    }
+    world.get_resource::<OverlayState>().is_some_and(|state| {
+        state.visible && state.refresh.elapsed() + delta >= state.refresh.duration()
+    })
+}
+
+/// Records one real-time frame interval into the F6 overlay history during a fast frame.
+pub fn record_fast_frame_sample(world: &mut World, delta: std::time::Duration) {
+    if let Some(mut state) = world.get_resource_mut::<OverlayState>()
+        && state.visible
+    {
+        let elapsed_ms = delta.as_secs_f64() * 1000.0;
+        if !delta.is_zero() && elapsed_ms >= 0.0 {
+            let _ = state.history.push(elapsed_ms);
+        }
+        state.refresh.tick(delta);
+    }
+}
+
 fn refresh(
     time: Res<Time<Real>>,
     diagnostics: Res<DiagnosticsStore>,
@@ -842,9 +868,15 @@ fn refresh(
         // Non-finite samples are refused by History::push (no zero reading stored).
         let _ = state.history.push(elapsed_ms);
     }
+    if !state.refresh.tick(time.delta()).just_finished() {
+        return;
+    }
     let (heights, raw_ms, ceiling, count) = state.history.graph_with_ms();
     for (mut bar, mut node, mut bg, mut border) in &mut ui.bars {
-        node.height = Val::Percent(heights[bar.index]);
+        let h = Val::Percent(heights[bar.index]);
+        if node.height != h {
+            node.height = h;
+        }
         let ms = raw_ms[bar.index];
         if ms > 0.0 {
             let tier = PacingTier::from_ms(ms);
@@ -857,17 +889,22 @@ fn refresh(
     }
     for (line, mut node) in &mut ui.target_lines {
         if count > 0 && line.ms < ceiling {
-            node.display = Display::Flex;
-            node.bottom = Val::Percent((line.ms / ceiling * 100.0) as f32);
-        } else {
+            if node.display != Display::Flex {
+                node.display = Display::Flex;
+            }
+            let b = Val::Percent((line.ms / ceiling * 100.0) as f32);
+            if node.bottom != b {
+                node.bottom = b;
+            }
+        } else if node.display != Display::None {
             node.display = Display::None;
         }
     }
     for mut node in &mut ui.marker {
-        node.bottom = Val::Percent(heights[GRAPH_SAMPLES - 1]);
-    }
-    if !state.refresh.tick(time.delta()).just_finished() {
-        return;
+        let b = Val::Percent(heights[GRAPH_SAMPLES - 1]);
+        if node.bottom != b {
+            node.bottom = b;
+        }
     }
     let fps = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
