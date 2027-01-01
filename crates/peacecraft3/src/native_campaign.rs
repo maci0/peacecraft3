@@ -111,6 +111,18 @@ impl Chapters {
         self.reading.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_reading() -> Self {
+        let key = (
+            PathBuf::new(),
+            GameMode::default_for(pcx_mpq::Version::V1_29),
+        );
+        Self {
+            reading: Some(Job::start(key, || Err("test read".into()))),
+            ..default()
+        }
+    }
+
     /// Menu audio read with the index [`Self::audio_sources`] reports.
     pub(crate) fn menu_audio(&self) -> Option<&crate::menu_audio::Prepared> {
         self.menu_audio.as_deref()

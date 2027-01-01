@@ -41,6 +41,7 @@ fn fbm(p: vec2<f32>) -> f32 {
 // Three parallax layers of one soft particle per occupied cell. `fall` is -1 up, 1 down.
 fn particles(uv: vec2<f32>, t: f32, fall: f32, radius: f32, occupancy: f32) -> f32 {
     var light = 0.0;
+    let r2 = radius * radius;
     for (var i = 0; i < 3; i++) {
         let depth = f32(i);
         var q = uv * (7.0 + depth * 5.0);
@@ -50,9 +51,13 @@ fn particles(uv: vec2<f32>, t: f32, fall: f32, radius: f32, occupancy: f32) -> f
         let seed = hash(cell + depth * 57.0);
         if seed < occupancy {
             let offset = vec2<f32>(hash(cell + 11.0), hash(cell + 23.0)) - 0.5;
-            let d = length(fract(q) - 0.5 - offset * 0.7);
-            let twinkle = 0.65 + 0.35 * sin(t * (1.0 + seed * 9.0) + seed * 90.0);
-            light += (1.0 - smoothstep(0.0, radius, d)) * twinkle * (1.0 - depth * 0.22);
+            let diff = fract(q) - 0.5 - offset * 0.7;
+            let d2 = dot(diff, diff);
+            if d2 < r2 {
+                let d = sqrt(d2);
+                let twinkle = 0.65 + 0.35 * sin(t * (1.0 + seed * 9.0) + seed * 90.0);
+                light += (1.0 - smoothstep(0.0, radius, d)) * twinkle * (1.0 - depth * 0.22);
+            }
         }
     }
     return light;
@@ -62,6 +67,9 @@ fn aurora(p: vec2<f32>, t: f32, seed: f32) -> vec3<f32> {
     let edge = 0.15 + 0.045 * sin(p.x * 5.0 + t * 0.11 + seed)
         + 0.09 * (fbm(vec2<f32>(p.x * 3.0 + t * 0.05, seed)) - 0.5);
     let height = edge - p.y;
+    if height <= -0.014 {
+        return vec3<f32>(0.0);
+    }
     let curtain = smoothstep(-0.014, 0.012, height) * exp(-max(height, 0.0) * 13.0);
     let folds = 0.35 + 0.65 * noise(vec2<f32>(p.x * 42.0 + t * 0.3, seed + t * 0.12));
     let sweep = smoothstep(0.25, 0.7, noise(vec2<f32>(p.x * 2.6 - t * 0.06, seed + 4.0)));
@@ -128,8 +136,10 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
 
     // Only the bright river below the horizon glitters; dark land stays still.
     let water = smoothstep(0.36, 0.44, p.y) * smoothstep(0.03, 0.22, luminance);
-    let ripple = noise(vec2<f32>(p.x * 90.0 + t * 0.5, p.y * 420.0 - t * 1.6));
-    colour *= 1.0 + water * (ripple - 0.4) * 1.1;
+    if water > 0.0 {
+        let ripple = noise(vec2<f32>(p.x * 90.0 + t * 0.5, p.y * 420.0 - t * 1.6));
+        colour *= 1.0 + water * (ripple - 0.4) * 1.1;
+    }
 
     let cold = mix(
         colour * vec3<f32>(0.42, 0.72, 1.25),
@@ -172,9 +182,11 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
 
     // Mist drifts through the valleys.
     let valley = smoothstep(HORIZON, 0.38, p.y) * (1.0 - smoothstep(0.42, 0.62, p.y));
-    let mist = fbm(vec2<f32>(p.x * 5.0 - t * 0.045, p.y * 16.0 + t * 0.02));
-    let mist_colour = mix(vec3<f32>(0.30, 0.13, 0.05), vec3<f32>(0.10, 0.19, 0.30), frost);
-    colour += mist_colour * valley * smoothstep(0.35, 0.85, mist) * 0.7;
+    if valley > 0.0 {
+        let mist = fbm(vec2<f32>(p.x * 5.0 - t * 0.045, p.y * 16.0 + t * 0.02));
+        let mist_colour = mix(vec3<f32>(0.30, 0.13, 0.05), vec3<f32>(0.10, 0.19, 0.30), frost);
+        colour += mist_colour * valley * smoothstep(0.35, 0.85, mist) * 0.7;
+    }
 
     // Snow and embers are nearer than the hills, so they shift further.
     let screen = vec2<f32>(in.uv.x * aspect, in.uv.y) + look.xy * 0.03;

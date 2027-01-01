@@ -1909,6 +1909,18 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       Download and Build controls, which did nothing, are gone. Reviewed in
       headless software-Vulkan captures from 640×800 to 1920×1080. Browser
       rendering and hardware GPU cost remain unmeasured.
+- [x] Launcher above 10,000 FPS (2027-01-01, requested by the maintainer): once
+      its animations settle and no input is pending, the launcher draws the baked
+      interface, logo sheen and sky in one draw and skips the app's schedules.
+      Input resumes full updates on the same frame, and one runs every 250 ms so
+      loads and background work progress. The launcher presents without vsync;
+      menus and play keep it. Runtime observation: two 5 s release runs averaged
+      13,521 and 12,837 FPS (medians 14,565 and 14,033) in headless Weston on an
+      RX 7900 XTX, on a host busy with other work. At one frozen time, fast and
+      ordinary frames differed by more than 1/255 in 82 pixels (The Frozen
+      Throne) and 105 (Reign of Chaos). Edition, page and Play clicks worked from
+      settled frames under software Vulkan. The F6 graph now redraws every 250 ms
+      with the rest of its panel. Windows, macOS and browser speed are unmeasured.
 - [x] Three-application comparison instrumentation (2026-10-18): one input journal drives actual original WC3/Wine, native PC3 and browser WASM PC3, with checked native process/window/build/content identities and matching native/WASM source fingerprints. Four checkpoints retain twelve unscaled 1280×960 captures and all three pairwise RGB comparisons; the run completed with differences (exit 1), not a runtime refusal. Forty-four Python checks and two browser-adapter checks pass. Evidence: `.scratch/three-target-reference-root-20261018/verification-final-4.json`.
 - [~] Exact rendered-output acceptance: every decoded RGB pixel must match across all three targets, except the bottom-right version string only. No tolerance, normalization or broad corner crop is allowed. Its precise text footprint is not qualified, so no pixels are currently excluded. All four retained checkpoints fail the strict comparison; animation clocks/RNG remain uncontrolled and native frame state is unobserved. The local source closure was corrected to include the model-derived left-panel sound dependencies; fresh native/WASM captures restore the Video housing without inventing audio. Lighting, glyphs, slider thumb, settings admission and animation alignment still differ. This does not close deterministic gameplay, audio or original/native/browser visual parity.
 

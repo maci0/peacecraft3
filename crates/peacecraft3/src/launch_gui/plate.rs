@@ -17,7 +17,7 @@ const EASE_SECONDS: f32 = 0.14;
 const DROP_REM: f32 = 34.0;
 const PAGE_DROP_REM: f32 = 5.0;
 /// After this long the plate's swing is below a pixel and stops.
-const DROP_SECONDS: f32 = 1.6;
+pub(super) const DROP_SECONDS: f32 = 1.6;
 /// How far and how long the chains haul the plate up when Play is pressed.
 const HOIST_REM: f32 = 62.0;
 const HOIST_SECONDS: f32 = 0.55;
@@ -173,10 +173,15 @@ pub(super) enum Hanging {
     },
 }
 
+/// Whether all launcher plate surface easing has settled.
+#[derive(Resource, Default)]
+pub(super) struct PlateSettled(pub(super) bool);
+
 pub(super) fn install(app: &mut App) {
     bevy::asset::embedded_asset!(app, "launcher_forge.wesl");
     app.add_plugins(UiMaterialPlugin::<ForgeMaterial>::default())
         .init_resource::<Page>()
+        .init_resource::<PlateSettled>()
         .add_systems(
             Update,
             (
@@ -314,13 +319,16 @@ fn swing(
     mut hanging: Query<(&mut Hanging, &mut UiTransform)>,
 ) {
     for (mut hanging, mut transform) in &mut hanging {
-        let offset = match &mut *hanging {
-            // A long first frame must not skip the fall.
-            Hanging::Falling { from, age } if motion.0 => {
-                *age += time.delta_secs().min(0.05);
-                hang(*from, *age)
+        let offset = match &*hanging {
+            Hanging::Falling { age, .. } if !motion.0 || *age >= DROP_SECONDS => 0.0,
+            Hanging::Falling { .. } => {
+                if let Hanging::Falling { from, age } = &mut *hanging {
+                    *age += time.delta_secs().min(0.05);
+                    hang(*from, *age)
+                } else {
+                    0.0
+                }
             }
-            Hanging::Falling { .. } => 0.0,
             Hanging::Rising { age, .. } => lift(*age),
         };
         let translation = Val2::new(Val::ZERO, Val::Rem(offset));
@@ -354,18 +362,35 @@ fn show_scrollbar(
     }
 }
 
+type ChangedSkinFilter = Or<(Changed<Skin>, Changed<ComputedNode>, Added<Skin>)>;
+
 fn dress(
     mut commands: Commands,
+    mut settled: ResMut<PlateSettled>,
     time: Res<Time<Real>>,
-    look: (Res<ambience::Motion>, Res<ambience::Mood>),
-    rem: Res<bevy::text::RemSize>,
+    look: (
+        Res<ambience::Motion>,
+        Res<ambience::Mood>,
+        Res<bevy::text::RemSize>,
+    ),
     mut skins: Query<DressData>,
+    changed_skins: Query<(), ChangedSkinFilter>,
     mut materials: ResMut<Assets<ForgeMaterial>>,
 ) {
-    let (motion, mood) = look;
+    let (motion, mood, rem) = look;
+    if settled.0
+        && !motion.is_changed()
+        && !mood.is_changed()
+        && !rem.is_changed()
+        && changed_skins.is_empty()
+    {
+        return;
+    }
+    let mut all_settled = true;
     for (entity, skin, node, material, transform) in &mut skins {
         let scale = node.inverse_scale_factor();
         if scale <= 0.0 {
+            all_settled = false;
             continue;
         }
         let surface = Vec4::new(
@@ -382,9 +407,11 @@ fn dress(
                     surface,
                     state: target,
                 })));
+            all_settled = false;
             continue;
         };
         let Some(current) = materials.get(&material.0) else {
+            all_settled = false;
             continue;
         };
         let limit = Vec4::splat(if motion.0 {
@@ -393,6 +420,9 @@ fn dress(
             1.0
         });
         let state = current.state + (target - current.state).clamp(-limit, limit);
+        if state != target {
+            all_settled = false;
+        }
         // Play is a moving part: it slides up into the plate while held.
         if skin.kind == Kind::Gold
             && let Some(mut transform) = transform
@@ -409,6 +439,9 @@ fn dress(
             material.surface = surface;
             material.state = state;
         }
+    }
+    if settled.0 != all_settled {
+        settled.0 = all_settled;
     }
 }
 

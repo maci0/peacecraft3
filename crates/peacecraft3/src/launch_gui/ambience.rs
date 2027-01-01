@@ -19,13 +19,13 @@ const MAX_STEP_SECONDS: f32 = 0.05;
 pub(super) struct SkyMaterial {
     #[texture(0)]
     #[sampler(1)]
-    landscape: Handle<Image>,
+    pub(super) landscape: Handle<Image>,
     /// Edition mood, scroll shade, entrance and motion, as launcher_sky.wesl reads them.
     #[uniform(2)]
-    settings: Vec4,
+    pub(super) settings: Vec4,
     /// Where the pointer is, from -1 to 1 across the window.
     #[uniform(3)]
-    look: Vec4,
+    pub(super) look: Vec4,
 }
 
 impl UiMaterial for SkyMaterial {
@@ -38,10 +38,10 @@ impl UiMaterial for SkyMaterial {
 pub(super) struct LogoMaterial {
     #[texture(0)]
     #[sampler(1)]
-    logo: Handle<Image>,
+    pub(super) logo: Handle<Image>,
     /// Motion and entrance, as launcher_logo.wesl reads them.
     #[uniform(2)]
-    settings: Vec4,
+    pub(super) settings: Vec4,
 }
 
 impl UiMaterial for LogoMaterial {
@@ -56,8 +56,16 @@ impl UiMaterial for LogoMaterial {
 pub(super) struct Motion(pub(super) bool);
 
 /// The edition mood on screen, from 0, ember, to 1, frozen. The plate freezes with it.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 pub(super) struct Mood(pub(super) f32);
+
+/// Whether the sky/logo entrance & mood transitions have settled.
+#[derive(Resource, Default)]
+pub(super) struct AmbienceSettled(pub(super) bool);
+
+/// Whether cursor parallax easing has settled.
+#[derive(Resource, Default)]
+pub(super) struct LookSettled(pub(super) bool);
 
 pub(super) fn install(app: &mut App) {
     bevy::asset::embedded_asset!(app, "launcher_sky.wesl");
@@ -68,6 +76,8 @@ pub(super) fn install(app: &mut App) {
     ))
     .insert_resource(Motion(!prefers_reduced_motion()))
     .init_resource::<Mood>()
+    .init_resource::<AmbienceSettled>()
+    .init_resource::<LookSettled>()
     .add_systems(Startup, spawn_sky)
     .add_systems(
         Update,
@@ -165,11 +175,15 @@ fn spawn_sky(
 fn look_around(
     time: Res<Time<Real>>,
     motion: Res<Motion>,
+    mut settled: ResMut<LookSettled>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     skies: Query<(&MaterialNode<SkyMaterial>, &Visibility)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     if !motion.0 {
+        if !settled.0 {
+            settled.0 = true;
+        }
         return;
     }
     // Outside the window the view stays where it was.
@@ -178,8 +192,12 @@ fn look_around(
         .ok()
         .and_then(|window| Some(window.cursor_position()? / window.size() * 2.0 - 1.0))
     else {
+        if !settled.0 {
+            settled.0 = true;
+        }
         return;
     };
+    let mut moving = false;
     for (sky, visibility) in &skies {
         if *visibility == Visibility::Hidden {
             continue;
@@ -190,11 +208,15 @@ fn look_around(
         let ease = 1.0 - (-time.delta_secs() * 3.0).exp();
         let next = current.lerp(target.clamp(Vec2::NEG_ONE, Vec2::ONE), ease);
         // Writing a material uploads it again, so stop once the move is invisible.
-        if next.distance(target) > 0.002
-            && let Some(mut material) = materials.get_mut(&sky.0)
-        {
-            material.look = next.extend(0.0).extend(0.0);
+        if next.distance(target) > 0.002 {
+            moving = true;
+            if let Some(mut material) = materials.get_mut(&sky.0) {
+                material.look = next.extend(0.0).extend(0.0);
+            }
         }
+    }
+    if settled.0 == moving {
+        settled.0 = !moving;
     }
 }
 
@@ -230,7 +252,7 @@ type PanelData = (
 fn animate(
     time: Res<Time<Real>>,
     launcher: Res<Launcher>,
-    (motion, mut mood): (Res<Motion>, ResMut<Mood>),
+    (motion, mut mood, mut settled): (Res<Motion>, ResMut<Mood>, ResMut<AmbienceSettled>),
     panels: Query<PanelData, (With<LauncherPanel>, Without<MaterialNode<SkyMaterial>>)>,
     mut skies: Query<(&MaterialNode<SkyMaterial>, &mut Visibility)>,
     logos: Query<&MaterialNode<LogoMaterial>>,
@@ -238,14 +260,20 @@ fn animate(
 ) {
     let (mut sky_materials, mut logo_materials) = materials;
     let Ok((shown, scroll, panel)) = panels.single() else {
+        if settled.0 {
+            settled.0 = false;
+        }
         return;
     };
+    let mut all_settled = !skies.is_empty() && *shown == Visibility::Visible;
     for (sky, mut visibility) in &mut skies {
         visibility.set_if_neq(*shown);
         if *shown == Visibility::Hidden {
+            all_settled = false;
             continue;
         }
         let Some(current) = sky_materials.get(&sky.0).map(|m| m.settings) else {
+            all_settled = false;
             continue;
         };
         // Fully shaded once the settings have taken most of the hero's place.
@@ -257,11 +285,12 @@ fn animate(
             motion.0,
             time.delta_secs().min(MAX_STEP_SECONDS),
         );
-        mood.0 = next.x;
+        mood.set_if_neq(Mood(next.x));
         // Writing a material uploads it again, so leave settled ones alone.
         if next == current {
             continue;
         }
+        all_settled = false;
         if let Some(mut material) = sky_materials.get_mut(&sky.0) {
             material.settings = next;
         }
@@ -275,6 +304,9 @@ fn animate(
                 material.settings = settings;
             }
         }
+    }
+    if settled.0 != all_settled {
+        settled.0 = all_settled;
     }
 }
 

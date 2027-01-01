@@ -24,6 +24,8 @@ use bevy::ui_widgets::Button;
 use crate::launch::{Addon, AssetMode, Behaviour, GameMode, classify, stage};
 
 mod ambience;
+#[cfg(not(target_arch = "wasm32"))]
+mod fast_path;
 mod plate;
 use plate::{Page, Skin};
 #[cfg(not(target_arch = "wasm32"))]
@@ -294,8 +296,10 @@ pub(crate) fn app_with_plugins(
     peacecraft3::campaign_startup::install(&mut app);
     crate::campaign_prepare::install(&mut app);
     crate::map_source_controls::install(&mut app);
-    app.add_plugins(plugins)
-        .init_resource::<bevy::picking::ordered::OrderedPointerInput>()
+    app.add_plugins(plugins);
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_plugins(fast_path::LauncherFastPathPlugin);
+    app.init_resource::<bevy::picking::ordered::OrderedPointerInput>()
         .add_plugins(crate::menu_particle_order::MenuParticleOrderPlugin)
         .add_plugins(crate::menu_composition::MenuCompositionPlugin)
         .add_plugins(crate::mainmenu_scene::ParticleMaterialPlugin)
@@ -348,6 +352,7 @@ pub(crate) fn app_with_plugins(
                     initialize_menu_scene,
                     sync_control_transition,
                     show_menu_or_launcher.after(peacecraft3::campaign_camera::CampaignCameraSet),
+                    uncap_launcher,
                     scroll_launcher,
                     refresh.run_if(launcher_is_shown),
                     crate::button_actions::clear,
@@ -1738,7 +1743,10 @@ pub(crate) struct AssetStoreRevision(u32);
 
 /// Refreshes [`AssetStoreRevision`] from the platform.
 fn poll_asset_revision(mut revision: ResMut<AssetStoreRevision>) {
-    revision.0 = asset_revision();
+    let next = asset_revision();
+    if revision.0 != next {
+        revision.0 = next;
+    }
 }
 
 #[derive(SystemParam)]
@@ -2434,7 +2442,10 @@ fn show_menu_or_launcher(
         bevy::camera::ClearColorConfig::Custom(BG_APP)
     };
     for (entity, mut camera, working) in &mut ui_cameras {
-        camera.is_active = !playing || show_options;
+        let active = !playing || show_options;
+        if camera.is_active != active {
+            camera.is_active = active;
+        }
         // The in-game Options panel draws over the gameplay HUD, whose camera
         // owns `CAMPAIGN_UI_CAMERA_ORDER`; equal orders are ambiguous.
         let order = if show_options {
@@ -3980,9 +3991,14 @@ const RENDER_SCALE_NOTE: &str = "Higher scales use more GPU power and memory to 
 struct RenderStatus;
 
 fn render_status(
+    mut initialized: Local<bool>,
     scale: Res<crate::internal_resolution::InternalResolution>,
     mut labels: Query<&mut Text, With<RenderStatus>>,
 ) {
+    if *initialized && !scale.is_changed() {
+        return;
+    }
+    *initialized = true;
     for mut label in &mut labels {
         let text = scale.error.as_deref().unwrap_or(RENDER_SCALE_NOTE);
         if label.0 != text {
@@ -4563,7 +4579,12 @@ fn apply_clicks(
     mut panels: Option<ResMut<crate::menu_sprites::MenuPanels>>,
 ) {
     let (mut page, mut navigation) = pages;
-    l.constrain_menu_edition();
+    if l.content_editions.is_some_and(|e| !e.allows(l.mode.addon)) {
+        l.constrain_menu_edition();
+    }
+    if actions.entities.is_empty() {
+        return;
+    }
     for entity in &actions.entities {
         let Ok((p, disabled)) = q.get(*entity) else {
             continue;
@@ -4614,7 +4635,25 @@ fn launcher_is_shown(panels: Query<&Visibility, With<LauncherPanel>>) -> bool {
         .any(|visibility| *visibility == Visibility::Visible)
 }
 
+/// Presents without vsync while the launcher is on screen; menus and play keep it.
+fn uncap_launcher(
+    panels: Query<&Visibility, With<LauncherPanel>>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    let mode = if launcher_is_shown(panels) {
+        bevy::window::PresentMode::AutoNoVsync
+    } else {
+        bevy::window::PresentMode::default()
+    };
+    for mut window in &mut windows {
+        if window.present_mode != mode {
+            window.present_mode = mode;
+        }
+    }
+}
+
 fn refresh(
+    mut initialized: Local<bool>,
     mut l: ResMut<Launcher>,
     readiness: Res<Readiness>,
     scale: Option<Res<crate::internal_resolution::InternalResolution>>,
@@ -4624,6 +4663,11 @@ fn refresh(
         l.staging = false;
         do_stage(&mut l);
     }
+    let scale_changed = scale.as_ref().is_some_and(|s| s.is_changed());
+    if *initialized && !l.is_changed() && !readiness.is_changed() && !scale_changed {
+        return;
+    }
+    *initialized = true;
     for (readout, mut text) in &mut readouts {
         let value = match readout {
             Readout::Title => readiness.title.into(),
