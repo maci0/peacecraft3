@@ -61,6 +61,31 @@ pending command buffers directly without spawning a `ComputeTaskPool::scope`
 when at most one `CommandEncoder` is queued (`renderer/render_context.rs`).
 Rendering output and command ordering are unchanged.
 
+## Settled-frame render fast path and UI caching
+
+`bevy_render` adds the opt-in `RenderFastPath` resource (`lib.rs`). With
+pipelined rendering, `renderer_extract` asks it whether to draw the frame inline
+on the main thread in place of extraction and the render schedules, and keeps the
+render app there until a frame needs them (`pipelined_rendering.rs`). Also added:
+`SurfaceData::acquire_fast_frame` and `surface_view_format`
+(`view/window/mod.rs`), and re-exports of the `RenderBundle` types and
+`WgpuColor` (`render_resource/mod.rs`). Without the resource, rendering is
+unchanged.
+
+`bevy_ui` skips redundant per-frame `Propagate` component re-insertion when the
+computed camera/target info is unchanged (`update.rs`), skips `ui_focus_system`
+when no `DeprecatedInteraction` or `RelativeCursorPosition` entities exist
+(`focus.rs`), and short-circuits `ui_stack_system` (`stack.rs`),
+`ui_layout_system` (`layout/mod.rs`), and `update_clipping_system`
+(`layout/clipping.rs`) when none of their layout/clip/hierarchy inputs changed.
+
+`bevy_ui_render` caches `view_bind_group` by `BufferId` across frames,
+short-circuits empty prepare passes, and reuses GPU vertex/index buffers and
+batch components across frames when extracted UI nodes and `TransparentUi`
+phase items are unchanged (`lib.rs`, `box_shadow.rs`, `gradient.rs`,
+`ui_material_pipeline.rs`, `ui_texture_slice_pipeline.rs`), exposing read-only
+accessors for `view_bind_group`, `vertex_buffer`, and `index_buffer`.
+
 ## UI text alpha test
 
 `bevy_ui_render` also starts from published 0.20.1, with its MIT/Apache notices

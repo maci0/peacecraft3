@@ -81,6 +81,7 @@ pub struct GradientMeta {
     vertices: RawBufferVec<UiGradientVertex>,
     indices: RawBufferVec<u32>,
     view_bind_group: Option<BindGroup>,
+    view_bind_group_buffer: Option<BufferId>,
 }
 
 impl Default for GradientMeta {
@@ -89,6 +90,7 @@ impl Default for GradientMeta {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             view_bind_group: None,
+            view_bind_group_buffer: None,
         }
     }
 }
@@ -844,16 +846,23 @@ pub fn prepare_gradient(
     mut phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
     mut previous_len: Local<usize>,
 ) {
+    if extracted_gradients.items.is_empty() {
+        return;
+    }
     if let Some(view_binding) = view_uniforms.uniforms.binding() {
         let mut batches: Vec<(Entity, GradientBatch)> = Vec::with_capacity(*previous_len);
 
         ui_meta.vertices.clear();
         ui_meta.indices.clear();
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "gradient_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&gradients_pipeline.view_layout),
-            &BindGroupEntries::single(view_binding),
-        ));
+        let view_buf_id = view_uniforms.uniforms.buffer().map(Buffer::id);
+        if ui_meta.view_bind_group.is_none() || ui_meta.view_bind_group_buffer != view_buf_id {
+            ui_meta.view_bind_group = Some(render_device.create_bind_group(
+                "gradient_view_bind_group",
+                &pipeline_cache.get_bind_group_layout(&gradients_pipeline.view_layout),
+                &BindGroupEntries::single(view_binding),
+            ));
+            ui_meta.view_bind_group_buffer = view_buf_id;
+        }
 
         // Buffer indexes
         let mut vertices_index = 0;

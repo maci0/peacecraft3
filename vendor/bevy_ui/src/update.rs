@@ -31,6 +31,10 @@ pub fn propagate_ui_target_cameras(
             With<Propagate<ComputedUiRenderTargetInfo>>,
         )>,
     >,
+    existing_propagated: Query<(
+        Option<&Propagate<ComputedUiTargetCamera>>,
+        Option<&Propagate<ComputedUiRenderTargetInfo>>,
+    )>,
 ) {
     let default_camera_entity = default_ui_camera.get();
 
@@ -50,9 +54,7 @@ pub fn propagate_ui_target_cameras(
             .map(UiTargetCamera::entity)
             .or(default_camera_entity);
 
-        commands
-            .entity(root_entity)
-            .try_insert(Propagate(ComputedUiTargetCamera { camera }));
+        let desired_camera = ComputedUiTargetCamera { camera };
 
         let (scale_factor, physical_size) = camera
             .and_then(|camera| camera_query.get(camera).ok())
@@ -64,12 +66,26 @@ pub fn propagate_ui_target_cameras(
             })
             .unwrap_or((1., UVec2::ZERO));
 
-        commands
-            .entity(root_entity)
-            .try_insert(Propagate(ComputedUiRenderTargetInfo {
-                scale_factor,
-                physical_size,
-            }));
+        let desired_info = ComputedUiRenderTargetInfo {
+            scale_factor,
+            physical_size,
+        };
+
+        let (cur_cam, cur_info) = existing_propagated
+            .get(root_entity)
+            .unwrap_or((None, None));
+
+        if cur_cam.is_none_or(|p| p.0 != desired_camera) {
+            commands
+                .entity(root_entity)
+                .try_insert(Propagate(desired_camera));
+        }
+
+        if cur_info.is_none_or(|p| p.0 != desired_info) {
+            commands
+                .entity(root_entity)
+                .try_insert(Propagate(desired_info));
+        }
     }
 }
 

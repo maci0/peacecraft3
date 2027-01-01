@@ -291,7 +291,6 @@ impl Plugin for UiRenderPlugin {
                     queue_uinodes.in_set(RenderSystems::Queue),
                     sort_phase_system::<TransparentUi>.in_set(RenderSystems::PhaseSort),
                     prepare_uinodes.in_set(RenderSystems::PrepareBindGroups),
-                    clear_batches.in_set(RenderSystems::Cleanup),
                 ),
             )
             .add_systems(
@@ -2019,11 +2018,21 @@ struct UiVertex {
     pub point: [f32; 2],
 }
 
+struct CachedUiPhase {
+    view: RetainedViewEntity,
+    items: Vec<(Entity, MainEntity)>,
+    batch_ranges: Vec<(usize, Range<u32>)>,
+}
+
 #[derive(Resource)]
 pub struct UiMeta {
     vertices: RawBufferVec<UiVertex>,
     indices: RawBufferVec<u32>,
     view_bind_group: Option<BindGroup>,
+    view_bind_group_buffer: Option<BufferId>,
+    cache_valid: bool,
+    cached_phases: Vec<CachedUiPhase>,
+    prev_batch_entities: Vec<Entity>,
 }
 
 impl Default for UiMeta {
@@ -2032,7 +2041,25 @@ impl Default for UiMeta {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             view_bind_group: None,
+            view_bind_group_buffer: None,
+            cache_valid: false,
+            cached_phases: Vec::new(),
+            prev_batch_entities: Vec::new(),
         }
+    }
+}
+
+impl UiMeta {
+    pub fn view_bind_group(&self) -> Option<&BindGroup> {
+        self.view_bind_group.as_ref()
+    }
+
+    pub fn vertex_buffer(&self) -> Option<&Buffer> {
+        self.vertices.buffer()
+    }
+
+    pub fn index_buffer(&self) -> Option<&Buffer> {
+        self.indices.buffer()
     }
 }
 
@@ -2157,6 +2184,7 @@ pub fn prepare_uinodes(
     mut previous_len: Local<usize>,
 ) {
     // If an image has changed, the GpuImage has (probably) changed
+    let mut image_events_changed = false;
     for event in &events.images {
         match event {
             AssetEvent::Added { .. } |
@@ -2165,28 +2193,75 @@ pub fn prepare_uinodes(
             AssetEvent::LoadedWithDependencies { .. } => {}
             AssetEvent::Modified { id } | AssetEvent::Removed { id } => {
                 image_bind_groups.values.remove(id);
+                image_events_changed = true;
             }
         };
     }
 
     if let Some(view_binding) = view_uniforms.uniforms.binding() {
+        let view_buf_id = view_uniforms.uniforms.buffer().map(Buffer::id);
+        if ui_meta.view_bind_group.is_none() || ui_meta.view_bind_group_buffer != view_buf_id {
+            ui_meta.view_bind_group = Some(render_device.create_bind_group(
+                "ui_view_bind_group",
+                &pipeline_cache.get_bind_group_layout(&ui_pipeline.view_layout),
+                &BindGroupEntries::single(view_binding),
+            ));
+            ui_meta.view_bind_group_buffer = view_buf_id;
+        }
+
+        if extracted_uinodes.changed.is_empty()
+            && !image_events_changed
+            && ui_meta.cache_valid
+            && phases.len() == ui_meta.cached_phases.len()
+            && phases.iter().all(|(view_key, ui_phase)| {
+                ui_meta
+                    .cached_phases
+                    .iter()
+                    .find(|c| c.view == *view_key)
+                    .is_some_and(|cached| {
+                        ui_phase.items.len() == cached.items.len()
+                            && ui_phase
+                                .items
+                                .iter()
+                                .zip(&cached.items)
+                                .all(|((key, _), cached_key)| key == cached_key)
+                    })
+            })
+        {
+            for (view_key, ui_phase) in phases.iter_mut() {
+                if let Some(cached) = ui_meta.cached_phases.iter().find(|c| c.view == *view_key) {
+                    for &(item_index, ref range) in &cached.batch_ranges {
+                        *ui_phase.items[item_index].batch_range_mut() = range.clone();
+                    }
+                }
+            }
+            return;
+        }
+
+        for entity in ui_meta.prev_batch_entities.drain(..) {
+            commands.entity(entity).try_remove::<UiBatch>();
+        }
+        ui_meta.cached_phases.clear();
+
         let mut batches: Vec<(Entity, UiBatch)> = Vec::with_capacity(*previous_len);
+        let mut missed_gpu_image = false;
 
         ui_meta.vertices.clear();
         ui_meta.indices.clear();
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "ui_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&ui_pipeline.view_layout),
-            &BindGroupEntries::single(view_binding),
-        ));
 
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
 
-        for ui_phase in phases.values_mut() {
+        for (view_key, ui_phase) in phases.iter_mut() {
             let mut batch_item_index = 0;
             let mut batch_image_handle = None;
+            let mut phase_batch_leaders: Vec<usize> = Vec::new();
+            let phase_items: Vec<(Entity, MainEntity)> = ui_phase
+                .items
+                .iter()
+                .map(|(key, _)| *key)
+                .collect();
 
             for item_index in 0..ui_phase.items.len() {
                 let item = &mut ui_phase.items[item_index];
@@ -2214,6 +2289,7 @@ pub fn prepare_uinodes(
                     if let Some(gpu_image) = gpu_images.get(extracted_uinode.image) {
                         batch_item_index = item_index;
                         batch_image_handle = Some(extracted_uinode.image);
+                        phase_batch_leaders.push(item_index);
 
                         let new_batch = UiBatch {
                             range: vertices_index..vertices_index,
@@ -2238,6 +2314,7 @@ pub fn prepare_uinodes(
 
                         existing_batch = batches.last_mut();
                     } else {
+                        missed_gpu_image = true;
                         continue;
                     }
                 } else if batch_image_handle == Some(AssetId::default())
@@ -2264,6 +2341,7 @@ pub fn prepare_uinodes(
                                 )
                             });
                     } else {
+                        missed_gpu_image = true;
                         continue;
                     }
                 }
@@ -2457,11 +2535,24 @@ pub fn prepare_uinodes(
                 existing_batch.unwrap().1.range.end = vertices_index;
                 ui_phase.items[batch_item_index].batch_range_mut().end += 1;
             }
+            let batch_ranges = phase_batch_leaders
+                .into_iter()
+                .map(|idx| (idx, ui_phase.items[idx].batch_range().clone()))
+                .collect();
+            ui_meta.cached_phases.push(CachedUiPhase {
+                view: *view_key,
+                items: phase_items,
+                batch_ranges,
+            });
         }
 
         ui_meta.vertices.write_buffer(&render_device, &render_queue);
         ui_meta.indices.write_buffer(&render_device, &render_queue);
         *previous_len = batches.len();
+        ui_meta
+            .prev_batch_entities
+            .extend(batches.iter().map(|(e, _)| *e));
+        ui_meta.cache_valid = !missed_gpu_image;
         commands.try_insert_batch(batches);
     }
 }

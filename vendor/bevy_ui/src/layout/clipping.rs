@@ -5,13 +5,16 @@ use crate::{
 };
 use bevy_ecs::{
     entity::Entity,
-    query::Has,
-    system::{Commands, Query},
+    hierarchy::{ChildOf, Children},
+    lifecycle::RemovedComponents,
+    query::{Added, Changed, Has, Or},
+    system::{Commands, Local, Query},
 };
 
 /// Updates clipping for all nodes
 pub fn update_clipping_system(
     mut commands: Commands,
+    mut initialized: Local<bool>,
     root_nodes: UiRootNodes,
     mut node_query: Query<(
         &Node,
@@ -22,7 +25,44 @@ pub fn update_clipping_system(
         Has<FixedNode>,
     )>,
     ui_children: UiChildren,
+    changed_clip: Query<
+        (),
+        Or<(
+            Changed<Node>,
+            Changed<ComputedNode>,
+            Changed<UiGlobalTransform>,
+            Changed<Children>,
+            Changed<ChildOf>,
+            Added<OverrideClip>,
+            Added<FixedNode>,
+        )>,
+    >,
+    (
+        mut removed_override,
+        mut removed_fixed,
+        mut removed_children,
+        mut removed_child_of,
+    ): (
+        RemovedComponents<OverrideClip>,
+        RemovedComponents<FixedNode>,
+        RemovedComponents<Children>,
+        RemovedComponents<ChildOf>,
+    ),
 ) {
+    let any_removed = !removed_override.is_empty()
+        || !removed_fixed.is_empty()
+        || !removed_children.is_empty()
+        || !removed_child_of.is_empty();
+    removed_override.clear();
+    removed_fixed.clear();
+    removed_children.clear();
+    removed_child_of.clear();
+
+    if *initialized && !any_removed && changed_clip.is_empty() {
+        return;
+    }
+    *initialized = true;
+
     for root_node in root_nodes.iter() {
         update_clipping(
             &mut commands,

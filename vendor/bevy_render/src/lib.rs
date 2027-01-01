@@ -508,6 +508,16 @@ impl Plugin for RenderPlugin {
     }
 }
 
+/// Lets an application draw a frame inline on the main thread, in place of
+/// extraction and the render schedules. Only pipelined rendering consults it.
+#[derive(Resource, Clone, Copy)]
+pub struct RenderFastPath {
+    /// Given the main and render worlds, returns whether `render` draws this frame.
+    pub try_extract: fn(&mut World, &mut World) -> bool,
+    /// Draws and presents the frame from the render world.
+    pub render: fn(&mut World),
+}
+
 fn renderer_is_ready(state: Res<RenderState>) -> bool {
     matches!(*state, RenderState::Ready)
 }

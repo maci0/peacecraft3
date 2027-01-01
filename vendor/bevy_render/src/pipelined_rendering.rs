@@ -27,6 +27,9 @@ pub struct RenderAppChannels {
     app_to_render_sender: Sender<SubApp>,
     render_to_app_receiver: Receiver<SubApp>,
     render_app_in_render_thread: bool,
+    /// Holds the render app between frames drawn inline by [`crate::RenderFastPath`].
+    /// The `Mutex` only provides `Sync`; access goes through `get_mut`.
+    local_render_app: std::sync::Mutex<Option<SubApp>>,
     /// Pumped during shutdown so the render app's main-thread tasks can finish.
     main_thread_executor: MainThreadExecutor,
 }
@@ -45,6 +48,7 @@ impl RenderAppChannels {
             app_to_render_sender,
             render_to_app_receiver,
             render_app_in_render_thread: false,
+            local_render_app: std::sync::Mutex::new(None),
             main_thread_executor,
         }
     }
@@ -219,15 +223,37 @@ impl Plugin for PipelinedRenderingPlugin {
 fn renderer_extract(app_world: &mut World, _world: &mut World) {
     app_world.resource_scope(|world, main_thread_executor: Mut<MainThreadExecutor>| {
         world.resource_scope(|world, mut render_channels: Mut<RenderAppChannels>| {
+            let local_render_app = render_channels
+                .local_render_app
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             // we use a scope here to run any main thread tasks that the render world still needs to run
             // while we wait for the render world to be received.
-            if let Some(mut render_app) = ComputeTaskPool::get()
-                .scope_with_executor(true, Some(&*main_thread_executor.0), |s| {
-                    s.spawn(async { render_channels.recv().await });
-                })
-                .pop()
-                .unwrap()
-            {
+            let received = local_render_app.or_else(|| {
+                ComputeTaskPool::get()
+                    .scope_with_executor(true, Some(&*main_thread_executor.0), |s| {
+                        s.spawn(async { render_channels.recv().await });
+                    })
+                    .pop()
+                    .unwrap()
+            });
+            if let Some(mut render_app) = received {
+                let fast_path = render_app
+                    .world()
+                    .get_resource::<crate::RenderFastPath>()
+                    .copied();
+                if let Some(fast_path) = fast_path
+                    && (fast_path.try_extract)(world, render_app.world_mut())
+                {
+                    (fast_path.render)(render_app.world_mut());
+                    *render_channels
+                        .local_render_app
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(render_app);
+                    return;
+                }
+
                 render_app.extract(world);
 
                 render_channels.send_blocking(render_app);

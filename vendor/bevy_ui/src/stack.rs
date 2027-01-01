@@ -54,6 +54,7 @@ pub fn ui_stack_system(
     mut stack_roots: Local<Vec<(Entity, StackRoot)>>,
     mut stack_root_order: Local<EntityHashMap<usize>>,
     mut visited_stack_roots: Local<EntityHashSet>,
+    mut initialized: Local<bool>,
     mut ui_stack: ResMut<UiStack>,
     ui_root_nodes: UiRootNodes,
     root_node_query: Query<(Entity, Option<Ref<GlobalZIndex>>, Option<Ref<ZIndex>>)>,
@@ -63,8 +64,54 @@ pub fn ui_stack_system(
     >,
     ui_children: UiChildren,
     zindex_query: Query<Option<&ZIndex>, (With<ComputedStackIndex>, Without<GlobalZIndex>)>,
-    mut update_query: Query<&mut ComputedStackIndex>,
+    mut stack_idx_queries: ParamSet<(
+        Query<(), Added<ComputedStackIndex>>,
+        Query<&mut ComputedStackIndex>,
+    )>,
+    changed_stack: Query<
+        (),
+        Or<(
+            Added<crate::Node>,
+            Changed<ZIndex>,
+            Changed<GlobalZIndex>,
+            Changed<Children>,
+            Changed<ChildOf>,
+        )>,
+    >,
+    (
+        mut removed_nodes,
+        mut removed_stack_idx,
+        mut removed_z,
+        mut removed_global_z,
+        mut removed_children,
+        mut removed_child_of,
+    ): (
+        RemovedComponents<crate::Node>,
+        RemovedComponents<ComputedStackIndex>,
+        RemovedComponents<ZIndex>,
+        RemovedComponents<GlobalZIndex>,
+        RemovedComponents<Children>,
+        RemovedComponents<ChildOf>,
+    ),
 ) {
+    let any_removed = !removed_nodes.is_empty()
+        || !removed_stack_idx.is_empty()
+        || !removed_z.is_empty()
+        || !removed_global_z.is_empty()
+        || !removed_children.is_empty()
+        || !removed_child_of.is_empty();
+    removed_nodes.clear();
+    removed_stack_idx.clear();
+    removed_z.clear();
+    removed_global_z.clear();
+    removed_children.clear();
+    removed_child_of.clear();
+
+    if *initialized && !any_removed && changed_stack.is_empty() && stack_idx_queries.p0().is_empty() {
+        return;
+    }
+    *initialized = true;
+
     stack_root_order.clear();
     for (order, partition) in ui_stack.partition.iter().enumerate() {
         stack_root_order.insert(ui_stack.uinodes[partition.start], order);
@@ -127,6 +174,7 @@ pub fn ui_stack_system(
         ui_stack.partition.push(start..end);
     }
 
+    let mut update_query = stack_idx_queries.p1();
     for (i, entity) in ui_stack.uinodes.iter().enumerate() {
         if let Ok(mut stack_index) = update_query.get_mut(*entity) {
             stack_index.set_if_neq(ComputedStackIndex(i as u32));

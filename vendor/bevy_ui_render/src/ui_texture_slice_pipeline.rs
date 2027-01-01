@@ -86,6 +86,7 @@ pub struct UiTextureSliceMeta {
     vertices: RawBufferVec<UiTextureSliceVertex>,
     indices: RawBufferVec<u32>,
     view_bind_group: Option<BindGroup>,
+    view_bind_group_buffer: Option<BufferId>,
 }
 
 impl Default for UiTextureSliceMeta {
@@ -94,6 +95,7 @@ impl Default for UiTextureSliceMeta {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             view_bind_group: None,
+            view_bind_group_buffer: None,
         }
     }
 }
@@ -500,16 +502,24 @@ pub fn prepare_ui_slices(
         };
     }
 
+    if extracted_slices.slices.is_empty() {
+        return;
+    }
+
     if let Some(view_binding) = view_uniforms.uniforms.binding() {
         let mut batches: Vec<(Entity, UiTextureSlicerBatch)> = Vec::with_capacity(*previous_len);
 
         ui_meta.vertices.clear();
         ui_meta.indices.clear();
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "ui_texture_slice_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&texture_slicer_pipeline.view_layout),
-            &BindGroupEntries::single(view_binding),
-        ));
+        let view_buf_id = view_uniforms.uniforms.buffer().map(Buffer::id);
+        if ui_meta.view_bind_group.is_none() || ui_meta.view_bind_group_buffer != view_buf_id {
+            ui_meta.view_bind_group = Some(render_device.create_bind_group(
+                "ui_texture_slice_view_bind_group",
+                &pipeline_cache.get_bind_group_layout(&texture_slicer_pipeline.view_layout),
+                &BindGroupEntries::single(view_binding),
+            ));
+            ui_meta.view_bind_group_buffer = view_buf_id;
+        }
 
         // Buffer indexes
         let mut vertices_index = 0;

@@ -87,12 +87,23 @@ pub struct UiShadowsBatch {
     pub camera: Entity,
 }
 
+struct CachedShadowPhase {
+    view: RetainedViewEntity,
+    items: Vec<(Entity, MainEntity)>,
+    batch_ranges: Vec<(usize, Range<u32>)>,
+}
+
 /// Contains the vertices and bind groups to be sent to the GPU
 #[derive(Resource)]
 pub struct BoxShadowMeta {
     vertices: RawBufferVec<BoxShadowVertex>,
     indices: RawBufferVec<u32>,
     view_bind_group: Option<BindGroup>,
+    view_bind_group_buffer: Option<BufferId>,
+    cached_generation: u64,
+    cache_valid: bool,
+    cached_phases: Vec<CachedShadowPhase>,
+    prev_batch_entities: Vec<Entity>,
 }
 
 impl Default for BoxShadowMeta {
@@ -101,7 +112,26 @@ impl Default for BoxShadowMeta {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             view_bind_group: None,
+            view_bind_group_buffer: None,
+            cached_generation: 0,
+            cache_valid: false,
+            cached_phases: Vec::new(),
+            prev_batch_entities: Vec::new(),
         }
+    }
+}
+
+impl BoxShadowMeta {
+    pub fn view_bind_group(&self) -> Option<&BindGroup> {
+        self.view_bind_group.as_ref()
+    }
+
+    pub fn vertex_buffer(&self) -> Option<&Buffer> {
+        self.vertices.buffer()
+    }
+
+    pub fn index_buffer(&self) -> Option<&Buffer> {
+        self.indices.buffer()
     }
 }
 
@@ -205,6 +235,7 @@ pub struct ExtractedBoxShadows {
     /// This is a two-level data structure so that we can quickly remove all box
     /// shadows associated with a main-world entity when it changes.
     pub box_shadows: MainEntityHashMap<(Entity, EntityIndexMap<ExtractedBoxShadow>)>,
+    pub generation: u64,
 }
 
 pub fn extract_shadows(
@@ -271,6 +302,7 @@ pub fn extract_shadows(
     mut nodes_processed_this_frame: Local<MainEntityHashSet>,
 ) {
     nodes_processed_this_frame.clear();
+    let mut changed = false;
 
     let mut mapping = camera_map.get_mapper();
 
@@ -282,6 +314,7 @@ pub fn extract_shadows(
         )
     {
         let main_entity = MainEntity::from(entity);
+        changed = true;
 
         // If there were any previous box shadows for this entity, despawn them.
         for (render_entity, _) in extracted_box_shadows
@@ -391,9 +424,13 @@ pub fn extract_shadows(
         else {
             continue;
         };
+        changed = true;
         for (render_entity, _) in extracted_nodes.drain(..) {
             commands.entity(render_entity).despawn();
         }
+    }
+    if changed {
+        extracted_box_shadows.generation = extracted_box_shadows.generation.wrapping_add(1);
     }
 }
 #[expect(
@@ -401,7 +438,7 @@ pub fn extract_shadows(
     reason = "it's a system that needs a lot of them"
 )]
 pub fn queue_shadows(
-    extracted_box_shadows: ResMut<ExtractedBoxShadows>,
+    extracted_box_shadows: Res<ExtractedBoxShadows>,
     box_shadow_pipeline: Res<BoxShadowPipeline>,
     mut pipelines: ResMut<SpecializedRenderPipelines<BoxShadowPipeline>>,
     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
@@ -475,22 +512,78 @@ pub fn prepare_shadows(
     mut phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
     mut previous_len: Local<usize>,
 ) {
+    if extracted_shadows.box_shadows.is_empty() {
+        if ui_meta.cache_valid {
+            for entity in ui_meta.prev_batch_entities.drain(..) {
+                commands.entity(entity).try_remove::<UiShadowsBatch>();
+            }
+            ui_meta.cached_phases.clear();
+            ui_meta.cache_valid = false;
+        }
+        return;
+    }
+
     if let Some(view_binding) = view_uniforms.uniforms.binding() {
+        let view_buf_id = view_uniforms.uniforms.buffer().map(Buffer::id);
+        if ui_meta.view_bind_group.is_none() || ui_meta.view_bind_group_buffer != view_buf_id {
+            ui_meta.view_bind_group = Some(render_device.create_bind_group(
+                "box_shadow_view_bind_group",
+                &pipeline_cache.get_bind_group_layout(&box_shadow_pipeline.view_layout),
+                &BindGroupEntries::single(view_binding),
+            ));
+            ui_meta.view_bind_group_buffer = view_buf_id;
+        }
+
+        if ui_meta.cache_valid
+            && ui_meta.cached_generation == extracted_shadows.generation
+            && phases.len() == ui_meta.cached_phases.len()
+            && phases.iter().all(|(view_key, ui_phase)| {
+                ui_meta
+                    .cached_phases
+                    .iter()
+                    .find(|c| c.view == *view_key)
+                    .is_some_and(|cached| {
+                        ui_phase.items.len() == cached.items.len()
+                            && ui_phase
+                                .items
+                                .iter()
+                                .zip(&cached.items)
+                                .all(|((key, _), cached_key)| key == cached_key)
+                    })
+            })
+        {
+            for (view_key, ui_phase) in phases.iter_mut() {
+                if let Some(cached) = ui_meta.cached_phases.iter().find(|c| c.view == *view_key) {
+                    for &(item_index, ref range) in &cached.batch_ranges {
+                        *ui_phase.items[item_index].batch_range_mut() = range.clone();
+                    }
+                }
+            }
+            return;
+        }
+
+        for entity in ui_meta.prev_batch_entities.drain(..) {
+            commands.entity(entity).try_remove::<UiShadowsBatch>();
+        }
+        ui_meta.cached_phases.clear();
+
         let mut batches: Vec<(Entity, UiShadowsBatch)> = Vec::with_capacity(*previous_len);
 
         ui_meta.vertices.clear();
         ui_meta.indices.clear();
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "box_shadow_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&box_shadow_pipeline.view_layout),
-            &BindGroupEntries::single(view_binding),
-        ));
 
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
 
-        for ui_phase in phases.values_mut() {
+        for (view_key, ui_phase) in phases.iter_mut() {
+            let mut phase_batch_ranges: Vec<(usize, Range<u32>)> = Vec::new();
+            let phase_items: Vec<(Entity, MainEntity)> = ui_phase
+                .items
+                .iter()
+                .map(|(key, _)| *key)
+                .collect();
+
             for item_index in 0..ui_phase.items.len() {
                 let item = &mut ui_phase.items[item_index];
                 let Some((extracted_camera_entity, box_shadow)) = extracted_shadows
@@ -568,13 +661,24 @@ pub fn prepare_shadows(
                 indices_index += vertices.len() as u32;
 
                 // shadows are sent to the gpu non-batched
-                *ui_phase.items[item_index].batch_range_mut() =
-                    item_index as u32..item_index as u32 + 1;
+                let range = item_index as u32..item_index as u32 + 1;
+                *ui_phase.items[item_index].batch_range_mut() = range.clone();
+                phase_batch_ranges.push((item_index, range));
             }
+            ui_meta.cached_phases.push(CachedShadowPhase {
+                view: *view_key,
+                items: phase_items,
+                batch_ranges: phase_batch_ranges,
+            });
         }
         ui_meta.vertices.write_buffer(&render_device, &render_queue);
         ui_meta.indices.write_buffer(&render_device, &render_queue);
         *previous_len = batches.len();
+        ui_meta
+            .prev_batch_entities
+            .extend(batches.iter().map(|(e, _)| *e));
+        ui_meta.cached_generation = extracted_shadows.generation;
+        ui_meta.cache_valid = true;
         commands.try_insert_batch(batches);
     }
 }

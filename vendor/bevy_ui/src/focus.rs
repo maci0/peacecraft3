@@ -174,7 +174,15 @@ pub fn ui_focus_system(
     touches_input: Res<Touches>,
     ui_stack: Res<UiStack>,
     mut node_query: Query<NodeQuery>,
+    interactive_nodes: Query<
+        (),
+        bevy_ecs::query::Or<(With<DeprecatedInteraction>, With<RelativeCursorPosition>)>,
+    >,
 ) {
+    if interactive_nodes.is_empty() && state.entities_to_reset.is_empty() {
+        return;
+    }
+
     let primary_window = primary_window.iter().next();
 
     // reset entities that were both clicked and released in the last frame

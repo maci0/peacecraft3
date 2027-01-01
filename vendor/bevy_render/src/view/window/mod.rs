@@ -234,6 +234,33 @@ pub struct SurfaceData {
     texture_view_format: Option<TextureFormat>,
 }
 
+impl SurfaceData {
+    /// Acquires the next swapchain frame and creates its sRGB view without
+    /// modifying ECS state. Returns `None` if the surface needs reconfiguration.
+    pub fn acquire_fast_frame(
+        &self,
+    ) -> Option<(wgpu::SurfaceTexture, wgpu::TextureView, TextureFormat)> {
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            _ => return None,
+        };
+        let view_format = self
+            .texture_view_format
+            .unwrap_or_else(|| frame.texture.format().add_srgb_suffix());
+        let view = frame.texture.create_view(&TextureViewDescriptor {
+            format: Some(view_format),
+            ..default()
+        });
+        Some((frame, view, view_format))
+    }
+
+    pub fn surface_view_format(&self) -> TextureFormat {
+        self.texture_view_format
+            .unwrap_or_else(|| self.configuration.format.add_srgb_suffix())
+    }
+}
+
 /// (re)configures window surfaces, and obtains a swapchain texture for rendering.
 ///
 /// NOTE: `get_current_texture` in `prepare_windows` can take a long time if the GPU workload is

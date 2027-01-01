@@ -11,8 +11,8 @@ use bevy_ecs::{
     entity::{Entity, EntityHashSet},
     hierarchy::{ChildOf, Children},
     lifecycle::RemovedComponents,
-    query::{Added, Has, With},
-    system::{Query, Res, ResMut},
+    query::{Added, Changed, Has, Or, With},
+    system::{Local, ParamSet, Query, Res, ResMut},
     world::Ref,
 };
 
@@ -106,12 +106,16 @@ pub fn ui_layout_system(
     ui_root_node_query: UiRootNodes,
     fixed_nodes_query: Query<Entity, (With<FixedNode>, With<ChildOf>)>,
     ui_children: UiChildren,
-    mut node_query: Query<(
-        Entity,
-        Ref<Node>,
-        Ref<EmSize>,
-        &mut ContentSize,
-        Ref<ComputedUiRenderTargetInfo>,
+    mut content_and_text: ParamSet<(
+        Query<(), Or<(Changed<ContentSize>, Changed<ComputedTextBlock>)>>,
+        Query<(
+            Entity,
+            Ref<Node>,
+            Ref<EmSize>,
+            &mut ContentSize,
+            Ref<ComputedUiRenderTargetInfo>,
+        )>,
+        Query<&mut ComputedTextBlock>,
     )>,
     added_node_query: Query<(), Added<Node>>,
     added_fixed_node_query: Query<Entity, Added<FixedNode>>,
@@ -127,14 +131,38 @@ pub fn ui_layout_system(
         Option<&IgnoreScroll>,
         Has<FixedNode>,
     )>,
-    mut buffer_query: Query<&mut ComputedTextBlock>,
-    mut font_system: ResMut<FontCx>,
     (mut removed_children, mut removed_nodes, mut removed_fixed_nodes): (
         RemovedComponents<Children>,
         RemovedComponents<Node>,
         RemovedComponents<FixedNode>,
     ),
+    mut font_system: ResMut<FontCx>,
     rem_size: Res<RemSize>,
+    (mut initialized, changed_inputs, mut removed_extras): (
+        Local<bool>,
+        Query<
+            (),
+            Or<(
+                Changed<Node>,
+                Changed<EmSize>,
+                Changed<ComputedUiRenderTargetInfo>,
+                Changed<Children>,
+                Changed<ChildOf>,
+                Changed<UiTransform>,
+                Changed<LayoutConfig>,
+                Changed<Outline>,
+                Changed<ScrollPosition>,
+                Changed<IgnoreScroll>,
+            )>,
+        >,
+        (
+            RemovedComponents<LayoutConfig>,
+            RemovedComponents<Outline>,
+            RemovedComponents<ScrollPosition>,
+            RemovedComponents<IgnoreScroll>,
+            RemovedComponents<ChildOf>,
+        ),
+    ),
     #[cfg(feature = "ghost_nodes")]
     (mut removed_ghost_nodes, added_ghost_node_query, ghost_node_query): (
         RemovedComponents<GhostNode>,
@@ -145,8 +173,40 @@ pub fn ui_layout_system(
     // `Val::Rem` resolves from rem size so need to recalc when this changes
     let rem_size_changed = rem_size.is_changed();
 
+    let extras_removed = !removed_extras.0.is_empty()
+        || !removed_extras.1.is_empty()
+        || !removed_extras.2.is_empty()
+        || !removed_extras.3.is_empty()
+        || !removed_extras.4.is_empty();
+    removed_extras.0.clear();
+    removed_extras.1.clear();
+    removed_extras.2.clear();
+    removed_extras.3.clear();
+    removed_extras.4.clear();
+
+    #[cfg(feature = "ghost_nodes")]
+    let ghost_changed = !added_ghost_node_query.is_empty() || !removed_ghost_nodes.is_empty();
+    #[cfg(not(feature = "ghost_nodes"))]
+    let ghost_changed = false;
+
+    if *initialized
+        && !rem_size_changed
+        && !extras_removed
+        && !ghost_changed
+        && changed_inputs.is_empty()
+        && content_and_text.p0().is_empty()
+        && added_node_query.is_empty()
+        && added_fixed_node_query.is_empty()
+        && removed_children.is_empty()
+        && removed_nodes.is_empty()
+        && removed_fixed_nodes.is_empty()
+    {
+        return;
+    }
+    *initialized = true;
+
     // Sync Node and ContentSize to Taffy for all nodes
-    node_query.iter_mut().for_each(
+    content_and_text.p1().iter_mut().for_each(
         |(entity, node, em_size, mut content_size, computed_target)| {
             if computed_target.is_changed()
                 || node.is_changed()
@@ -201,11 +261,14 @@ pub fn ui_layout_system(
     }
 
     // clean up removed nodes after syncing children to avoid potential panic (invalid SlotMap key used)
-    ui_surface.remove_entities(
-        removed_nodes
-            .read()
-            .filter(|entity| !node_query.contains(*entity)),
-    );
+    {
+        let node_query = content_and_text.p1();
+        ui_surface.remove_entities(
+            removed_nodes
+                .read()
+                .filter(|entity| !node_query.contains(*entity)),
+        );
+    }
 
     let fixed_node_changes = added_fixed_node_query
         .iter()
@@ -264,11 +327,16 @@ pub fn ui_layout_system(
             ui_root_entity,
         );
 
-        let Ok((_, _, _, _, computed_target)) = node_query.get(ui_root_entity) else {
-            warn!("UI root {ui_root_entity} not found");
-            continue;
+        let computed_target = {
+            let node_query = content_and_text.p1();
+            let Ok((_, _, _, _, computed_target)) = node_query.get(ui_root_entity) else {
+                warn!("UI root {ui_root_entity} not found");
+                continue;
+            };
+            *computed_target
         };
 
+        let mut buffer_query = content_and_text.p2();
         ui_surface.compute_layout(
             ui_root_entity,
             computed_target.physical_size,

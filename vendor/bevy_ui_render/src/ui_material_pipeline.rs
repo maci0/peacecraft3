@@ -80,10 +80,21 @@ where
     }
 }
 
+struct CachedMaterialPhase {
+    view: RetainedViewEntity,
+    items: Vec<(Entity, MainEntity)>,
+    batch_ranges: Vec<(usize, Range<u32>)>,
+}
+
 #[derive(Resource)]
 pub struct UiMaterialMeta<M: UiMaterial> {
     vertices: RawBufferVec<UiMaterialVertex>,
     view_bind_group: Option<BindGroup>,
+    view_bind_group_buffers: Option<(Option<BufferId>, Option<BufferId>)>,
+    cached_generation: u64,
+    cache_valid: bool,
+    cached_phases: Vec<CachedMaterialPhase>,
+    prev_batch_entities: Vec<Entity>,
     marker: PhantomData<M>,
 }
 
@@ -92,8 +103,23 @@ impl<M: UiMaterial> Default for UiMaterialMeta<M> {
         Self {
             vertices: RawBufferVec::new(BufferUsages::VERTEX),
             view_bind_group: Default::default(),
+            view_bind_group_buffers: None,
+            cached_generation: 0,
+            cache_valid: false,
+            cached_phases: Vec::new(),
+            prev_batch_entities: Vec::new(),
             marker: PhantomData,
         }
+    }
+}
+
+impl<M: UiMaterial> UiMaterialMeta<M> {
+    pub fn view_bind_group(&self) -> Option<&BindGroup> {
+        self.view_bind_group.as_ref()
+    }
+
+    pub fn vertex_buffer(&self) -> Option<&Buffer> {
+        self.vertices.buffer()
     }
 }
 
@@ -316,12 +342,14 @@ pub struct ExtractedUiMaterialNodes<M: UiMaterial> {
     /// This is a two-level data structure so that we can quickly remove all
     /// material nodes associated with a main-world entity when it changes.
     pub uinodes: MainEntityHashMap<(Entity, EntityIndexMap<ExtractedUiMaterialNode<M>>)>,
+    pub generation: u64,
 }
 
 impl<M: UiMaterial> Default for ExtractedUiMaterialNodes<M> {
     fn default() -> Self {
         Self {
             uinodes: Default::default(),
+            generation: 0,
         }
     }
 }
@@ -389,6 +417,7 @@ pub fn extract_ui_material_nodes<M: UiMaterial>(
     nodes_processed_this_frame.clear();
     let mut camera_mapper = camera_map.get_mapper();
     let nodes_to_reextract = mem::take(&mut *nodes_to_reextract_next_frame);
+    let mut changed = false;
 
     for (
         entity,
@@ -414,6 +443,7 @@ pub fn extract_ui_material_nodes<M: UiMaterial>(
         if nodes_processed_this_frame.contains(&main_entity) {
             continue;
         }
+        changed = true;
         // If there were any previous UI nodes for this entity, despawn them.
         for (render_entity, _) in extracted_uinodes
             .uinodes
@@ -485,9 +515,13 @@ pub fn extract_ui_material_nodes<M: UiMaterial>(
         let Some((_, mut extracted_nodes)) = extracted_uinodes.uinodes.remove(&main_entity) else {
             continue;
         };
+        changed = true;
         for (render_entity, _) in extracted_nodes.drain(..) {
             commands.entity(render_entity).despawn();
         }
+    }
+    if changed {
+        extracted_uinodes.generation = extracted_uinodes.generation.wrapping_add(1);
     }
 }
 
@@ -504,23 +538,81 @@ pub fn prepare_uimaterial_nodes<M: UiMaterial>(
     mut phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
     mut previous_len: Local<usize>,
 ) {
+    if extracted_uinodes.uinodes.is_empty() {
+        if ui_meta.cache_valid {
+            for entity in ui_meta.prev_batch_entities.drain(..) {
+                commands.entity(entity).try_remove::<UiMaterialBatch<M>>();
+            }
+            ui_meta.cached_phases.clear();
+            ui_meta.cache_valid = false;
+        }
+        return;
+    }
+
     if let (Some(view_binding), Some(globals_binding)) = (
         view_uniforms.uniforms.binding(),
         globals_buffer.buffer.binding(),
     ) {
+        let buf_key = (
+            view_uniforms.uniforms.buffer().map(Buffer::id),
+            globals_buffer.buffer.buffer().map(Buffer::id),
+        );
+        if ui_meta.view_bind_group.is_none() || ui_meta.view_bind_group_buffers != Some(buf_key) {
+            ui_meta.view_bind_group = Some(render_device.create_bind_group(
+                "ui_material_view_bind_group",
+                &pipeline_cache.get_bind_group_layout(&ui_material_pipeline.view_layout),
+                &BindGroupEntries::sequential((view_binding, globals_binding)),
+            ));
+            ui_meta.view_bind_group_buffers = Some(buf_key);
+        }
+
+        if ui_meta.cache_valid
+            && ui_meta.cached_generation == extracted_uinodes.generation
+            && phases.len() == ui_meta.cached_phases.len()
+            && phases.iter().all(|(view_key, ui_phase)| {
+                ui_meta
+                    .cached_phases
+                    .iter()
+                    .find(|c| c.view == *view_key)
+                    .is_some_and(|cached| {
+                        ui_phase.items.len() == cached.items.len()
+                            && ui_phase
+                                .items
+                                .iter()
+                                .zip(&cached.items)
+                                .all(|((key, _), cached_key)| key == cached_key)
+                    })
+            })
+        {
+            for (view_key, ui_phase) in phases.iter_mut() {
+                if let Some(cached) = ui_meta.cached_phases.iter().find(|c| c.view == *view_key) {
+                    for &(item_index, ref range) in &cached.batch_ranges {
+                        *ui_phase.items[item_index].batch_range_mut() = range.clone();
+                    }
+                }
+            }
+            return;
+        }
+
+        for entity in ui_meta.prev_batch_entities.drain(..) {
+            commands.entity(entity).try_remove::<UiMaterialBatch<M>>();
+        }
+        ui_meta.cached_phases.clear();
+
         let mut batches: Vec<(Entity, UiMaterialBatch<M>)> = Vec::with_capacity(*previous_len);
 
         ui_meta.vertices.clear();
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "ui_material_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&ui_material_pipeline.view_layout),
-            &BindGroupEntries::sequential((view_binding, globals_binding)),
-        ));
         let mut index = 0;
 
-        for ui_phase in phases.values_mut() {
+        for (view_key, ui_phase) in phases.iter_mut() {
             let mut batch_item_index = 0;
             let mut batch_shader_handle = None;
+            let mut phase_batch_leaders: Vec<usize> = Vec::new();
+            let phase_items: Vec<(Entity, MainEntity)> = ui_phase
+                .items
+                .iter()
+                .map(|(key, _)| *key)
+                .collect();
 
             for item_index in 0..ui_phase.items.len() {
                 let item = &mut ui_phase.items[item_index];
@@ -540,6 +632,7 @@ pub fn prepare_uimaterial_nodes<M: UiMaterial>(
                     if existing_batch.is_none() {
                         batch_item_index = item_index;
                         batch_shader_handle = Some(extracted_uinode.material);
+                        phase_batch_leaders.push(item_index);
 
                         let new_batch = UiMaterialBatch {
                             range: index..index,
@@ -606,9 +699,23 @@ pub fn prepare_uimaterial_nodes<M: UiMaterial>(
                     batch_shader_handle = None;
                 }
             }
+            let batch_ranges = phase_batch_leaders
+                .into_iter()
+                .map(|idx| (idx, ui_phase.items[idx].batch_range().clone()))
+                .collect();
+            ui_meta.cached_phases.push(CachedMaterialPhase {
+                view: *view_key,
+                items: phase_items,
+                batch_ranges,
+            });
         }
         ui_meta.vertices.write_buffer(&render_device, &render_queue);
         *previous_len = batches.len();
+        ui_meta
+            .prev_batch_entities
+            .extend(batches.iter().map(|(e, _)| *e));
+        ui_meta.cached_generation = extracted_uinodes.generation;
+        ui_meta.cache_valid = true;
         commands.try_insert_batch(batches);
     }
 }
