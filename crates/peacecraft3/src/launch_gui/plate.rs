@@ -55,6 +55,8 @@ pub(crate) enum Kind {
     Rule,
     /// Snow, rime and icicles over the whole plate.
     Frost,
+    /// A sliding diamond set into the bar.
+    Motion,
     /// One line of a list. Last, since the browser build has no lists.
     #[cfg(not(target_arch = "wasm32"))]
     Row,
@@ -185,10 +187,18 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             (
-                hoist.run_if(super::launcher_is_shown).before(LauncherInput),
+                (tab_keys, hoist)
+                    .chain()
+                    .run_if(super::launcher_is_shown)
+                    .before(LauncherInput),
                 (
                     fit,
-                    (turn_page, swing, dress, show_scrollbar)
+                    (
+                        turn_page,
+                        swing,
+                        dress.after(ambience::animate),
+                        show_scrollbar,
+                    )
                         .chain()
                         .run_if(super::launcher_is_shown),
                 )
@@ -196,6 +206,52 @@ pub(super) fn install(app: &mut App) {
                     .after(super::show_menu_or_launcher),
             ),
         );
+}
+
+/// Arrow keys follow the visual order of the page tabs, including the shorter
+/// browser list. Leave Tab and Shift+Tab to Bevy's ordinary focus navigation.
+fn tab_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut focus: ResMut<bevy::input_focus::InputFocus>,
+    mut visible: ResMut<bevy::input_focus::InputFocusVisible>,
+    picks: Query<(Entity, &Pick), Without<InteractionDisabled>>,
+    hanging: Query<&Hanging>,
+    mut commands: Commands,
+) {
+    let left = keys.just_pressed(KeyCode::ArrowLeft);
+    let right = keys.just_pressed(KeyCode::ArrowRight);
+    if left == right
+        || keys.any_pressed([
+            KeyCode::AltLeft,
+            KeyCode::AltRight,
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::SuperLeft,
+            KeyCode::SuperRight,
+        ])
+    {
+        return;
+    }
+    let Some((_, Pick::Page(current))) = focus.get().and_then(|e| picks.get(e).ok()) else {
+        return;
+    };
+    if hanging
+        .iter()
+        .any(|plate| matches!(plate, Hanging::Rising { .. }))
+    {
+        return;
+    }
+    let Some(index) = Page::ALL.iter().position(|p| p == current) else {
+        return;
+    };
+    let count = Page::ALL.len();
+    let next = (index + if left { count - 1 } else { 1 }) % count;
+    let target = Pick::Page(Page::ALL[next]);
+    if let Some((entity, _)) = picks.iter().find(|(_, pick)| **pick == target) {
+        focus.set(entity, bevy::input_focus::FocusCause::Navigated);
+        visible.0 = true;
+        commands.trigger(bevy::ui_widgets::Activate { entity });
+    }
 }
 
 /// Pixels in one rem for a window of this logical size, so the whole Play page
@@ -319,17 +375,19 @@ fn swing(
     mut hanging: Query<(&mut Hanging, &mut UiTransform)>,
 ) {
     for (mut hanging, mut transform) in &mut hanging {
-        let offset = match &*hanging {
-            Hanging::Falling { age, .. } if !motion.0 || *age >= DROP_SECONDS => 0.0,
-            Hanging::Falling { .. } => {
-                if let Hanging::Falling { from, age } = &mut *hanging {
-                    *age += time.delta_secs().min(0.05);
-                    hang(*from, *age)
+        let offset = match *hanging {
+            Hanging::Falling { age, .. } if age >= DROP_SECONDS => 0.0,
+            Hanging::Falling { from, age } => {
+                // Turning motion back on must not replay a suspended drop.
+                let age = if motion.0 {
+                    age + time.delta_secs().min(0.05)
                 } else {
-                    0.0
-                }
+                    DROP_SECONDS
+                };
+                *hanging = Hanging::Falling { from, age };
+                hang(from, age)
             }
-            Hanging::Rising { age, .. } => lift(*age),
+            Hanging::Rising { age, .. } => lift(age),
         };
         let translation = Val2::new(Val::ZERO, Val::Rem(offset));
         if transform.translation != translation {
@@ -349,10 +407,20 @@ type DressData = (
 /// Shows the scroll position only while a page is longer than the window.
 fn show_scrollbar(
     panels: Query<&ComputedNode, With<LauncherPanel>>,
-    mut bars: Query<(&Scrollbar, &mut Visibility)>,
+    headers: Query<&ComputedNode, With<TabBar>>,
+    rem: Res<bevy::text::RemSize>,
+    mut bars: Query<(&Scrollbar, &mut Visibility, &mut Node)>,
 ) {
-    for (bar, mut visibility) in &mut bars {
+    let Ok(header) = headers.single() else {
+        return;
+    };
+    let top = Val::Px(header.size().y * header.inverse_scale_factor() + 0.6 * rem.0);
+    for (bar, mut visibility, mut node) in &mut bars {
         if let Ok(panel) = panels.get(bar.target) {
+            // A narrow window can wrap the tabs onto more than one line.
+            if node.top != top {
+                node.top = top;
+            }
             visibility.set_if_neq(if panel.content_size().y > panel.size().y + 1.0 {
                 Visibility::Inherited
             } else {
@@ -491,7 +559,7 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
             min_height: Val::Rem(4.0),
             flex_shrink: 0.0,
             flex_wrap: FlexWrap::Wrap,
-            padding: UiRect::horizontal(Val::Rem(1.5)),
+            padding: UiRect::horizontal(Val::Rem(1.0)),
             ..default()
         },
         Skin::new(Kind::Bar),
@@ -509,9 +577,9 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
                 Pick::Page(*page),
                 Skin::new(Kind::Tab),
                 Node {
-                    min_width: Val::Rem(7.0),
+                    min_width: Val::Rem(5.75),
                     height: Val::Rem(4.0),
-                    padding: UiRect::new(Val::Rem(1.0), Val::Rem(1.0), Val::ZERO, Val::Rem(0.75)),
+                    padding: UiRect::new(Val::Rem(0.75), Val::Rem(0.75), Val::ZERO, Val::Rem(0.75)),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     ..default()
@@ -521,6 +589,26 @@ pub(super) fn build(root: &mut ChildSpawnerCommands, launcher: &Launcher, logo: 
                 tab.spawn(name(page.name(), 22.0, TEXT));
             });
         }
+        // Keep the switch on the bar so a player can stop motion immediately,
+        // without first setting the shield swinging by changing tabs.
+        bar.spawn((
+            Button,
+            Hovered::default(),
+            LauncherControl,
+            Pick::Motion,
+            Skin::new(Kind::Motion),
+            Node {
+                width: Val::Rem(9.25),
+                height: Val::Rem(4.0),
+                margin: UiRect::left(Val::Auto),
+                padding: UiRect::new(Val::Rem(3.8), Val::Rem(0.25), Val::ZERO, Val::Rem(0.5)),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|toggle| {
+            toggle.spawn((name("", 18.0, TEXT), Readout::Motion));
+        });
     });
     let panel = root.target_entity();
     root.spawn((
@@ -1099,6 +1187,45 @@ mod tests {
     }
 
     #[test]
+    fn restoring_motion_does_not_replay_a_drop() {
+        let mut app = App::new();
+        app.insert_resource(ambience::Motion(true))
+            .insert_resource(Time::<Real>::default())
+            .add_systems(Update, swing);
+        let shield = app
+            .world_mut()
+            .spawn((
+                Hanging::Falling {
+                    from: PAGE_DROP_REM,
+                    age: 0.0,
+                },
+                UiTransform::default(),
+            ))
+            .id();
+        app.update();
+        assert_ne!(
+            app.world()
+                .get::<UiTransform>(shield)
+                .unwrap()
+                .translation
+                .y,
+            Val::ZERO
+        );
+        for enabled in [false, true] {
+            app.world_mut().resource_mut::<ambience::Motion>().0 = enabled;
+            app.update();
+            assert_eq!(
+                app.world()
+                    .get::<UiTransform>(shield)
+                    .unwrap()
+                    .translation
+                    .y,
+                Val::Rem(0.0)
+            );
+        }
+    }
+
+    #[test]
     fn play_starts_the_game_once_after_the_plate_has_left() {
         let mut app = App::new();
         app.insert_resource(ambience::Motion(true))
@@ -1160,6 +1287,50 @@ mod tests {
         app.world_mut().resource_mut::<ButtonActions>().entities = vec![play];
         app.update();
         assert_eq!(app.world().resource::<ButtonActions>().entities, [play]);
+    }
+
+    #[test]
+    fn arrows_wrap_the_tabs_and_leave_other_controls_alone() {
+        use bevy::input_focus::{FocusCause, InputFocus, InputFocusVisible};
+
+        let mut app = App::new();
+        crate::button_actions::install(&mut app);
+        app.init_resource::<InputFocus>()
+            .init_resource::<InputFocusVisible>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, tab_keys);
+        let play = app.world_mut().spawn((Button, Pick::Page(Page::Play))).id();
+        let files = app
+            .world_mut()
+            .spawn((Button, Pick::Page(Page::Files)))
+            .id();
+        let motion = app.world_mut().spawn((Button, Pick::Motion)).id();
+        for (start, key, target) in [
+            (play, KeyCode::ArrowLeft, Some(files)),
+            (files, KeyCode::ArrowRight, Some(play)),
+            (motion, KeyCode::ArrowLeft, None),
+        ] {
+            let world = app.world_mut();
+            world
+                .resource_mut::<InputFocus>()
+                .set(start, FocusCause::Auto);
+            world.resource_mut::<InputFocusVisible>().0 = false;
+            world.resource_mut::<ButtonActions>().entities.clear();
+            let mut keys = ButtonInput::default();
+            keys.press(key);
+            world.insert_resource(keys);
+            app.update();
+            let world = app.world();
+            assert_eq!(
+                world.resource::<InputFocus>().get(),
+                Some(target.unwrap_or(start))
+            );
+            assert_eq!(world.resource::<InputFocusVisible>().0, target.is_some());
+            assert_eq!(
+                world.resource::<ButtonActions>().entities,
+                target.as_slice()
+            );
+        }
     }
 
     #[test]

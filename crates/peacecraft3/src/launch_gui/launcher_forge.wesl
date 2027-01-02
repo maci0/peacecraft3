@@ -19,7 +19,8 @@ const TAB: i32 = 6;
 const CHAIN: i32 = 7;
 const RULE: i32 = 8;
 const FROST: i32 = 9;
-const ROW: i32 = 10;
+const MOTION: i32 = 10;
+const ROW: i32 = 11;
 
 // The shield's lower outline: how far the point drops, and the cut shoulders above it.
 const DROP: f32 = 2.4;
@@ -300,6 +301,23 @@ fn tab(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
     return mix(out, vec4<f32>(FOCUS, 1.0), ring);
 }
 
+// A captive brass diamond in a cut channel. Position and enamel both report
+// the motion setting, independently of hover and keyboard focus.
+fn motion_switch(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
+    let q = p - vec2<f32>(1.95, size.y * 0.5 - 0.25);
+    let recess = edge(q + vec2<f32>(1.52, 0.68), vec2<f32>(3.04, 1.36), 0.58);
+    let rim = gold(-recess.lit * 0.7 + state.x * 0.35, p);
+    let enamel = mix(vec3<f32>(0.008, 0.007, 0.006), vec3<f32>(0.018, 0.16, 0.052), surface.z);
+    let channel = enamel * smoothstep(0.10, 0.48, recess.depth);
+    var colour = mix(rim, channel, smoothstep(0.10, 0.10 + pixel, recess.depth));
+    let pivot = vec2<f32>(mix(-0.83, 0.83, surface.z), 0.0);
+    let knob = stud(q, pivot, 0.78 - state.z * 0.09, pixel);
+    colour = mix(colour, knob.rgb * (1.0 + 0.5 * state.x), knob.a);
+    let alpha = max(knob.a, smoothstep(0.0, pixel, recess.depth));
+    let ring = 1.0 - smoothstep(0.045, 0.045 + pixel, abs(recess.depth + 0.23));
+    return mix(vec4<f32>(colour, alpha), vec4<f32>(FOCUS, 1.0), state.w * ring);
+}
+
 fn chain(p: vec2<f32>, size: vec2<f32>, pixel: f32) -> vec4<f32> {
     // Links alternate between face-on rings and edge-on bars, counted up from the plate.
     let pitch = 1.9;
@@ -425,6 +443,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         case STONE: { return tablet(p, size, pixel); }
         case WELL: { return well(p, size, pixel); }
         case TAB: { return tab(p, size, pixel); }
+        case MOTION: { return motion_switch(p, size, pixel); }
         case CHAIN: { return chain(p, size, pixel); }
         case ROW: { return row(p, size, pixel); }
         case RULE: { return rule(p, size, pixel); }

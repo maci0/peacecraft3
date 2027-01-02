@@ -1921,6 +1921,15 @@ terrain rendering, asset-defined terrain materials or native rendering fidelity.
       Throne) and 105 (Reign of Chaos). Edition, page and Play clicks worked from
       settled frames under software Vulkan. The F6 graph now redraws every 250 ms
       with the rest of its panel. Windows, macOS and browser speed are unmeasured.
+- [x] Launcher motion switch (2027-01-02, requested by the maintainer): the tab
+      bar has a switch that stills the landscape, logo and shield together. It
+      starts from the browser's reduced-motion preference, or on in native
+      builds, and is not saved between launches. Left and Right move between
+      focused tabs and wrap at the ends, and the scrollbar starts below the tabs
+      when they wrap. Viewed in headless captures on a Radeon RX 7900 XTX from
+      420x760 to 1920x1080 by pointer and keyboard: with motion off, two frames
+      1.5 s apart were identical, and the chapter list kept its position across
+      the switch. The browser build compiles; its rendering is not checked.
 - [x] Three-application comparison instrumentation (2026-10-18): one input journal drives actual original WC3/Wine, native PC3 and browser WASM PC3, with checked native process/window/build/content identities and matching native/WASM source fingerprints. Four checkpoints retain twelve unscaled 1280×960 captures and all three pairwise RGB comparisons; the run completed with differences (exit 1), not a runtime refusal. Forty-four Python checks and two browser-adapter checks pass. Evidence: `.scratch/three-target-reference-root-20261018/verification-final-4.json`.
 - [~] Exact rendered-output acceptance: every decoded RGB pixel must match across all three targets, except the bottom-right version string only. No tolerance, normalization or broad corner crop is allowed. Its precise text footprint is not qualified, so no pixels are currently excluded. All four retained checkpoints fail the strict comparison; animation clocks/RNG remain uncontrolled and native frame state is unobserved. The local source closure was corrected to include the model-derived left-panel sound dependencies; fresh native/WASM captures restore the Video housing without inventing audio. Lighting, glyphs, slider thumb, settings admission and animation alignment still differ. This does not close deterministic gameplay, audio or original/native/browser visual parity.
 

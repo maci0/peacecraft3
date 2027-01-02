@@ -50,8 +50,7 @@ impl UiMaterial for LogoMaterial {
     }
 }
 
-/// Whether the backdrop may move. Browsers report the visitor's preference;
-/// native windowing exposes none, so desktop builds always animate.
+/// Session preference for launcher motion. Browsers supply the initial value.
 #[derive(Resource)]
 pub(super) struct Motion(pub(super) bool);
 
@@ -243,13 +242,13 @@ fn advance(current: Vec4, expansion: bool, shade: f32, motion: bool, step: f32) 
     )
 }
 
-type PanelData = (
+pub(super) type PanelData = (
     &'static Visibility,
     &'static ScrollPosition,
     &'static ComputedNode,
 );
 
-fn animate(
+pub(super) fn animate(
     time: Res<Time<Real>>,
     launcher: Res<Launcher>,
     (motion, mut mood, mut settled): (Res<Motion>, ResMut<Mood>, ResMut<AmbienceSettled>),
@@ -293,6 +292,9 @@ fn animate(
         all_settled = false;
         if let Some(mut material) = sky_materials.get_mut(&sky.0) {
             material.settings = next;
+            if !motion.0 {
+                material.look = Vec4::ZERO;
+            }
         }
         for logo in &logos {
             let settings = Vec4::new(next.w, next.z, 0.0, 0.0);

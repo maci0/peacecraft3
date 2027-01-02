@@ -103,6 +103,7 @@ enum Pick {
     Behaviour(Behaviour),
     RenderScale(u32),
     Page(Page),
+    Motion,
     Stage,
     Menu,
 }
@@ -121,6 +122,7 @@ enum Readout {
     Art,
     Behaviour,
     Scale,
+    Motion,
     Mode,
     Source,
     Detected,
@@ -4052,7 +4054,7 @@ fn colour_picks(
             Some(Pick::Behaviour(b)) => *b == l.mode.behaviour,
             Some(Pick::RenderScale(factor)) => *factor == scale.as_ref().map_or(1, |s| s.factor),
             Some(Pick::Page(p)) => *p == *page,
-            Some(Pick::Stage | Pick::Menu) | None => false,
+            Some(Pick::Motion | Pick::Stage | Pick::Menu) | None => false,
         };
         // The tab navigator uses a negative index to skip unavailable choices.
         let index = if disabled { -1 } else { 0 };
@@ -4090,6 +4092,11 @@ fn reveal_launcher_focus(
     let Ok((control, position, pick)) = controls.get(entity) else {
         return;
     };
+    // Motion is pinned alongside the tabs, but never changes the page or
+    // displaces the chapter or log entry the player was reading.
+    if matches!(pick, Some(Pick::Motion)) {
+        return;
+    }
     for (panel, origin, mut scroll) in &mut panels {
         // The tabs stay in place above the page; reveal the page's heading with them.
         if matches!(pick, Some(Pick::Page(_))) {
@@ -4572,13 +4579,14 @@ fn apply_clicks(
     mut commands: Commands,
     actions: Res<crate::button_actions::ButtonActions>,
     q: Query<(&Pick, Option<&InteractionDisabled>), With<Button>>,
-    pages: (
+    view: (
         ResMut<Page>,
+        ResMut<ambience::Motion>,
         Option<ResMut<crate::menu_screens::Navigation>>,
     ),
     mut panels: Option<ResMut<crate::menu_sprites::MenuPanels>>,
 ) {
-    let (mut page, mut navigation) = pages;
+    let (mut page, mut motion, mut navigation) = view;
     if l.content_editions.is_some_and(|e| !e.allows(l.mode.addon)) {
         l.constrain_menu_edition();
     }
@@ -4603,6 +4611,7 @@ fn apply_clicks(
             Pick::Page(p) => {
                 page.set_if_neq(*p);
             }
+            Pick::Motion => motion.0 = !motion.0,
             Pick::Stage => l.staging = true,
             Pick::RenderScale(_) => {}
             Pick::Menu => {
@@ -4656,6 +4665,7 @@ fn refresh(
     mut initialized: Local<bool>,
     mut l: ResMut<Launcher>,
     readiness: Res<Readiness>,
+    motion: Res<ambience::Motion>,
     scale: Option<Res<crate::internal_resolution::InternalResolution>>,
     mut readouts: Query<(&Readout, &mut Text)>,
 ) {
@@ -4664,7 +4674,12 @@ fn refresh(
         do_stage(&mut l);
     }
     let scale_changed = scale.as_ref().is_some_and(|s| s.is_changed());
-    if *initialized && !l.is_changed() && !readiness.is_changed() && !scale_changed {
+    if *initialized
+        && !l.is_changed()
+        && !readiness.is_changed()
+        && !motion.is_changed()
+        && !scale_changed
+    {
         return;
     }
     *initialized = true;
@@ -4688,6 +4703,7 @@ fn refresh(
                 1 => "Native".into(),
                 factor => format!("{factor}×"),
             },
+            Readout::Motion => if motion.0 { "Motion on" } else { "Motion off" }.into(),
             Readout::Mode => l.mode.id(),
             Readout::Source => l.source.clone(),
             Readout::Detected => readiness.detected.into(),
@@ -4898,8 +4914,9 @@ pub(crate) mod tests {
             assert_eq!(text_font.font, bevy::text::FontSource::Handle(font));
         }
         let mut controls = world.query_filtered::<Entity, With<Button>>();
-        // Tabs, editions, Play, art and behaviour choices, scales, map and stage.
-        assert_eq!(controls.iter(&world).count(), 4 + 2 + 1 + 6 + 4 + 2);
+        // Tabs, motion, editions, Play, art and rules, scales, map and stage.
+        let tabs = if cfg!(target_arch = "wasm32") { 3 } else { 4 };
+        assert_eq!(controls.iter(&world).count(), tabs + 1 + 2 + 1 + 6 + 4 + 2);
         for entity in controls.iter(&world) {
             assert!(world.get::<LauncherControl>(entity).is_some());
             assert!(
@@ -5191,6 +5208,48 @@ pub(crate) mod tests {
                 let scroll = app.world().get::<ScrollPosition>(panel).unwrap();
                 assert_eq!(scroll.0.y, 50.0 + 10.0 - height);
             }
+        }
+    }
+
+    #[test]
+    fn motion_switch_preserves_the_page_and_scroll_position() {
+        let (mut app, panel, toggle) = launcher_focus_fixture(2.0, Some(Pick::Motion), 15.0);
+        app.init_resource::<Launcher>()
+            .init_resource::<Readiness>()
+            .init_resource::<crate::intro::Intro>()
+            .init_resource::<crate::button_actions::ButtonActions>()
+            .insert_resource(Page::Files)
+            .insert_resource(ambience::Motion(false))
+            .add_systems(
+                Update,
+                (apply_clicks, refresh, crate::button_actions::clear).chain(),
+            );
+        app.world_mut().entity_mut(toggle).insert(Button);
+        let label = app
+            .world_mut()
+            .spawn((Readout::Motion, Text::default()))
+            .id();
+        // Focus lands inside the fixed bar, above the scrollable area.
+        app.world_mut().spawn((
+            plate::TabBar,
+            ComputedNode {
+                size: Vec2::new(200.0, 60.0),
+                ..default()
+            },
+            UiGlobalTransform::from_translation(Vec2::new(100.0, 30.0)),
+        ));
+        app.update();
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "Motion off");
+        for (enabled, caption) in [(true, "Motion on"), (false, "Motion off")] {
+            app.world_mut()
+                .resource_mut::<crate::button_actions::ButtonActions>()
+                .entities
+                .push(toggle);
+            app.update();
+            assert_eq!(app.world().resource::<ambience::Motion>().0, enabled);
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, caption);
+            assert_eq!(*app.world().resource::<Page>(), Page::Files);
+            assert_eq!(app.world().get::<ScrollPosition>(panel).unwrap().0.y, 50.0);
         }
     }
 
@@ -5501,6 +5560,7 @@ mod menu_tests {
             .init_resource::<crate::intro::Intro>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Page>()
+            .insert_resource(ambience::Motion(true))
             .add_systems(Update, (apply_clicks, crate::button_actions::clear).chain());
         crate::button_actions::install(&mut app);
         let button = app.world_mut().spawn((Button, Pick::Stage)).id();
@@ -5528,6 +5588,7 @@ mod menu_tests {
         world.init_resource::<crate::internal_resolution::InternalResolution>();
         world.init_resource::<crate::button_actions::ButtonActions>();
         world.init_resource::<Page>();
+        world.insert_resource(ambience::Motion(true));
         world.init_resource::<bevy::input_focus::InputFocus>();
         world.init_resource::<bevy::input_focus::InputFocusVisible>();
         let original_mode = world.resource::<Launcher>().mode.id();
